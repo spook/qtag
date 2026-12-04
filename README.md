@@ -131,3 +131,7 @@ used tag comes first, so the order is repeatable. Up to 10 matches show in a dro
 The right of the status bar shows the number of distinct tags in use: "N tags so far…" beside the
 indexing progress while the startup scan runs, then "N photos indexed · M tags cached" when it is
 done. It refreshes every 250 ms, so adding a new tag or removing a tag's last use changes it.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
