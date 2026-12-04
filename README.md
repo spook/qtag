@@ -125,3 +125,9 @@ used tag comes first, so the order is repeatable. Up to 10 matches show in a dro
 - Shift+Enter adds exactly what is typed (a new tag). Esc closes the list; Esc again leaves the box.
 - Inline fill (Tab one part at a time) now fills only what all path-start matches share.
 - A new `A/B/Leaf` whose leaf exists under another path is flagged in the hint line.
+
+## v0.9.1: tag counter in the status bar
+
+The right of the status bar shows the number of distinct tags in use: "N tags so far…" beside the
+indexing progress while the startup scan runs, then "N photos indexed · M tags cached" when it is
+done. It refreshes every 250 ms, so adding a new tag or removing a tag's last use changes it.

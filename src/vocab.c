@@ -141,6 +141,21 @@ void vocab_rename(const char *oldname, const char *newname)
     g_mutex_unlock(&lock);
 }
 
+/* Tags in use by at least one photo. */
+int vocab_used(void)
+{
+    g_mutex_lock(&lock);
+    init();
+    int n = 0;
+    GHashTableIter it;
+    gpointer k, v;
+    g_hash_table_iter_init(&it, tbl);
+    while (g_hash_table_iter_next(&it, &k, &v))
+        if (((V *)v)->n > 0) n++;
+    g_mutex_unlock(&lock);
+    return n;
+}
+
 /* Drop zero-count tags. */
 void vocab_prune_zero(void)
 {

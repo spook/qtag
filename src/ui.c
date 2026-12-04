@@ -2971,12 +2971,12 @@ static gboolean tick(gpointer d)
         }
     }
 
-    int pos = g_atomic_int_get(&A.scan_pos);
+    int pos = g_atomic_int_get(&A.scan_pos), nt = vocab_used();
     if (g_atomic_int_get(&A.scan_done)) {
         if (!built_final) { built_final = 1; build_suggestions(); }
-        s = g_strdup_printf("%zu photos indexed", A.pl->n);
+        s = g_strdup_printf("%zu photos indexed  \u00B7  %d tag%s cached", A.pl->n, nt, nt == 1 ? "" : "s");
     } else {
-        s = g_strdup_printf("indexing tags %d / %zu", pos, A.pl->n);
+        s = g_strdup_printf("indexing %d / %zu  \u00B7  %d tag%s so far\u2026", pos, A.pl->n, nt, nt == 1 ? "" : "s");
         if (!built_early && pos > 300) { built_early = 1; build_suggestions(); }
     }
     gtk_label_set_text(GTK_LABEL(A.lbl_scan), s);
@@ -3339,7 +3339,7 @@ int ui_run(PhotoList *pl, long start, const char *cache_path)
     build_suggestions(); /* from the cache file, until the scan has counts */
     g_idle_add(first_show, GSIZE_TO_POINTER(start));
     A.scan_thr = g_thread_new("scan", scan_thread, NULL);
-    g_timeout_add(300, tick, NULL);
+    g_timeout_add(250, tick, NULL);
     gtk_main();
     return 0;
 }

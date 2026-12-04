@@ -20,6 +20,9 @@ int vocab_count(const char *tag);
 /* Rename/merge old into newname everywhere: counts move, and later vocab_add(old) lands on newname. */
 void vocab_rename(const char *oldname, const char *newname);
 
+/* Number of distinct tags used by at least one photo (counted so far, while a scan runs). */
+int vocab_used(void);
+
 /* Forget tags whose count is 0 (call after a complete scan). */
 void vocab_prune_zero(void);
 
