@@ -1,0 +1,44 @@
+# qtag Makefile
+CC      ?= gcc
+CFLAGS  ?= -O2 -g
+CFLAGS  += -std=gnu11 -Wall -Wextra -Wshadow -Wno-unused-parameter
+GTK      = gtk+-3.0
+GTKC     = $(shell pkg-config --cflags $(GTK))
+GTKL     = $(shell pkg-config --libs $(GTK))
+LDLIBS   = $(GTKL) -ljpeg -lpthread -lm
+
+SRC      = $(wildcard src/*.c)
+OBJ      = $(SRC:src/%.c=build/%.o)
+BIN      = qtag
+PREFIX  ?= /usr/local
+
+all: $(BIN)
+
+$(BIN): $(OBJ)
+	$(CC) $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
+
+build/%.o: src/%.c | build
+	$(CC) $(CFLAGS) $(GTKC) -MMD -MP -c -o $@ $<
+
+build:
+	mkdir -p build
+
+# Unit test helper: xmp round trip, no GUI needed.
+build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/retag.c src/tagname.c $(GTKL) -ljpeg
+
+# Unit test helper: tag names, vocabulary, tag cache file.
+build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c $(GTKL)
+
+test: $(BIN) build/xmp_test build/unit_test
+	prove -v t/
+
+install: $(BIN)
+	install -D -m 755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
+
+clean:
+	rm -rf build $(BIN)
+
+-include $(OBJ:.o=.d)
+.PHONY: all test install clean

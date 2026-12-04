@@ -1,0 +1,113 @@
+# qtag
+
+Quick photo tagger for Linux: view a photo, toggle or type tags, move on.
+Built for tagging 100k photos fast, with mouse and keyboard together.
+Tags are stored inside the photos (embedded XMP `dc:subject`); there is no database.
+
+Status: first usable version (JPEG only).
+
+## Build and run
+Needs `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev`.
+
+    make
+    ./qtag [DIR | photo.jpg]     # recursive; a photo starts on that photo
+    make test
+
+## Keys and mouse
+| Action | Keys / mouse |
+|---|---|
+| next / previous | Right, Space, n / Left, Backspace, b; Next/Prev buttons; mouse back/forward buttons |
+| next / previous, even while typing | PgDn / PgUp |
+| jump 10, first, last | Down/Up, Home, End |
+| toggle suggested tag | 1 to 9, 0 (or click the button) |
+| add tags | `/`, `t`, Tab or Enter focuses the box. Typing completes from known tags (rest selected; Enter takes it, Delete drops it, so a brand-new tag is never forced). Commas add several: `a, b, c` |
+| fix / rename a tag everywhere | right-click the tag (chip or suggestion) > Edit; runs in the background for all photos |
+| remove a tag | click its chip |
+| copy previous photo's tags | p |
+| next untagged photo | u |
+| zoom | mouse wheel (about the pointer); + / -; f fit; z 1:1; double-click toggles fit / 1:1 |
+| pan | MB2 (or left) drag |
+| quit (saves) | q, Ctrl+Q |
+
+Tags are matched ignoring case, and cleaned up on entry (trimmed, spaces collapsed, leading or trailing `/ \\ | , ; : #` removed). A tag matching a known one takes that tag's spelling.
+
+Edits are saved when you leave the photo (and on quit), by atomically rewriting the
+file with a new XMP `dc:subject`; mtime and permissions are kept.
+
+## Hierarchy, details, layout (v0.4)
+
+- A slash makes a hierarchy: `Critters/Dogs/Tyler`. In the add box, Tab accepts the suggested
+  completion one part at a time. Tags are grouped under their first part in both the photo's
+  tags and the suggestions; click a group header to collapse or expand it.
+- `c` (or the button) cycles 1, 2 or 3 tag columns. The divider between image and tag panes
+  is draggable.
+- Suggestion buttons show a check mark when the photo already has that tag.
+- DETAILS pane: `d` edits the date (YYYY, YYYY-MM or YYYY-MM-DD, optional time; saved as XMP
+  photoshop:DateCreated), `m` edits the comment (XMP dc:description). The camera (EXIF) date
+  is shown read-only. Both save when you leave the photo.
+- Above the image: file name, a copy button and a `path` toggle (copy gives the full path
+  when shown, else the file name). Prev/Next sit below the image.
+- `qtag --split-commas DIR` rewrites tags such as "Dogs, cats" as separate tags.
+
+## Grid and set editing (v0.5)
+
+- `g` (or the "grid" button) toggles a thumbnail grid in the image pane. Wheel scrolls;
+  Ctrl+wheel, `+`/`-` or the slider changes the thumbnail size. Thumbnails load in the
+  background, nearest the screen first. `e` (or "tags") shows or hides the tag panel.
+- Click selects one photo; Shift-click selects a range; Ctrl-click (or Space) adds or removes
+  one. Arrows move, Shift+arrows extend, Ctrl+A selects all, Esc collapses a set to one photo.
+- Double-click a photo outside the set (or Enter on a single selection): back to the single
+  view. Double-click a photo inside a set of 2+, or press Enter: the tag panel edits the
+  whole set.
+- Set editing never replaces tags, it only adds or removes what you click:
+  - `✕` chip / `✓` suggestion = every selected photo has it; click removes it from all.
+  - `+ (3/7)` chip / `◐` suggestion = only some have it; click adds it to the rest.
+  - The add box adds to every selected photo. Right-click: Edit everywhere, Add to all,
+    Remove from all.
+  - Date and comment editing is off while a set is selected.
+- Editing a parent tag (right-click a tag or a group header > Edit) renames it and every tag
+  beneath it in the hierarchy, in every photo.
+
+## Panels, trash, tag undo (v0.6)
+
+- The tag panel collapses to a thin strip with a pull-tab (the dots) on the divider; click the
+  tab, or press `e`, to collapse or expand. Drag the divider to resize. The Details pane sits
+  under the tags pane with its own draggable divider.
+- With nothing selected in the grid the panels dim ("Select one or more images"); with a set
+  the name bar reads "N images selected".
+- Above the tags: Clear all, Undo (brings back what Clear all removed) and Reset (tags as they
+  were when the photo was first shown). Both forget when you move to another photo.
+- Delete (button or Del key, with a confirmation) moves the photo, or every selected photo, to
+  the Trash. Restore (N) puts back everything deleted during this run. Deleting waits until
+  the startup tag scan has finished. Trash needs a trash folder on the photo's disk.
+
+## Keyboard focus, zoom (v0.7)
+
+- In Add Tags: Tab accepts a suggested completion one part at a time; with none on offer it
+  adds what is typed and moves focus to the buttons. Shift+Tab leaves the box backwards.
+  Tab and Shift+Tab then walk Clear all / Undo / Reset, the tag chips, group headers and
+  suggestion buttons, Date and Comment. Enter or Space clicks the focused button; Esc returns
+  to the image. The box is emptied when you move to another image.
+- The zoom button beside the counter shows the zoom as a percentage of the fitted view (100% =
+  whole image in the window). Click it to reset to 100%.
+- Both dividers are wide, draggable handles. Comments show one `|`-separated part per line.
+
+## v0.8
+
+- The title bar shows the version. Renaming a tag redraws the tags on screen immediately and
+  again when the background rename finishes.
+- The Details pane has its own pull-tab on the stacked divider; click it to collapse or expand.
+- Restore runs in the background and looks the files up directly in the home Trash; if it takes
+  over half a second a "Restoring..." box appears until it is done.
+
+## Tag cache
+A background scan (lowest CPU and I/O priority) reads every photo's tags to build the tag list and counts.
+The list is also kept as plain text, one tag per line, sorted on write, in `DIR/qtag-tags.txt` (or `--cache FILE`;
+`--no-cache` to disable). It is only a speed-up: it is read in any order and rebuilt by the scan. Photos stay the single source of truth.
+
+Quitting while a tag edit is still running asks: "Wait for finish" or "Close now".
+
+## Layout
+    src/   C sources (xmp, jpeg, cache, scan, vocab, ui, main)
+    doc/   design notes
+    t/     tests (Perl + a C round-trip helper; `make test`)

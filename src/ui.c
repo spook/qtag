@@ -1,0 +1,3130 @@
+/* ui.c: qtag main window: canvas with zoom/pan, tag panel, hotkeys, background jobs. */
+#define _GNU_SOURCE
+#include "ui.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+#include <glib/gstdio.h>
+#include <gtk/gtk.h>
+
+#include "cache.h"
+#include "jpeg.h"
+#include "lowprio.h"
+#include "retag.h"
+#include "tagfile.h"
+#include "tagname.h"
+#include "thumbs.h"
+#include "vocab.h"
+#include "version.h"
+#include "xmp.h"
+
+#define NSUG       60  /* suggestion buttons */
+#define PREFETCH   3   /* photos prefetched ahead */
+#define ZOOM_MAX   16.0
+#define PANEL_W    560
+
+typedef struct {
+    char *old;       /* renamed tag; its descendants move with it */
+    char *new_name;
+    int gen;
+} RenameRec;
+
+typedef struct Job {
+    int kind;        /* 0: rename everywhere, 1: add/remove tags on the selected photos */
+    char *old, *new; /* rename */
+    char *desc;      /* progress text */
+    GArray *idx;     /* kind 1: photos (long) */
+    GPtrArray *adds, *removes;
+    long total;
+    GThread *th;
+    gint done, changed, failed, cancel, finished;
+} Job;
+
+typedef struct {
+    char *name;
+    int n;
+} SetTag;
+
+/* Tags across the selected photos: how many photos carry each. */
+typedef struct {
+    GHashTable *by; /* folded name -> SetTag */
+    GPtrArray *names; /* spellings, sorted */
+    long total;
+} SetInfo;
+
+typedef struct {
+    PhotoList *pl;
+    long cur;
+    Cache *cache;
+    const char *cache_path;
+
+    GtkWidget *win, *canvas, *lbl_file, *lbl_info, *lbl_status, *lbl_scan;
+    GtkWidget *cur_box, *sug_box, *entry, *lbl_match;
+    GtkWidget *date_entry, *comment_view, *lbl_taken, *btn_cols, *btn_path;
+    GtkWidget *panel, *stack, *grid_area, *grid_scale, *btn_grid, *lbl_tags_head;
+    GtkWidget *det_tab, *det_content, *restore_dlg;
+    gboolean det_open, restoring;
+    int det_pos;
+    guint restore_timer;
+    GtkWidget *btn_zoom, *btn_prev, *btn_next, *paned, *tab_btn, *btn_clear, *btn_undo, *btn_reset, *btn_delete, *btn_restore;
+    gboolean panel_open;
+    int panel_w;               /* width of the open tag panel, remembered while collapsed */
+    GPtrArray *undo_tags;      /* what "clear all" removed */
+    GPtrArray *orig_tags;      /* the photo's tags as first shown */
+    GPtrArray *trashed;        /* paths moved to the Trash during this run (strings are never freed) */
+    GtkAdjustment *gadj;
+    Thumbs *thumbs;
+    gboolean grid_mode;
+    int gsize;                 /* thumbnail size in the grid */
+    guint8 *sel;               /* selected photos */
+    long sel_n, anchor;
+    guint coll_timer;          /* deferred "click on a member collapses the set" */
+    gint sel_gen;              /* bumps whenever the selection changes */
+    guint info_timer;
+    SetInfo *sinfo;            /* tag counts over the selection, when ready */
+    gint info_done;            /* photos read so far */
+    gboolean show_path;
+    GtkTextBuffer *comment_buf;
+    int ncols;                 /* tag columns, 1..3 */
+    GHashTable *collapsed;     /* "c:Group" / "s:Group" -> collapsed */
+    gboolean meta_dirty, meta_updating;
+    char *orig_date;
+    int entry_prev_len;
+    gboolean entry_guard, complete_pending;
+
+    /* the photo on screen */
+    GdkPixbuf *pb;
+    int ow, oh;        /* upright full-resolution size */
+    gboolean pb_full;  /* pb is the full-resolution decode */
+    double z, fit;     /* zoom in screen px per original px */
+    double ox, oy;     /* top-left of the image in canvas coords */
+    gboolean fit_mode;
+
+    /* tags of the photo on screen */
+    GPtrArray *tags;
+    GPtrArray *prev_tags;
+    gboolean dirty;
+    int loaded_gen;    /* rename generation when these tags were read */
+
+    /* suggestions */
+    GPtrArray *sug;
+    GtkWidget *sug_btn[NSUG];
+    gboolean updating;
+
+    /* pointer state */
+    gboolean panning;
+    double px, py;
+
+    /* background tag scan */
+    gint scan_pos;
+    gint scan_done;
+    gint scan_cancel;
+    GThread *scan_thr;
+
+    /* background tag edit (rename in all photos) */
+    Job *job;
+    int rename_gen;
+    GArray *renames;   /* RenameRec */
+    gboolean quit_pending;
+    GtkWidget *quit_dlg, *quit_lbl;
+} App;
+
+static App A;
+static GMutex write_lock; /* serialises every file rewrite */
+static GMutex tagcache_lock;
+static GHashTable *tagcache; /* photo index -> GPtrArray of its tags (for set editing) */
+
+static void show_photo(long idx);
+static void load_photo_data(long idx);
+static void flush(void);
+static gboolean no_target(void);
+static void delete_photos(void);
+static void update_trash_buttons(void);
+static void do_quit(void);
+static void job_finish(void);
+static gpointer job_thread(gpointer p);
+static void suggest_new(const char *name);
+static void selection_changed(void);
+static void update_info_label(void);
+static void update_name_label(void);
+static gboolean set_mode(void);
+static void tagcache_drop(long idx);
+static void tagcache_clear(void);
+static void update_name_label(void);
+static void load_meta(long idx);
+static void refresh_tag_ui(void);
+static void suggest_new(const char *name);
+static void request_quit(void);
+
+/* Message in the status label. */
+static void status(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
+static void status(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    char *s = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    gtk_label_set_text(GTK_LABEL(A.lbl_status), s);
+    g_free(s);
+}
+
+/* Index of tag (ignoring case) in the on-screen photo's tags, or -1. */
+static int tag_index(const char *name)
+{
+    for (guint i = 0; i < A.tags->len; i++)
+        if (tag_same(A.tags->pdata[i], name)) return (int)i;
+    return -1;
+}
+
+/* Does the vocabulary already count this photo? (else the startup scan will) */
+static gboolean counted(void)
+{
+    return g_atomic_int_get(&A.scan_done) || A.cur < g_atomic_int_get(&A.scan_pos);
+}
+
+/* ---- per-photo tag cache (thread safe) ---- */
+
+/* Forget one photo's cached tags. */
+static void tagcache_drop(long idx)
+{
+    g_mutex_lock(&tagcache_lock);
+    g_hash_table_remove(tagcache, GSIZE_TO_POINTER(idx));
+    g_mutex_unlock(&tagcache_lock);
+}
+
+/* Forget everything cached. */
+static void tagcache_clear(void)
+{
+    g_mutex_lock(&tagcache_lock);
+    g_hash_table_remove_all(tagcache);
+    g_mutex_unlock(&tagcache_lock);
+}
+
+/* A private copy of photo idx's tags, reading the file the first time. */
+static GPtrArray *tagcache_copy(long idx)
+{
+    g_mutex_lock(&tagcache_lock);
+    GPtrArray *c = g_hash_table_lookup(tagcache, GSIZE_TO_POINTER(idx));
+    g_mutex_unlock(&tagcache_lock);
+    if (!c) {
+        GPtrArray *n = g_ptr_array_new_with_free_func(g_free);
+        xmp_read_tags(A.pl->paths[idx], n);
+        tags_split_commas(n);
+        g_mutex_lock(&tagcache_lock);
+        c = g_hash_table_lookup(tagcache, GSIZE_TO_POINTER(idx));
+        if (c) g_ptr_array_free(n, TRUE);
+        else { g_hash_table_insert(tagcache, GSIZE_TO_POINTER(idx), n); c = n; }
+        g_mutex_unlock(&tagcache_lock);
+    }
+    g_mutex_lock(&tagcache_lock);
+    GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < c->len; i++) g_ptr_array_add(out, g_strdup(c->pdata[i]));
+    g_mutex_unlock(&tagcache_lock);
+    return out;
+}
+
+/* ---- set editing: tag counts over the selected photos ---- */
+
+/* More than one photo selected in the grid: tag edits apply to all of them. */
+static gboolean set_mode(void)
+{
+    return A.grid_mode && A.sel_n >= 2;
+}
+
+/* Free one SetTag. */
+static void settag_free(gpointer p)
+{
+    SetTag *t = p;
+    g_free(t->name);
+    g_free(t);
+}
+
+/* Free a SetInfo. */
+static void set_info_free(SetInfo *si)
+{
+    if (!si) return;
+    g_hash_table_destroy(si->by);
+    g_ptr_array_free(si->names, TRUE);
+    g_free(si);
+}
+
+/* Order names alphabetically, ignoring case. */
+static int name_cmp(gconstpointer a, gconstpointer b)
+{
+    char *x = tag_fold(*(char *const *)a), *y = tag_fold(*(char *const *)b);
+    int r = g_utf8_collate(x, y);
+    g_free(x);
+    g_free(y);
+    return r;
+}
+
+/* 2: every selected photo has the tag, 1: some do, 0: none (or counts not ready). */
+static int set_state(const char *tag)
+{
+    if (!A.sinfo) return 0;
+    char *f = tag_fold(tag);
+    SetTag *st = g_hash_table_lookup(A.sinfo->by, f);
+    g_free(f);
+    if (!st) return 0;
+    return st->n >= A.sinfo->total ? 2 : 1;
+}
+
+/* How many selected photos have the tag. */
+static int set_count(const char *tag)
+{
+    if (!A.sinfo) return 0;
+    char *f = tag_fold(tag);
+    SetTag *st = g_hash_table_lookup(A.sinfo->by, f);
+    g_free(f);
+    return st ? st->n : 0;
+}
+
+typedef struct {
+    GArray *idx;
+    gint gen;
+} SetReq;
+
+typedef struct {
+    SetInfo *si;
+    gint gen;
+} SetRes;
+
+/* Main loop: take the finished counts if the selection has not changed since. */
+static gboolean setinfo_done(gpointer p)
+{
+    SetRes *r = p;
+    if (r->gen == g_atomic_int_get(&A.sel_gen) && set_mode()) {
+        set_info_free(A.sinfo);
+        A.sinfo = r->si;
+        refresh_tag_ui();
+    } else {
+        set_info_free(r->si);
+    }
+    g_free(r);
+    return G_SOURCE_REMOVE;
+}
+
+/* Background: count tags over the selection (giving up as soon as it changes). */
+static gpointer setinfo_thread(gpointer p)
+{
+    SetReq *r = p;
+    SetInfo *si = g_new0(SetInfo, 1);
+    si->by = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, settag_free);
+    si->names = g_ptr_array_new();
+    gboolean ok = TRUE;
+    for (guint k = 0; k < r->idx->len; k++) {
+        if (g_atomic_int_get(&A.sel_gen) != r->gen) { ok = FALSE; break; }
+        GPtrArray *t = tagcache_copy(g_array_index(r->idx, long, k));
+        for (guint i = 0; i < t->len; i++) {
+            char *f = tag_fold(t->pdata[i]);
+            SetTag *st = g_hash_table_lookup(si->by, f);
+            if (!st) {
+                st = g_new0(SetTag, 1);
+                st->name = g_strdup(t->pdata[i]);
+                g_hash_table_insert(si->by, f, st);
+            } else {
+                g_free(f);
+            }
+            st->n++;
+        }
+        g_ptr_array_free(t, TRUE);
+        g_atomic_int_set(&A.info_done, (gint)k + 1);
+    }
+    si->total = r->idx->len;
+    if (ok) {
+        GHashTableIter it;
+        gpointer k, v;
+        g_hash_table_iter_init(&it, si->by);
+        while (g_hash_table_iter_next(&it, &k, &v)) g_ptr_array_add(si->names, ((SetTag *)v)->name);
+        g_ptr_array_sort(si->names, name_cmp);
+        SetRes *res = g_new0(SetRes, 1);
+        res->si = si;
+        res->gen = r->gen;
+        g_idle_add(setinfo_done, res);
+    } else {
+        g_hash_table_destroy(si->by);
+        g_ptr_array_free(si->names, TRUE);
+        g_free(si);
+    }
+    g_array_free(r->idx, TRUE);
+    g_free(r);
+    return NULL;
+}
+
+/* Timer: start counting the selection's tags. */
+static gboolean info_timer_cb(gpointer d)
+{
+    A.info_timer = 0;
+    if (!set_mode()) return G_SOURCE_REMOVE;
+    SetReq *r = g_new0(SetReq, 1);
+    r->idx = g_array_new(FALSE, FALSE, sizeof(long));
+    for (long i = 0; i < (long)A.pl->n; i++)
+        if (A.sel[i]) g_array_append_val(r->idx, i);
+    r->gen = g_atomic_int_get(&A.sel_gen);
+    g_atomic_int_set(&A.info_done, 0);
+    g_thread_unref(g_thread_new("setinfo", setinfo_thread, r));
+    return G_SOURCE_REMOVE;
+}
+
+/* The selection changed: redraw, and count the set's tags again after a short pause. */
+static void selection_changed(void)
+{
+    g_atomic_int_inc(&A.sel_gen);
+    set_info_free(A.sinfo);
+    A.sinfo = NULL;
+    if (A.info_timer) { g_source_remove(A.info_timer); A.info_timer = 0; }
+    update_info_label();
+    update_name_label();
+    if (A.grid_area) gtk_widget_queue_draw(A.grid_area);
+    refresh_tag_ui();
+    if (set_mode()) A.info_timer = g_timeout_add(120, info_timer_cb, NULL);
+}
+
+/* A set edit job is running: tag edits would race with it. */
+static gboolean busy_set_job(void)
+{
+    return A.job && !g_atomic_int_get(&A.job->finished) && A.job->kind == 1;
+}
+
+static gboolean job_running(void);
+
+/* Add and remove tags on every selected photo, in the background. */
+static void set_apply(GPtrArray *adds, GPtrArray *removes)
+{
+    if ((!adds || !adds->len) && (!removes || !removes->len)) return;
+    if (job_running()) { status("another tag edit is still running"); return; }
+    if (A.job) job_finish();
+    flush();
+    Job *j = g_new0(Job, 1);
+    j->kind = 1;
+    j->idx = g_array_new(FALSE, FALSE, sizeof(long));
+    for (long i = 0; i < (long)A.pl->n; i++)
+        if (A.sel[i]) g_array_append_val(j->idx, i);
+    j->total = j->idx->len;
+    j->adds = g_ptr_array_new_with_free_func(g_free);
+    j->removes = g_ptr_array_new_with_free_func(g_free);
+    if (adds) for (guint i = 0; i < adds->len; i++) g_ptr_array_add(j->adds, g_strdup(adds->pdata[i]));
+    if (removes) for (guint i = 0; i < removes->len; i++) g_ptr_array_add(j->removes, g_strdup(removes->pdata[i]));
+    j->desc = g_strdup_printf("updating %ld selected photos", j->total);
+    A.job = j;
+    j->th = g_thread_new("setedit", job_thread, j);
+    status("%s…", j->desc);
+}
+
+/* Add (or remove) one tag on the whole set. */
+static void set_apply_one(const char *name, gboolean add)
+{
+    GPtrArray *one = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(one, g_strdup(name));
+    if (add) set_apply(one, NULL); else set_apply(NULL, one);
+    g_ptr_array_free(one, TRUE);
+}
+
+/* Apply logged renames newer than after_gen to the on-screen tags; TRUE if any changed. */
+static gboolean apply_renames(int after_gen)
+{
+    gboolean changed = FALSE;
+    for (guint r = 0; r < A.renames->len; r++) {
+        RenameRec *rr = &g_array_index(A.renames, RenameRec, r);
+        if (rr->gen <= after_gen) continue;
+        for (guint i = 0; i < A.tags->len;) {
+            const char *t = A.tags->pdata[i];
+            const char *rest = tag_same(t, rr->old) ? "" : tag_under(t, rr->old);
+            if (!rest) { i++; continue; }
+            changed = TRUE;
+            char *nn = g_strconcat(rr->new_name, rest, NULL);
+            int existing = tag_index(nn);
+            if (existing >= 0 && existing != (int)i) {
+                g_free(nn);
+                g_ptr_array_remove_index(A.tags, i); /* merge into the one already there */
+            } else {
+                g_free(A.tags->pdata[i]);
+                A.tags->pdata[i] = nn;
+                i++;
+            }
+        }
+    }
+    return changed;
+}
+
+/* Add one typed or pasted tag to the on-screen photo, validating and fixing it. 1 if added. */
+static int tag_add(const char *raw)
+{
+    if (no_target()) return 0;
+    if (busy_set_job()) { status("wait: the set edit is still running"); return 0; }
+    char *clean = tag_normalize(raw);
+    if (!clean) {
+        char *t = g_strstrip(g_strdup(raw));
+        if (*t) status("not a valid tag: \"%s\"", t);
+        g_free(t);
+        return 0;
+    }
+    char *canon = vocab_canon(clean);
+    const char *use = canon ? canon : clean;
+    char *trimmed = g_strstrip(g_strdup(raw));
+    gboolean fixed = strcmp(trimmed, use) != 0;
+    int added = 0;
+    if (tag_index(use) < 0) {
+        g_ptr_array_add(A.tags, g_strdup(use));
+        A.dirty = TRUE;
+        if (counted()) vocab_add(use);
+        else vocab_touch(use);
+        suggest_new(use);
+        refresh_tag_ui();
+        added = 1;
+    }
+    if (fixed) status("fixed \"%s\" → \"%s\"", trimmed, use);
+    g_free(trimmed);
+    g_free(canon);
+    g_free(clean);
+    return added;
+}
+
+/* Add several comma-separated tags. */
+static void tags_add_list(const char *text)
+{
+    if (no_target()) return;
+    char **parts = g_strsplit(text, ",", -1);
+    if (set_mode()) { /* every selected photo gets them */
+        GPtrArray *ad = g_ptr_array_new_with_free_func(g_free);
+        for (char **p = parts; *p; p++) {
+            char *clean = tag_normalize(*p);
+            if (!clean) {
+                char *t = g_strstrip(g_strdup(*p));
+                if (*t) status("not a valid tag: \"%s\"", t);
+                g_free(t);
+                continue;
+            }
+            char *canon = vocab_canon(clean);
+            const char *use = canon ? canon : clean;
+            gboolean dup = FALSE;
+            for (guint i = 0; i < ad->len; i++) dup |= tag_same(ad->pdata[i], use);
+            if (!dup) g_ptr_array_add(ad, g_strdup(use));
+            g_free(canon);
+            g_free(clean);
+        }
+        g_strfreev(parts);
+        set_apply(ad, NULL);
+        g_ptr_array_free(ad, TRUE);
+        return;
+    }
+    for (char **p = parts; *p; p++) tag_add(*p);
+    g_strfreev(parts);
+}
+
+/* Remove a tag from the on-screen photo. */
+static void tag_remove(const char *name)
+{
+    if (no_target()) return;
+    if (busy_set_job()) { status("wait: the set edit is still running"); return; }
+    int i = tag_index(name);
+    if (i < 0) return;
+    if (counted()) vocab_remove(A.tags->pdata[i]);
+    g_ptr_array_remove_index(A.tags, i);
+    A.dirty = TRUE;
+    refresh_tag_ui();
+}
+
+/* Toggle by name. */
+static void tag_toggle(const char *name)
+{
+    if (no_target()) return;
+    if (set_mode()) { set_apply_one(name, set_state(name) != 2); return; }
+    if (tag_index(name) >= 0) tag_remove(name); else tag_add(name);
+}
+
+/* Show "a | b | c" as lines ending in the bar: "a |", "b |", "c". */
+static char *comment_wrap(const char *t)
+{
+    GString *g = g_string_new(NULL);
+    for (const char *p = t; *p;) {
+        if (!strncmp(p, " | ", 3)) { g_string_append(g, " |\n"); p += 3; }
+        else g_string_append_c(g, *p++);
+    }
+    return g_string_free(g, FALSE);
+}
+
+/* Undo comment_wrap: a bar at the end of a line goes back to " | ". */
+static char *comment_unwrap(const char *t)
+{
+    GString *g = g_string_new(NULL);
+    for (const char *p = t; *p;) {
+        if (!strncmp(p, " |\n", 3)) { g_string_append(g, " | "); p += 3; }
+        else g_string_append_c(g, *p++);
+    }
+    return g_string_free(g, FALSE);
+}
+
+/* Comment text from the box, stripped, capped. g_free it. */
+static char *comment_text(void)
+{
+    GtkTextIter i0, i1;
+    gtk_text_buffer_get_bounds(A.comment_buf, &i0, &i1);
+    char *raw = gtk_text_buffer_get_text(A.comment_buf, &i0, &i1, FALSE);
+    char *t = comment_unwrap(raw);
+    g_free(raw);
+    g_strstrip(t);
+    if (strlen(t) > 4000) {
+        char *e = g_utf8_find_prev_char(t, t + 4000);
+        if (e) *e = 0;
+    }
+    return t;
+}
+
+/* Write pending tag, comment and date edits to disk. */
+static void flush(void)
+{
+    if (A.cur < 0 || (!A.dirty && !A.meta_dirty)) return;
+    apply_renames(A.loaded_gen);
+    A.loaded_gen = A.rename_gen;
+    char *cm = NULL, *dt = NULL;
+    if (A.meta_dirty) {
+        cm = comment_text();
+        char *typed = g_strstrip(g_strdup(gtk_entry_get_text(GTK_ENTRY(A.date_entry))));
+        if (!*typed) {
+            dt = g_strdup("");
+        } else if (!(dt = date_normalize(typed))) {
+            status("date \"%s\" not valid: not saved (use YYYY, YYYY-MM or YYYY-MM-DD)", typed);
+            dt = g_strdup(A.orig_date ? A.orig_date : "");
+        }
+        g_free(typed);
+    }
+    char err[160] = "";
+    g_mutex_lock(&write_lock);
+    int rc = xmp_write_all(A.pl->paths[A.cur], (char **)A.tags->pdata, A.dirty ? (int)A.tags->len : -1, cm, dt,
+                       A.meta_dirty, err, sizeof err);
+    g_mutex_unlock(&write_lock);
+    if (rc == 0) { A.dirty = FALSE; A.meta_dirty = FALSE; tagcache_drop(A.cur); }
+    else status("SAVE FAILED: %s", err);
+    g_free(cm);
+    g_free(dt);
+}
+
+/* Remove every child of a container. */
+static void clear_children(GtkWidget *c)
+{
+    GList *l = gtk_container_get_children(GTK_CONTAINER(c));
+    for (GList *i = l; i; i = i->next) gtk_widget_destroy(i->data);
+    g_list_free(l);
+}
+
+/* Chip click: drop that tag. */
+static void on_chip(GtkButton *b, gpointer d)
+{
+    const char *t = g_object_get_data(G_OBJECT(b), "tag");
+    if (set_mode()) { set_apply_one(t, set_state(t) != 2); return; } /* all: remove; some: add to the rest */
+    tag_remove(t);
+}
+
+/* Suggestion toggle click. */
+static void on_sug(GtkToggleButton *b, gpointer d)
+{
+    if (A.updating) return;
+    tag_toggle(g_object_get_data(G_OBJECT(b), "tag"));
+}
+
+/* Plain button that never steals keyboard focus. */
+static GtkWidget *nofocus(GtkWidget *w)
+{
+    gtk_widget_set_can_focus(w, FALSE);
+    gtk_widget_set_focus_on_click(w, FALSE);
+    return w;
+}
+
+/* Button that joins the Tab chain but does not take focus when clicked. */
+static GtkWidget *focusable(GtkWidget *w)
+{
+    gtk_widget_set_can_focus(w, TRUE);
+    gtk_widget_set_focus_on_click(w, FALSE);
+    return w;
+}
+
+/* Keyboard focus back to the image (or the grid). */
+static void focus_main(void)
+{
+    gtk_widget_grab_focus(A.grid_mode ? A.grid_area : A.canvas);
+}
+
+/* Empty the Add Tags box (when moving to another image). */
+static void clear_add_box(void)
+{
+    if (!A.entry) return;
+    A.entry_guard = TRUE;
+    gtk_entry_set_text(GTK_ENTRY(A.entry), "");
+    A.entry_guard = FALSE;
+    A.entry_prev_len = 0;
+    if (A.lbl_match) gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
+}
+
+static void start_rename(const char *oldname, const char *newname);
+
+/* Ask for the corrected tag text, then rename in every photo. */
+static void edit_tag(const char *old_in)
+{
+    char *old = g_strdup(old_in); /* the button that owns old_in may be rebuilt meanwhile */
+    GtkWidget *dlg = gtk_dialog_new_with_buttons("Edit tag", GTK_WINDOW(A.win), GTK_DIALOG_MODAL,
+                                                 "Cancel", GTK_RESPONSE_CANCEL,
+                                                 "Change in all photos", GTK_RESPONSE_OK, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 10);
+    gtk_box_set_spacing(GTK_BOX(box), 8);
+    char *msg = g_strdup_printf("Correct the spelling or case of \"%s\".\n"
+                                "The change is applied to every photo that has this tag,\n"
+                                "and to every tag beneath it in the hierarchy (%s/…).", old, old);
+    gtk_container_add(GTK_CONTAINER(box), gtk_label_new(msg));
+    g_free(msg);
+    GtkWidget *e = gtk_entry_new();
+    gtk_entry_set_text(GTK_ENTRY(e), old);
+    gtk_entry_set_activates_default(GTK_ENTRY(e), TRUE);
+    gtk_widget_set_size_request(e, 380, -1);
+    gtk_container_add(GTK_CONTAINER(box), e);
+    gtk_widget_show_all(dlg);
+    gtk_editable_select_region(GTK_EDITABLE(e), 0, -1);
+    int resp = gtk_dialog_run(GTK_DIALOG(dlg));
+    char *text = g_strdup(gtk_entry_get_text(GTK_ENTRY(e)));
+    gtk_widget_destroy(dlg);
+    if (resp == GTK_RESPONSE_OK) {
+        char *clean = tag_normalize(text);
+        if (!clean) {
+            status("not a valid tag: \"%s\"", text);
+        } else if (strcmp(clean, old) != 0) {
+            gboolean go = TRUE;
+            char *other = vocab_canon(clean);
+            if (other && !tag_same(other, old)) {
+                GtkWidget *q = gtk_message_dialog_new(GTK_WINDOW(A.win), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
+                                                      GTK_BUTTONS_YES_NO, "\"%s\" already exists. Merge \"%s\" into it?",
+                                                      other, old);
+                go = gtk_dialog_run(GTK_DIALOG(q)) == GTK_RESPONSE_YES;
+                gtk_widget_destroy(q);
+                if (go) { g_free(clean); clean = g_strdup(other); }
+            }
+            g_free(other);
+            if (go) start_rename(old, clean);
+        }
+        g_free(clean);
+    }
+    g_free(text);
+    g_free(old);
+}
+
+/* Menu: Edit. */
+static void on_menu_edit(GtkMenuItem *m, gpointer tag)
+{
+    edit_tag(tag);
+}
+
+/* Menu: remove from this photo. */
+static void on_menu_remove(GtkMenuItem *m, gpointer tag)
+{
+    if (set_mode()) set_apply_one(tag, FALSE); else tag_remove(tag);
+}
+
+/* Menu: add to every selected photo. */
+static void on_menu_addall(GtkMenuItem *m, gpointer tag)
+{
+    set_apply_one(tag, TRUE);
+}
+
+/* Right-click on a tag button: Edit / Remove menu. */
+static gboolean on_tag_press(GtkWidget *w, GdkEventButton *e, gpointer d)
+{
+    if (e->button != 3) return FALSE;
+    char *tag = g_strdup(g_object_get_data(G_OBJECT(w), "tag"));
+    GtkWidget *menu = gtk_menu_new();
+    g_object_set_data_full(G_OBJECT(menu), "tag", tag, g_free);
+    char *l1 = g_strdup_printf("Edit \"%s\" in all photos…", tag);
+    GtkWidget *i1 = gtk_menu_item_new_with_label(l1);
+    char *l2 = set_mode() ? g_strdup_printf("Remove from all %ld selected photos", A.sel_n) : g_strdup("Remove from this photo");
+    GtkWidget *i2 = gtk_menu_item_new_with_label(l2);
+    g_free(l2);
+    g_free(l1);
+    g_signal_connect(i1, "activate", G_CALLBACK(on_menu_edit), tag);
+    g_signal_connect(i2, "activate", G_CALLBACK(on_menu_remove), tag);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), i1);
+    if (set_mode() && set_state(tag) != 2) {
+        char *l3 = g_strdup_printf("Add to all %ld selected photos", A.sel_n);
+        GtkWidget *i3 = gtk_menu_item_new_with_label(l3);
+        g_free(l3);
+        g_signal_connect(i3, "activate", G_CALLBACK(on_menu_addall), tag);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), i3);
+    }
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), i2);
+    gtk_widget_show_all(menu);
+    g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), NULL);
+    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)e);
+    return TRUE;
+}
+
+static GtkWidget *flow(void);
+static void layout_chips(void);
+static void layout_sug(void);
+
+typedef struct {
+    char *name;      /* top-level part, "" for flat tags */
+    GPtrArray *idx;  /* indices into the names array (GUINT_TO_POINTER) */
+} Group;
+
+/* Free a Group. */
+static void group_free(gpointer p)
+{
+    Group *g = p;
+    g_free(g->name);
+    g_ptr_array_free(g->idx, TRUE);
+    g_free(g);
+}
+
+/* Order groups: flat first, then alphabetical ignoring case. */
+static int group_cmp(gconstpointer a, gconstpointer b)
+{
+    const Group *x = *(Group *const *)a, *y = *(Group *const *)b;
+    if (!*x->name || !*y->name) return (*x->name ? 1 : 0) - (*y->name ? 1 : 0);
+    char *fx = tag_fold(x->name), *fy = tag_fold(y->name);
+    int r = g_utf8_collate(fx, fy);
+    g_free(fx);
+    g_free(fy);
+    return r;
+}
+
+/* Find or create the group with this (case-insensitive) name. */
+static Group *group_for(GHashTable *by, GPtrArray *out, const char *top)
+{
+    char *key = tag_fold(top);
+    Group *g = g_hash_table_lookup(by, key);
+    if (!g) {
+        g = g_new0(Group, 1);
+        g->name = g_strdup(top);
+        g->idx = g_ptr_array_new();
+        g_hash_table_insert(by, key, g);
+        g_ptr_array_add(out, g);
+    } else {
+        g_free(key);
+    }
+    return g;
+}
+
+/* Split names into groups by their first path part. A flat tag that is also a parent joins its group. */
+static GPtrArray *build_groups(GPtrArray *names)
+{
+    GHashTable *by = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GPtrArray *out = g_ptr_array_new_with_free_func(group_free);
+    for (guint i = 0; i < names->len; i++) { /* hierarchical tags first */
+        const char *t = names->pdata[i], *sl = strchr(t, '/');
+        if (!sl) continue;
+        char *top = g_strndup(t, sl - t);
+        g_ptr_array_add(group_for(by, out, top)->idx, GUINT_TO_POINTER(i));
+        g_free(top);
+    }
+    for (guint i = 0; i < names->len; i++) { /* then flat ones */
+        const char *t = names->pdata[i];
+        if (strchr(t, '/')) continue;
+        char *key = tag_fold(t);
+        Group *g = g_hash_table_lookup(by, key);
+        g_free(key);
+        if (g) g_ptr_array_insert(g->idx, 0, GUINT_TO_POINTER(i)); /* the parent itself, first */
+        else g_ptr_array_add(group_for(by, out, "")->idx, GUINT_TO_POINTER(i));
+    }
+    g_hash_table_destroy(by);
+    g_ptr_array_sort(out, group_cmp);
+    return out;
+}
+
+/* Label text of tag t inside group g: the part below the group name. */
+static const char *tag_rest(const Group *g, const char *t)
+{
+    if (!*g->name) return t;
+    size_t n = strlen(g->name);
+    return (t[n] == '/' && !strncasecmp(t, g->name, n)) ? t + n + 1 : t;
+}
+
+/* Collapse key for a group in mode 0 (chips) or 1 (suggestions). */
+static char *coll_key(int mode, const char *name)
+{
+    char *f = tag_fold(name);
+    char *k = g_strdup_printf("%c:%s", mode == 1 ? 's' : 'c', f);
+    g_free(f);
+    return k;
+}
+
+/* Group header click: collapse or expand. */
+static void on_group(GtkButton *b, gpointer d)
+{
+    int mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "mode"));
+    char *k = coll_key(mode, g_object_get_data(G_OBJECT(b), "group"));
+    if (g_hash_table_contains(A.collapsed, k)) g_hash_table_remove(A.collapsed, k);
+    else g_hash_table_add(A.collapsed, g_strdup(k));
+    g_free(k);
+    if (mode == 1) layout_sug(); else layout_chips();
+}
+
+/* Right-click on a group header: edit the parent tag everywhere. */
+static gboolean on_group_press(GtkWidget *w, GdkEventButton *e, gpointer d)
+{
+    if (e->button != 3) return FALSE;
+    char *name = g_strdup(g_object_get_data(G_OBJECT(w), "group"));
+    GtkWidget *menu = gtk_menu_new();
+    g_object_set_data_full(G_OBJECT(menu), "tag", name, g_free);
+    char *l = g_strdup_printf("Edit \"%s\" and everything under it in all photos…", name);
+    GtkWidget *i = gtk_menu_item_new_with_label(l);
+    g_free(l);
+    g_signal_connect(i, "activate", G_CALLBACK(on_menu_edit), name);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), i);
+    gtk_widget_show_all(menu);
+    g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), NULL);
+    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)e);
+    return TRUE;
+}
+
+/* One tag button in the grouped view. */
+static GtkWidget *tag_button(int mode, guint i, const char *full, const char *base)
+{
+    GtkWidget *b;
+    if (mode == 2) { /* a tag across the selected set: ✕ when all have it, + (count) when only some */
+        int st = set_state(full);
+        char *lab = st == 2 ? g_strdup_printf("%s  ✕", base)
+                            : g_strdup_printf("%s  (%d/%ld)  +", base, set_count(full), A.sinfo ? A.sinfo->total : 0L);
+        b = focusable(gtk_button_new_with_label(lab));
+        g_free(lab);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "chip");
+        if (st != 2) gtk_style_context_add_class(gtk_widget_get_style_context(b), "part");
+        gtk_widget_set_tooltip_text(b, st == 2 ? "On every selected photo. Click: remove from all"
+                                               : "On some selected photos. Click: add to the rest");
+        g_signal_connect(b, "clicked", G_CALLBACK(on_chip), NULL);
+    } else if (mode == 0) {
+        char *lab = g_strdup_printf("%s  ✕", base);
+        b = focusable(gtk_button_new_with_label(lab));
+        g_free(lab);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "chip");
+        gtk_widget_set_tooltip_text(b, full);
+        g_signal_connect(b, "clicked", G_CALLBACK(on_chip), NULL);
+    } else {
+        b = focusable(gtk_toggle_button_new_with_label(base));
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "sug");
+        gtk_widget_set_tooltip_text(b, full);
+        g_signal_connect(b, "toggled", G_CALLBACK(on_sug), NULL);
+        A.sug_btn[i] = b;
+    }
+    g_object_set_data_full(G_OBJECT(b), "tag", g_strdup(full), g_free);
+    g_object_set_data_full(G_OBJECT(b), "base", g_strdup(base), g_free);
+    g_object_set_data(G_OBJECT(b), "i", GUINT_TO_POINTER(i));
+    g_object_set_data_full(G_OBJECT(b), "fkey", g_strdup_printf("t:%s", full), g_free);
+    g_signal_connect(b, "button-press-event", G_CALLBACK(on_tag_press), NULL);
+    return b;
+}
+
+/* Add a button to a flow box; the flow box's own wrapper must not take Tab focus. */
+static void flow_add(GtkWidget *f, GtkWidget *b)
+{
+    gtk_flow_box_insert(GTK_FLOW_BOX(f), b, -1);
+    gtk_widget_set_can_focus(gtk_widget_get_parent(b), FALSE);
+}
+
+/* Draw names into box, grouped by hierarchy, in A.ncols columns. */
+typedef struct {
+    const char *key;
+    GtkWidget *found;
+} FindKey;
+
+/* Find the widget carrying a given "fkey". */
+static void find_key_cb(GtkWidget *w, gpointer d)
+{
+    FindKey *f = d;
+    if (f->found) return;
+    const char *k = g_object_get_data(G_OBJECT(w), "fkey");
+    if (k && !strcmp(k, f->key)) { f->found = w; return; }
+    if (GTK_IS_CONTAINER(w)) gtk_container_forall(GTK_CONTAINER(w), find_key_cb, d);
+}
+
+static void render_groups(GtkWidget *box, GPtrArray *names, int mode)
+{
+    char *fkey = NULL; /* keep keyboard focus on the same tag across the rebuild */
+    GtkWidget *fw = A.win ? gtk_window_get_focus(GTK_WINDOW(A.win)) : NULL;
+    if (fw && gtk_widget_is_ancestor(fw, box)) {
+        const char *k = g_object_get_data(G_OBJECT(fw), "fkey");
+        if (k) fkey = g_strdup(k);
+    }
+    clear_children(box);
+    GPtrArray *groups = build_groups(names);
+    GtkWidget *cols = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_set_homogeneous(GTK_BOX(cols), TRUE);
+    GtkWidget *colv[3];
+    int weight[3] = { 0, 0, 0 };
+    for (int c = 0; c < A.ncols; c++) {
+        colv[c] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_set_valign(colv[c], GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(cols), colv[c], TRUE, TRUE, 0);
+    }
+    gboolean any_cols = FALSE;
+    for (guint gi = 0; gi < groups->len; gi++) {
+        Group *g = groups->pdata[gi];
+        if (!*g->name) { /* flat tags across the full width */
+            GtkWidget *f = flow();
+            for (guint k = 0; k < g->idx->len; k++) {
+                guint i = GPOINTER_TO_UINT(g->idx->pdata[k]);
+                flow_add(f, tag_button(mode, i, names->pdata[i], names->pdata[i]));
+            }
+            gtk_box_pack_start(GTK_BOX(box), f, FALSE, FALSE, 0);
+            continue;
+        }
+        any_cols = TRUE;
+        char *key = coll_key(mode, g->name);
+        gboolean coll = g_hash_table_contains(A.collapsed, key);
+        g_free(key);
+        GtkWidget *gv = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+        char *hl = g_strdup_printf("%s %s  (%u)", coll ? "▸" : "▾", g->name, g->idx->len);
+        GtkWidget *h = focusable(gtk_button_new_with_label(hl));
+        g_free(hl);
+        gtk_widget_set_halign(h, GTK_ALIGN_START);
+        gtk_style_context_add_class(gtk_widget_get_style_context(h), "grp");
+        gtk_widget_set_tooltip_text(h, "Click: collapse / expand");
+        g_object_set_data_full(G_OBJECT(h), "group", g_strdup(g->name), g_free);
+        g_object_set_data(G_OBJECT(h), "mode", GINT_TO_POINTER(mode));
+        g_object_set_data_full(G_OBJECT(h), "fkey", g_strdup_printf("g:%s", g->name), g_free);
+        g_signal_connect(h, "clicked", G_CALLBACK(on_group), NULL);
+        g_signal_connect(h, "button-press-event", G_CALLBACK(on_group_press), NULL);
+        gtk_box_pack_start(GTK_BOX(gv), h, FALSE, FALSE, 0);
+        if (!coll) {
+            GtkWidget *f = flow();
+            for (guint k = 0; k < g->idx->len; k++) {
+                guint i = GPOINTER_TO_UINT(g->idx->pdata[k]);
+                const char *full = names->pdata[i];
+                flow_add(f, tag_button(mode, i, full, tag_rest(g, full)));
+            }
+            gtk_box_pack_start(GTK_BOX(gv), f, FALSE, FALSE, 0);
+        }
+        int w = 1 + (coll ? 0 : (int)g->idx->len / 2 + 1), best = 0;
+        for (int c = 1; c < A.ncols; c++) if (weight[c] < weight[best]) best = c;
+        weight[best] += w;
+        gtk_box_pack_start(GTK_BOX(colv[best]), gv, FALSE, FALSE, 0);
+    }
+    if (any_cols) gtk_box_pack_start(GTK_BOX(box), cols, FALSE, FALSE, 0);
+    else gtk_widget_destroy(cols);
+    g_ptr_array_free(groups, TRUE);
+    gtk_widget_show_all(box);
+    if (fkey) {
+        FindKey f = { fkey, NULL };
+        find_key_cb(box, &f);
+        if (f.found) gtk_widget_grab_focus(f.found); else focus_main();
+        g_free(fkey);
+    }
+}
+
+/* Sync suggestion buttons (checked state, check mark, partial mark) with the tags on screen or the set. */
+static void sync_sug(void)
+{
+    A.updating = TRUE;
+    gboolean sm = set_mode();
+    for (int i = 0; i < NSUG; i++) {
+        if (!A.sug_btn[i]) continue;
+        const char *t = g_object_get_data(G_OBJECT(A.sug_btn[i]), "tag");
+        const char *base = g_object_get_data(G_OBJECT(A.sug_btn[i]), "base");
+        int st = sm ? set_state(t) : (tag_index(t) >= 0 ? 2 : 0);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.sug_btn[i]), st == 2);
+        GtkStyleContext *sc = gtk_widget_get_style_context(A.sug_btn[i]);
+        if (st == 1) gtk_style_context_add_class(sc, "part"); else gtk_style_context_remove_class(sc, "part");
+        char *num = i < 10 ? g_strdup_printf("%d ", (i + 1) % 10) : g_strdup("");
+        char *lab = g_strdup_printf("%s%s%s", st == 2 ? "✓ " : st == 1 ? "◐ " : "", num, base);
+        gtk_button_set_label(GTK_BUTTON(A.sug_btn[i]), lab);
+        g_free(lab);
+        g_free(num);
+    }
+    A.updating = FALSE;
+}
+
+/* Rebuild the photo's tag buttons. */
+static void layout_chips(void)
+{
+    if (set_mode()) {
+        if (A.sinfo) {
+            render_groups(A.cur_box, A.sinfo->names, 2);
+        } else {
+            clear_children(A.cur_box);
+            GtkWidget *l = gtk_label_new("reading the selected photos' tags…");
+            gtk_style_context_add_class(gtk_widget_get_style_context(l), "dim");
+            gtk_widget_set_halign(l, GTK_ALIGN_START);
+            gtk_box_pack_start(GTK_BOX(A.cur_box), l, FALSE, FALSE, 0);
+            gtk_widget_show(l);
+        }
+        return;
+    }
+    render_groups(A.cur_box, A.tags, 0);
+    if (!A.tags->len) {
+        GtkWidget *l = gtk_label_new("(no tags)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(l), "dim");
+        gtk_widget_set_halign(l, GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(A.cur_box), l, FALSE, FALSE, 0);
+        gtk_widget_show(l);
+    }
+}
+
+/* Rebuild the suggestion buttons from A.sug. */
+static void layout_sug(void)
+{
+    memset(A.sug_btn, 0, sizeof A.sug_btn);
+    if (A.sug) render_groups(A.sug_box, A.sug, 1);
+    sync_sug();
+}
+
+/* Copy of a tag array. */
+static GPtrArray *copy_tags(GPtrArray *a)
+{
+    GPtrArray *o = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < a->len; i++) g_ptr_array_add(o, g_strdup(a->pdata[i]));
+    return o;
+}
+
+/* Does the photo have exactly the tags it had when first shown? */
+static gboolean tags_match_orig(void)
+{
+    if (!A.orig_tags) return TRUE;
+    if (A.orig_tags->len != A.tags->len) return FALSE;
+    for (guint i = 0; i < A.tags->len; i++) {
+        gboolean f = FALSE;
+        for (guint j = 0; j < A.orig_tags->len && !f; j++) f = tag_same(A.tags->pdata[i], A.orig_tags->pdata[j]);
+        if (!f) return FALSE;
+    }
+    return TRUE;
+}
+
+/* In the grid with nothing selected there is nothing to edit. */
+static gboolean no_target(void)
+{
+    return A.cur < 0 || (A.grid_mode && A.sel_n == 0);
+}
+
+/* Light the Clear all / Undo / Reset buttons as appropriate. */
+static void update_tag_buttons(void)
+{
+    if (!A.btn_clear) return;
+    if (A.panel) gtk_widget_set_sensitive(A.panel, !no_target());
+    gboolean off = set_mode() || busy_set_job();
+    gtk_widget_set_sensitive(A.btn_clear, !off && A.tags->len > 0);
+    gtk_widget_set_sensitive(A.btn_undo, !off && A.undo_tags != NULL);
+    gtk_widget_set_sensitive(A.btn_reset, !off && !tags_match_orig());
+}
+
+/* Remove every tag from the photo, remembering them for Undo. */
+static void clear_all_tags(void)
+{
+    if (set_mode() || !A.tags->len) return;
+    GPtrArray *old = copy_tags(A.tags);
+    for (guint i = 0; i < old->len; i++) tag_remove(old->pdata[i]);
+    if (A.tags->len) { g_ptr_array_free(old, TRUE); return; } /* blocked */
+    if (A.undo_tags) g_ptr_array_free(A.undo_tags, TRUE);
+    A.undo_tags = old;
+    update_tag_buttons();
+    status("cleared %u tags: Undo brings them back", old->len);
+}
+
+/* Put back what Clear all removed. */
+static void undo_clear(void)
+{
+    if (!A.undo_tags || set_mode()) return;
+    GPtrArray *u = A.undo_tags;
+    A.undo_tags = NULL;
+    for (guint i = 0; i < u->len; i++) tag_add(u->pdata[i]);
+    status("restored %u tags", u->len);
+    g_ptr_array_free(u, TRUE);
+    refresh_tag_ui();
+}
+
+/* Back to the tags the photo had when it was first shown. */
+static void reset_tags(void)
+{
+    if (!A.orig_tags || set_mode()) return;
+    GPtrArray *cur = copy_tags(A.tags);
+    for (guint i = 0; i < cur->len; i++) {
+        gboolean keep = FALSE;
+        for (guint j = 0; j < A.orig_tags->len && !keep; j++) keep = tag_same(cur->pdata[i], A.orig_tags->pdata[j]);
+        if (!keep) tag_remove(cur->pdata[i]);
+    }
+    g_ptr_array_free(cur, TRUE);
+    for (guint j = 0; j < A.orig_tags->len; j++)
+        if (tag_index(A.orig_tags->pdata[j]) < 0) tag_add(A.orig_tags->pdata[j]);
+    status("tags reset to how they were when this photo was shown");
+    refresh_tag_ui();
+}
+
+/* Redraw everything that shows the on-screen photo's tags. */
+static void refresh_tag_ui(void)
+{
+    gboolean sm = set_mode();
+    if (A.lbl_tags_head) {
+        char *h = sm ? g_strdup_printf("%ld IMAGES SELECTED  (✕ all have it, + only some; click to make all)", A.sel_n)
+                     : A.cur < 0 ? g_strdup("NO PHOTOS")
+                     : no_target() ? g_strdup("SELECT ONE OR MORE IMAGES")
+                                   : g_strdup("TAGS ON THIS PHOTO  (click: remove, right-click: edit)");
+        gtk_label_set_text(GTK_LABEL(A.lbl_tags_head), h);
+        g_free(h);
+    }
+    if (A.date_entry) {
+        gtk_widget_set_sensitive(A.date_entry, !sm);
+        gtk_widget_set_sensitive(A.comment_view, !sm);
+    }
+    layout_chips();
+    sync_sug();
+    update_tag_buttons();
+}
+
+/* Rebuild the suggestions from the vocabulary (hotkey order stays stable otherwise). */
+static void build_suggestions(void)
+{
+    if (A.sug) g_ptr_array_free(A.sug, TRUE);
+    A.sug = vocab_sorted(NSUG);
+    layout_sug();
+}
+
+/* A tag the user just created joins the end of the suggestions, if there is room. */
+static void suggest_new(const char *name)
+{
+    if (!A.sug || A.sug->len >= NSUG) return;
+    for (guint i = 0; i < A.sug->len; i++)
+        if (tag_same(A.sug->pdata[i], name)) return;
+    g_ptr_array_add(A.sug, g_strdup(name));
+    layout_sug();
+}
+
+/* Cycle the number of tag columns (1, 2, 3). */
+static void cycle_cols(void)
+{
+    A.ncols = A.ncols % 3 + 1;
+    char *l = g_strdup_printf("columns: %d  (c)", A.ncols);
+    gtk_button_set_label(GTK_BUTTON(A.btn_cols), l);
+    g_free(l);
+    layout_chips();
+    layout_sug();
+}
+
+/* Zoom as a percentage of the fitted view (fitted = 100%). */
+static void update_zoom_btn(void)
+{
+    if (!A.btn_zoom) return;
+    double pct = (A.pb && A.fit > 0) ? A.z / A.fit * 100.0 : 100.0;
+    char *l = g_strdup_printf("%d%%", (int)(pct + 0.5));
+    gtk_button_set_label(GTK_BUTTON(A.btn_zoom), l);
+    g_free(l);
+    GtkStyleContext *sc = gtk_widget_get_style_context(A.btn_zoom);
+    if (pct > 100.5) gtk_style_context_add_class(sc, "zoomed"); else gtk_style_context_remove_class(sc, "zoomed");
+}
+
+/* Keep image offsets valid for the current zoom and canvas size. */
+static void clamp_view(void)
+{
+    int vw = gtk_widget_get_allocated_width(A.canvas), vh = gtk_widget_get_allocated_height(A.canvas);
+    double iw = A.ow * A.z, ih = A.oh * A.z;
+    if (iw <= vw) A.ox = (vw - iw) / 2; else A.ox = fmin(0, fmax(vw - iw, A.ox));
+    if (ih <= vh) A.oy = (vh - ih) / 2; else A.oy = fmin(0, fmax(vh - ih, A.oy));
+    update_zoom_btn();
+}
+
+/* Recompute the fit zoom (never magnify past 1:1) and, in fit mode, apply it. */
+static void refit(void)
+{
+    int vw = gtk_widget_get_allocated_width(A.canvas), vh = gtk_widget_get_allocated_height(A.canvas);
+    if (!A.pb || vw < 2 || vh < 2) return;
+    A.fit = fmin(1.0, fmin((double)vw / A.ow, (double)vh / A.oh));
+    if (A.fit_mode || A.z < A.fit) { A.z = A.fit; A.fit_mode = TRUE; }
+    clamp_view();
+}
+
+/* Swap in the full-resolution decode when the zoom needs more pixels than the preview has. */
+static void ensure_resolution(void)
+{
+    if (!A.pb || A.pb_full) return;
+    double have = (double)gdk_pixbuf_get_width(A.pb) / A.ow;
+    if (have + 1e-9 >= fmin(A.z, 1.0)) return;
+    GdkPixbuf *full = jpeg_load(A.pl->paths[A.cur], 0, 0, NULL, NULL);
+    if (!full) return;
+    g_object_unref(A.pb);
+    A.pb = full;
+    A.pb_full = TRUE;
+}
+
+/* Paint the photo. */
+static gboolean on_draw(GtkWidget *w, cairo_t *cr, gpointer d)
+{
+    int vw = gtk_widget_get_allocated_width(w), vh = gtk_widget_get_allocated_height(w);
+    if (A.pl->n) cairo_set_source_rgb(cr, 0.10, 0.10, 0.11); else cairo_set_source_rgb(cr, 0, 0, 0);
+    cairo_paint(cr);
+    if (!A.pb) return TRUE;
+    double s = A.z * A.ow / gdk_pixbuf_get_width(A.pb);
+    cairo_rectangle(cr, 0, 0, vw, vh);
+    cairo_clip(cr);
+    cairo_translate(cr, A.ox, A.oy);
+    cairo_scale(cr, s, s);
+    gdk_cairo_set_source_pixbuf(cr, A.pb, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), s >= 1.0 ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+    return TRUE;
+}
+
+/* Window resized: refit. */
+static void on_size(GtkWidget *w, GdkRectangle *r, gpointer d)
+{
+    refit();
+}
+
+/* Zoom to z keeping canvas point (cx, cy) fixed. */
+static void zoom_at(double z, double cx, double cy)
+{
+    z = fmax(A.fit, fmin(ZOOM_MAX, z));
+    if (z == A.z) return;
+    A.ox = cx - (cx - A.ox) * z / A.z;
+    A.oy = cy - (cy - A.oy) * z / A.z;
+    A.z = z;
+    A.fit_mode = (z <= A.fit + 1e-9);
+    ensure_resolution();
+    clamp_view();
+    gtk_widget_queue_draw(A.canvas);
+}
+
+/* Zoom around the canvas centre. */
+static void zoom_center(double factor)
+{
+    zoom_at(A.z * factor, gtk_widget_get_allocated_width(A.canvas) / 2.0,
+            gtk_widget_get_allocated_height(A.canvas) / 2.0);
+}
+
+/* Mouse wheel zooms about the pointer. */
+static gboolean on_scroll(GtkWidget *w, GdkEventScroll *e, gpointer d)
+{
+    double dir = 0;
+    if (e->direction == GDK_SCROLL_UP) dir = 1;
+    else if (e->direction == GDK_SCROLL_DOWN) dir = -1;
+    else if (e->direction == GDK_SCROLL_SMOOTH) dir = -e->delta_y;
+    if (dir != 0) zoom_at(A.z * pow(1.25, dir), e->x, e->y);
+    return TRUE;
+}
+
+/* MB2 starts a pan; side buttons page; double click toggles fit / 1:1. */
+static gboolean on_press(GtkWidget *w, GdkEventButton *e, gpointer d)
+{
+    gtk_widget_grab_focus(w);
+    if (e->type == GDK_2BUTTON_PRESS && e->button == 1) {
+        if (A.fit_mode) zoom_at(1.0, e->x, e->y); else zoom_at(A.fit, e->x, e->y);
+    } else if (e->button == 2 || e->button == 1) {
+        A.panning = TRUE;
+        A.px = e->x; A.py = e->y;
+        gdk_window_set_cursor(gtk_widget_get_window(w), gdk_cursor_new_for_display(gdk_display_get_default(), GDK_FLEUR));
+    } else if (e->button == 8) {
+        show_photo(A.cur - 1);
+    } else if (e->button == 9) {
+        show_photo(A.cur + 1);
+    }
+    return TRUE;
+}
+
+/* End a pan. */
+static gboolean on_release(GtkWidget *w, GdkEventButton *e, gpointer d)
+{
+    if (A.panning) {
+        A.panning = FALSE;
+        gdk_window_set_cursor(gtk_widget_get_window(w), NULL);
+    }
+    return TRUE;
+}
+
+/* Drag pans the zoomed photo. */
+static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer d)
+{
+    if (!A.panning) return FALSE;
+    A.ox += e->x - A.px;
+    A.oy += e->y - A.py;
+    A.px = e->x; A.py = e->y;
+    clamp_view();
+    gtk_widget_queue_draw(w);
+    return TRUE;
+}
+
+/* Name shown above the image: full path or file name; in the grid, what is selected. */
+static void update_name_label(void)
+{
+    if (A.cur < 0) { gtk_label_set_text(GTK_LABEL(A.lbl_file), ""); return; }
+    gboolean sm = A.grid_mode && A.sel_n != 1;
+    if (A.grid_mode && A.sel_n == 0) {
+        gtk_label_set_text(GTK_LABEL(A.lbl_file), "Select one or more images");
+    } else if (A.grid_mode && A.sel_n >= 2) {
+        char *t = g_strdup_printf("%ld images selected", A.sel_n);
+        gtk_label_set_text(GTK_LABEL(A.lbl_file), t);
+        g_free(t);
+    } else {
+        char *base = g_path_get_basename(A.pl->paths[A.cur]);
+        gtk_label_set_text(GTK_LABEL(A.lbl_file), A.show_path ? A.pl->paths[A.cur] : base);
+        g_free(base);
+    }
+    gtk_widget_set_tooltip_text(A.lbl_file, sm ? NULL : A.pl->paths[A.cur]);
+}
+
+/* Zoom button: back to the whole image in the window (100%). */
+static void on_zoom_reset(GtkButton *b, gpointer d)
+{
+    A.fit_mode = TRUE;
+    A.z = A.fit;
+    clamp_view();
+    gtk_widget_queue_draw(A.canvas);
+}
+
+/* Toggle: full path / file name only. */
+static void on_toggle_path(GtkToggleButton *b, gpointer d)
+{
+    A.show_path = gtk_toggle_button_get_active(b);
+    update_name_label();
+}
+
+/* Copy the shown name (full path when shown, else the basename) to the clipboard. */
+static void on_copy_name(GtkButton *b, gpointer d)
+{
+    if (A.cur < 0) return;
+    char *base = g_path_get_basename(A.pl->paths[A.cur]);
+    const char *txt = A.show_path ? A.pl->paths[A.cur] : base;
+    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), txt, -1);
+    status("copied %s", txt);
+    g_free(base);
+}
+
+/* Show the on-screen photo's comment and dates. */
+static void load_meta(long idx)
+{
+    XmpMeta m = { 0 };
+    xmp_read_meta(A.pl->paths[idx], &m);
+    A.meta_updating = TRUE;
+    gtk_entry_set_text(GTK_ENTRY(A.date_entry), m.date ? m.date : "");
+    char *wrapped = comment_wrap(m.comment ? m.comment : "");
+    gtk_text_buffer_set_text(A.comment_buf, wrapped, -1);
+    g_free(wrapped);
+    char *tk = g_strdup_printf("camera date: %s", m.taken ? m.taken : "none in file");
+    gtk_label_set_text(GTK_LABEL(A.lbl_taken), tk);
+    g_free(tk);
+    g_free(A.orig_date);
+    A.orig_date = g_strdup(m.date ? m.date : "");
+    A.meta_updating = FALSE;
+    A.meta_dirty = FALSE;
+    gtk_style_context_remove_class(gtk_widget_get_style_context(A.date_entry), "bad");
+    xmp_meta_clear(&m);
+}
+
+/* Date or comment edited. */
+static void on_meta_changed(GtkEditable *e, gpointer d)
+{
+    if (A.meta_updating) return;
+    A.meta_dirty = TRUE;
+    const char *t = gtk_entry_get_text(GTK_ENTRY(A.date_entry));
+    char *n = *t ? date_normalize(t) : g_strdup("");
+    GtkStyleContext *sc = gtk_widget_get_style_context(A.date_entry);
+    if (n) gtk_style_context_remove_class(sc, "bad"); else gtk_style_context_add_class(sc, "bad");
+    g_free(n);
+}
+
+/* Comment buffer edited. */
+static void on_comment_changed(GtkTextBuffer *b, gpointer d)
+{
+    if (!A.meta_updating) A.meta_dirty = TRUE;
+}
+
+/* Enter in the date box: tidy it and return to the photo. */
+static void on_date_activate(GtkEntry *e, gpointer d)
+{
+    const char *t = gtk_entry_get_text(e);
+    char *n = *t ? date_normalize(t) : NULL;
+    if (n) {
+        gtk_entry_set_text(e, n);
+        gtk_widget_grab_focus(A.canvas);
+    } else if (*t) {
+        status("date not valid: use YYYY, YYYY-MM or YYYY-MM-DD (time optional)");
+    } else {
+        gtk_widget_grab_focus(A.canvas);
+    }
+    g_free(n);
+}
+
+/* Is a background edit still running? */
+static gboolean job_running(void)
+{
+    return A.job && !g_atomic_int_get(&A.job->finished);
+}
+
+/* Photo idx's position text; in the grid also how many are selected. */
+static void update_info_label(void)
+{
+    if (!A.pl->n) {
+        gtk_label_set_text(GTK_LABEL(A.lbl_info), "0 / 0");
+        if (A.btn_prev) { gtk_widget_set_sensitive(A.btn_prev, FALSE); gtk_widget_set_sensitive(A.btn_next, FALSE); }
+        return;
+    }
+    char *t = (A.grid_mode && A.sel_n > 1) ? g_strdup_printf("%ld / %zu  ·  %ld selected", A.cur + 1, A.pl->n, A.sel_n)
+                                           : g_strdup_printf("%ld / %zu", A.cur + 1, A.pl->n);
+    gtk_label_set_text(GTK_LABEL(A.lbl_info), t);
+    g_free(t);
+    if (A.btn_prev) { /* nothing before the first photo or after the last */
+        gtk_widget_set_sensitive(A.btn_prev, A.cur > 0);
+        gtk_widget_set_sensitive(A.btn_next, A.cur >= 0 && A.cur < (long)A.pl->n - 1);
+    }
+}
+
+/* Read photo idx's tags, comment and dates into the panel (no image). */
+static void load_photo_data(long idx)
+{
+    g_ptr_array_set_size(A.tags, 0);
+    xmp_read_tags(A.pl->paths[idx], A.tags);
+    A.dirty = FALSE;
+    if (tags_split_commas(A.tags)) {
+        for (guint i = 0; i < A.tags->len; i++) vocab_touch(A.tags->pdata[i]);
+        A.dirty = TRUE;
+        status("split comma tags into separate tags");
+    }
+    /* an edit job may not have reached this file yet: show and later save the new spelling */
+    if (job_running() && A.job->kind == 0) {
+        A.loaded_gen = A.rename_gen - 1;
+        apply_renames(A.loaded_gen);
+    } else {
+        A.loaded_gen = A.rename_gen;
+    }
+    if (A.orig_tags) g_ptr_array_free(A.orig_tags, TRUE);
+    A.orig_tags = copy_tags(A.tags);
+    if (A.undo_tags) { g_ptr_array_free(A.undo_tags, TRUE); A.undo_tags = NULL; }
+    update_info_label();
+    update_name_label();
+    load_meta(idx);
+}
+
+/* Show the photo at idx, saving edits to the one we leave. */
+static void show_photo(long idx)
+{
+    if (idx < 0 || idx >= (long)A.pl->n) return;
+    int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
+    if (bw < 2 || bh < 2) return;
+    if (idx != A.cur) {
+        flush();
+        clear_add_box();
+        if (A.cur >= 0) {
+            if (A.prev_tags) g_ptr_array_free(A.prev_tags, TRUE);
+            A.prev_tags = A.tags;
+            A.tags = g_ptr_array_new_with_free_func(g_free);
+        }
+    }
+    A.cur = idx;
+
+    int fw = 0, fh = 0;
+    GdkPixbuf *pb = cache_get(A.cache, idx, bw, bh, &fw, &fh);
+    if (!pb) pb = jpeg_load(A.pl->paths[idx], bw, bh, &fw, &fh);
+    if (A.pb) g_object_unref(A.pb);
+    A.pb = pb;
+    A.pb_full = FALSE;
+    A.ow = fw; A.oh = fh;
+    A.fit_mode = TRUE;
+    if (pb) refit(); else A.ow = A.oh = 0;
+    gtk_widget_queue_draw(A.canvas);
+
+    load_photo_data(idx);
+    if (!pb) status("cannot decode this file");
+    else status("%d x %d", fw, fh);
+    refresh_tag_ui();
+
+    cache_trim(A.cache, idx, 8);
+    for (int i = 1; i <= PREFETCH; i++) cache_prefetch(A.cache, idx + i, bw, bh);
+    cache_prefetch(A.cache, idx - 1, bw, bh);
+    cache_prefetch(A.cache, idx - 2, bw, bh);
+}
+
+/* ---- grid view ---- */
+
+#define GGAP 8
+
+/* Cell geometry for the current thumbnail size and width. */
+static void grid_geom(int *cols, int *cw, int *ch, int *lab)
+{
+    int vw = gtk_widget_get_allocated_width(A.grid_area);
+    *lab = A.gsize >= 120 ? 16 : 0;
+    *cw = A.gsize + GGAP;
+    *ch = A.gsize + GGAP + *lab;
+    *cols = (vw - GGAP) / *cw;
+    if (*cols < 1) *cols = 1;
+}
+
+/* Photos in the visible rows. */
+static void grid_range(long *lo, long *hi)
+{
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    double v = gtk_adjustment_get_value(A.gadj), page = gtk_widget_get_allocated_height(A.grid_area);
+    long r0 = (long)(v / ch), r1 = (long)((v + page) / ch);
+    *lo = r0 * cols;
+    *hi = (r1 + 1) * cols - 1;
+    if (*hi >= (long)A.pl->n) *hi = (long)A.pl->n - 1;
+    if (*lo < 0) *lo = 0;
+}
+
+/* Size the scroll range for the photo count. */
+static void grid_adjust(void)
+{
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    long rows = ((long)A.pl->n + cols - 1) / cols;
+    double page = gtk_widget_get_allocated_height(A.grid_area);
+    gtk_adjustment_configure(A.gadj, gtk_adjustment_get_value(A.gadj), 0, rows * ch + GGAP, ch * 0.5, page * 0.9, page);
+}
+
+/* Scroll so photo idx is in view. */
+static void grid_ensure_visible(long idx)
+{
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    double v = gtk_adjustment_get_value(A.gadj), page = gtk_widget_get_allocated_height(A.grid_area);
+    double y0 = (double)(idx / cols) * ch;
+    if (y0 < v) gtk_adjustment_set_value(A.gadj, y0);
+    else if (y0 + ch > v + page) gtk_adjustment_set_value(A.gadj, y0 + ch - page);
+}
+
+/* Scroll so photo idx is in the middle. */
+static void grid_center(long idx)
+{
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    double page = gtk_widget_get_allocated_height(A.grid_area);
+    gtk_adjustment_set_value(A.gadj, (double)(idx / cols) * ch + ch / 2.0 - page / 2);
+}
+
+/* Photo under window position (x, y), or -1. */
+static long grid_hit(double x, double y)
+{
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    int vw = gtk_widget_get_allocated_width(A.grid_area);
+    int pad = (vw - cols * cw) / 2;
+    if (pad < 0) pad = 0;
+    double fx = x - pad - GGAP / 2.0, fy = y + gtk_adjustment_get_value(A.gadj) - GGAP / 2.0;
+    if (fx < 0 || fy < 0) return -1;
+    long col = (long)(fx / cw), row = (long)(fy / ch);
+    if (col >= cols) return -1;
+    long idx = row * cols + col;
+    return idx < (long)A.pl->n ? idx : -1;
+}
+
+/* Paint the visible thumbnails with selection and cursor marks. */
+static gboolean on_grid_draw(GtkWidget *w, cairo_t *cr, gpointer d)
+{
+    int vw = gtk_widget_get_allocated_width(w), vh = gtk_widget_get_allocated_height(w);
+    cairo_set_source_rgb(cr, 0.13, 0.13, 0.14);
+    cairo_paint(cr);
+    if (!A.pl->n) return TRUE;
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    long lo, hi;
+    grid_range(&lo, &hi);
+    thumbs_window(A.thumbs, lo, hi);
+    double val = gtk_adjustment_get_value(A.gadj);
+    int pad = (vw - cols * cw) / 2, S = A.gsize;
+    if (pad < 0) pad = 0;
+    PangoLayout *lay = NULL;
+    if (lab) {
+        lay = gtk_widget_create_pango_layout(w, NULL);
+        PangoFontDescription *fd = pango_font_description_from_string("Sans 8");
+        pango_layout_set_font_description(lay, fd);
+        pango_font_description_free(fd);
+        pango_layout_set_width(lay, S * PANGO_SCALE);
+        pango_layout_set_ellipsize(lay, PANGO_ELLIPSIZE_MIDDLE);
+    }
+    for (long i = lo; i <= hi; i++) {
+        double x = pad + (i % cols) * cw + GGAP / 2.0, y = (i / cols) * ch - val + GGAP / 2.0;
+        if (y > vh || y + ch < 0) continue;
+        if (A.sel[i]) {
+            cairo_set_source_rgb(cr, 0.18, 0.44, 0.69);
+            cairo_rectangle(cr, x - 4, y - 4, S + 8, S + 8 + lab);
+            cairo_fill(cr);
+        }
+        GdkPixbuf *pb = thumbs_get(A.thumbs, i, S);
+        if (pb) {
+            int pw = gdk_pixbuf_get_width(pb), ph = gdk_pixbuf_get_height(pb);
+            double sc = (double)S / pw < (double)S / ph ? (double)S / pw : (double)S / ph;
+            cairo_save(cr);
+            cairo_translate(cr, x + (S - pw * sc) / 2, y + (S - ph * sc) / 2);
+            cairo_scale(cr, sc, sc);
+            gdk_cairo_set_source_pixbuf(cr, pb, 0, 0);
+            cairo_paint(cr);
+            cairo_restore(cr);
+        } else {
+            cairo_set_source_rgb(cr, 0.2, 0.2, 0.22);
+            cairo_rectangle(cr, x, y, S, S);
+            cairo_fill(cr);
+        }
+        if (i == A.cur) {
+            cairo_set_source_rgb(cr, 0.96, 0.65, 0.14);
+            cairo_set_line_width(cr, 2.5);
+            cairo_rectangle(cr, x - 2, y - 2, S + 4, S + 4);
+            cairo_stroke(cr);
+        }
+        if (lay) {
+            char *b = g_path_get_basename(A.pl->paths[i]);
+            pango_layout_set_text(lay, b, -1);
+            g_free(b);
+            if (A.sel[i]) cairo_set_source_rgb(cr, 1, 1, 1); else cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
+            cairo_move_to(cr, x, y + S + 2);
+            pango_cairo_show_layout(cr, lay);
+        }
+    }
+    if (lay) g_object_unref(lay);
+    return TRUE;
+}
+
+/* New thumbnails arrived. */
+static void grid_ready(gpointer d)
+{
+    if (A.grid_mode) gtk_widget_queue_draw(A.grid_area);
+}
+
+/* Make photo idx the one whose tags the panel shows (no image is loaded). */
+static void focus_photo(long idx)
+{
+    if (idx < 0 || idx >= (long)A.pl->n || idx == A.cur) return;
+    flush();
+    clear_add_box();
+    A.cur = idx;
+    load_photo_data(idx);
+}
+
+/* Empty the selection. */
+static void sel_clear(void)
+{
+    memset(A.sel, 0, A.pl->n);
+    A.sel_n = 0;
+}
+
+/* Select just idx. */
+static void sel_only(long idx)
+{
+    sel_clear();
+    A.sel[idx] = 1;
+    A.sel_n = 1;
+    A.anchor = idx;
+    focus_photo(idx);
+    selection_changed();
+}
+
+/* Select a..b (replacing the selection); the cursor goes to `cursor`. */
+static void sel_range(long a, long b, long cursor)
+{
+    if (a > b) { long t = a; a = b; b = t; }
+    sel_clear();
+    memset(A.sel + a, 1, b - a + 1);
+    A.sel_n = b - a + 1;
+    focus_photo(cursor);
+    selection_changed();
+}
+
+/* Add or remove idx. */
+static void sel_toggle(long idx)
+{
+    A.sel[idx] ^= 1;
+    A.sel_n += A.sel[idx] ? 1 : -1;
+    A.anchor = idx;
+    focus_photo(idx);
+    selection_changed();
+}
+
+/* Move the cursor to `to`, extending the selection from the anchor or replacing it. */
+static void grid_move(long to, gboolean extend)
+{
+    if (to < 0) to = 0;
+    if (to >= (long)A.pl->n) to = (long)A.pl->n - 1;
+    if (extend) sel_range(A.anchor >= 0 ? A.anchor : A.cur, to, to);
+    else sel_only(to);
+    grid_ensure_visible(to);
+}
+
+/* Show or hide the tag panel. */
+static void show_panel(gboolean on)
+{
+    if (on == A.panel_open) return;
+    int total = gtk_widget_get_allocated_width(A.paned);
+    if (!on) A.panel_w = gtk_widget_get_allocated_width(A.panel);
+    A.panel_open = on;
+    gtk_widget_set_visible(A.panel, on);
+    gtk_widget_set_tooltip_text(A.tab_btn, on ? "Collapse the tag panel  (e)" : "Expand the tag panel  (e)");
+    if (on) {
+        int w = A.panel_w > 200 ? A.panel_w : 560;
+        gtk_paned_set_position(GTK_PANED(A.paned), total - w - 24);
+    } else {
+        gtk_paned_set_position(GTK_PANED(A.paned), total);
+    }
+}
+
+/* Collapse or expand the details pane, keeping its tab. */
+static void show_details(gboolean on)
+{
+    if (on == A.det_open) return;
+    int total = gtk_widget_get_allocated_height(A.panel);
+    if (!on) A.det_pos = gtk_paned_get_position(GTK_PANED(A.panel));
+    A.det_open = on;
+    gtk_widget_set_visible(A.det_content, on);
+    gtk_widget_set_tooltip_text(A.det_tab, on ? "Collapse the details pane" : "Expand the details pane");
+    gtk_paned_set_position(GTK_PANED(A.panel), on ? (A.det_pos > 100 ? A.det_pos : 560) : total);
+}
+
+/* The little tab on the stacked divider. */
+static void on_det_tab(GtkButton *b, gpointer d)
+{
+    show_details(!A.det_open);
+}
+
+/* The little tab on the divider. */
+static void on_tab(GtkButton *b, gpointer d)
+{
+    show_panel(!A.panel_open);
+}
+
+/* Timer: a plain click on a member of a set, not followed by a double click, collapses the set to it. */
+static gboolean coll_cb(gpointer d)
+{
+    A.coll_timer = 0;
+    if (A.grid_mode) sel_only((long)GPOINTER_TO_SIZE(d) - 1);
+    return G_SOURCE_REMOVE;
+}
+
+/* After leaving the grid: load the photo once the image area has its size. */
+static gboolean back_idle(gpointer d)
+{
+    if (A.grid_mode) return G_SOURCE_REMOVE;
+    if (gtk_widget_get_allocated_width(A.canvas) < 50) return G_SOURCE_CONTINUE;
+    show_photo(A.cur);
+    return G_SOURCE_REMOVE;
+}
+
+static long grid_pending = -1; /* photo to centre once the grid has its size */
+
+/* Switch between the single photo and the grid. */
+static void set_grid_mode(gboolean on)
+{
+    if (on == A.grid_mode || A.cur < 0) return;
+    flush();
+    A.grid_mode = on;
+    if (A.coll_timer) { g_source_remove(A.coll_timer); A.coll_timer = 0; }
+    gtk_stack_set_visible_child_name(GTK_STACK(A.stack), on ? "grid" : "single");
+    gtk_widget_set_visible(A.grid_scale, on);
+    gtk_widget_set_visible(A.btn_zoom, !on);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_grid), on);
+    if (on) {
+        sel_clear();
+        A.sel[A.cur] = 1;
+        A.sel_n = 1;
+        A.anchor = A.cur;
+        grid_pending = A.cur;
+        if (gtk_widget_get_allocated_width(A.grid_area) > 50) { grid_adjust(); grid_center(A.cur); grid_pending = -1; }
+        gtk_widget_grab_focus(A.grid_area);
+    } else {
+        gtk_widget_grab_focus(A.canvas);
+        g_idle_add(back_idle, NULL);
+    }
+    selection_changed();
+}
+
+/* Grid resized: refit the scroll range. */
+static void on_grid_size(GtkWidget *w, GdkRectangle *r, gpointer d)
+{
+    grid_adjust();
+    if (grid_pending >= 0 && r->width > 50) { grid_center(grid_pending); grid_pending = -1; }
+}
+
+/* Wheel scrolls; Ctrl+wheel changes the thumbnail size. */
+static gboolean on_grid_scroll(GtkWidget *w, GdkEventScroll *e, gpointer d)
+{
+    double dy;
+    if (e->direction == GDK_SCROLL_UP) dy = -1;
+    else if (e->direction == GDK_SCROLL_DOWN) dy = 1;
+    else if (e->direction == GDK_SCROLL_SMOOTH) dy = e->delta_y;
+    else return FALSE;
+    if (e->state & GDK_CONTROL_MASK) {
+        gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize - dy * 24);
+        return TRUE;
+    }
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    gtk_adjustment_set_value(A.gadj, gtk_adjustment_get_value(A.gadj) + dy * ch * 0.8);
+    return TRUE;
+}
+
+/* Click, Shift-click (range), Ctrl-click (toggle), double-click. */
+static gboolean on_grid_press(GtkWidget *w, GdkEventButton *e, gpointer d)
+{
+    gtk_widget_grab_focus(w);
+    if (e->button != 1) return TRUE;
+    long idx = grid_hit(e->x, e->y);
+    if (e->type == GDK_2BUTTON_PRESS) {
+        if (A.coll_timer) { g_source_remove(A.coll_timer); A.coll_timer = 0; }
+        if (idx < 0) return TRUE;
+        if (A.sel_n >= 2 && A.sel[idx]) { /* a set: open the tag panel to edit all of them */
+            show_panel(TRUE);
+            gtk_widget_grab_focus(A.entry);
+            status("editing %ld photos together", A.sel_n);
+        } else {
+            if (!A.sel[idx] || A.sel_n != 1) sel_only(idx);
+            set_grid_mode(FALSE);
+        }
+        return TRUE;
+    }
+    if (e->type != GDK_BUTTON_PRESS || idx < 0) return TRUE;
+    if (e->state & GDK_SHIFT_MASK) {
+        sel_range(A.anchor >= 0 ? A.anchor : idx, idx, idx);
+    } else if (e->state & GDK_CONTROL_MASK) {
+        sel_toggle(idx);
+    } else if (A.sel_n >= 2 && A.sel[idx]) {
+        if (idx != A.cur) { focus_photo(idx); refresh_tag_ui(); gtk_widget_queue_draw(A.grid_area); }
+        if (A.coll_timer) g_source_remove(A.coll_timer);
+        guint ms = 400;
+        g_object_get(gtk_settings_get_default(), "gtk-double-click-time", &ms, NULL);
+        A.coll_timer = g_timeout_add(ms + 60, coll_cb, GSIZE_TO_POINTER(idx + 1));
+    } else {
+        sel_only(idx);
+    }
+    return TRUE;
+}
+
+/* Thumbnail size slider (or Ctrl+wheel): keep the same photos in view. */
+static void on_gsize(GtkRange *r, gpointer d)
+{
+    int ns = (int)(gtk_range_get_value(r) + 0.5);
+    if (ns == A.gsize) return;
+    long lo, hi;
+    grid_range(&lo, &hi);
+    long target;
+    if (A.cur >= lo && A.cur <= hi) {
+        target = A.cur;
+    } else {
+        int cols, cw, ch, lab;
+        grid_geom(&cols, &cw, &ch, &lab);
+        double mid = gtk_adjustment_get_value(A.gadj) + gtk_widget_get_allocated_height(A.grid_area) / 2.0;
+        target = (long)(mid / ch) * cols;
+    }
+    A.gsize = ns;
+    grid_adjust();
+    grid_center(target < (long)A.pl->n ? target : (long)A.pl->n - 1);
+    gtk_widget_queue_draw(A.grid_area);
+}
+
+/* Keys in the grid; TRUE if used. */
+static gboolean grid_key(guint k, GdkModifierType m)
+{
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    gboolean sh = m & GDK_SHIFT_MASK;
+    long page = (long)(gtk_widget_get_allocated_height(A.grid_area) / ch) * cols;
+    if (page < cols) page = cols;
+    if (m & GDK_CONTROL_MASK) {
+        if (k == GDK_KEY_a) { sel_clear(); memset(A.sel, 1, A.pl->n); A.sel_n = (long)A.pl->n; selection_changed(); return TRUE; }
+        return FALSE;
+    }
+    switch (k) {
+    case GDK_KEY_Left: grid_move(A.cur - 1, sh); return TRUE;
+    case GDK_KEY_Right: grid_move(A.cur + 1, sh); return TRUE;
+    case GDK_KEY_Up: grid_move(A.cur - cols, sh); return TRUE;
+    case GDK_KEY_Down: grid_move(A.cur + cols, sh); return TRUE;
+    case GDK_KEY_Page_Up: grid_move(A.cur - page, sh); return TRUE;
+    case GDK_KEY_Page_Down: grid_move(A.cur + page, sh); return TRUE;
+    case GDK_KEY_Home: grid_move(0, sh); return TRUE;
+    case GDK_KEY_End: grid_move((long)A.pl->n - 1, sh); return TRUE;
+    case GDK_KEY_space: sel_toggle(A.cur); return TRUE;
+    case GDK_KEY_Escape: if (A.sel_n >= 2) sel_only(A.cur); return TRUE;
+    case GDK_KEY_Return: case GDK_KEY_KP_Enter:
+        if (A.sel_n >= 2) { show_panel(TRUE); gtk_widget_grab_focus(A.entry); } else set_grid_mode(FALSE);
+        return TRUE;
+    case GDK_KEY_plus: case GDK_KEY_equal: case GDK_KEY_KP_Add:
+        gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize + 24); return TRUE;
+    case GDK_KEY_minus: case GDK_KEY_KP_Subtract:
+        gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize - 24); return TRUE;
+    case GDK_KEY_u: case GDK_KEY_p: case GDK_KEY_f: case GDK_KEY_z: case GDK_KEY_BackSpace: case GDK_KEY_n: case GDK_KEY_b:
+        return TRUE; /* single-photo keys: nothing to do here */
+    }
+    return FALSE;
+}
+
+/* Grid toggle button. */
+static void on_btn_grid(GtkToggleButton *b, gpointer d)
+{
+    set_grid_mode(gtk_toggle_button_get_active(b));
+}
+
+/* Move the photo (or every selected photo) to the Trash. */
+static void delete_photos(void)
+{
+    if (A.cur < 0) return;
+    if (A.restoring) { status("wait for the restore to finish"); return; }
+    if (!g_atomic_int_get(&A.scan_done)) { status("wait for indexing to finish before deleting"); return; }
+    if (job_running()) { status("wait for the running tag edit to finish before deleting"); return; }
+    GArray *tg = g_array_new(FALSE, FALSE, sizeof(long));
+    if (A.grid_mode && A.sel_n >= 1) {
+        for (long i = 0; i < (long)A.pl->n; i++)
+            if (A.sel[i]) g_array_append_val(tg, i);
+    } else {
+        g_array_append_val(tg, A.cur);
+    }
+    char *base = g_path_get_basename(A.pl->paths[g_array_index(tg, long, 0)]);
+    char *msg = tg->len == 1 ? g_strdup_printf("Move \"%s\" to the Trash?", base)
+                             : g_strdup_printf("Move %u selected photos to the Trash?", tg->len);
+    GtkWidget *q = gtk_message_dialog_new(GTK_WINDOW(A.win), GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+                                          "%s", msg);
+    g_free(msg);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(q),
+                                             "They go to the Trash, not away for good. Restore (N) in qtag, or the "
+                                             "file manager, puts them back.");
+    gtk_dialog_add_button(GTK_DIALOG(q), "Cancel", GTK_RESPONSE_CANCEL);
+    gtk_dialog_add_button(GTK_DIALOG(q), "Move to Trash", GTK_RESPONSE_OK);
+    gtk_dialog_set_default_response(GTK_DIALOG(q), GTK_RESPONSE_CANCEL);
+    int resp = gtk_dialog_run(GTK_DIALOG(q));
+    gtk_widget_destroy(q);
+    g_free(base);
+    if (resp != GTK_RESPONSE_OK) { g_array_free(tg, TRUE); return; }
+
+    /* edits to a photo that is going away are moot; edits to others are saved first */
+    long cur_path_idx = A.cur;
+    gboolean cur_goes = FALSE;
+    for (guint k = 0; k < tg->len; k++) cur_goes |= g_array_index(tg, long, k) == cur_path_idx;
+    if (cur_goes) { A.dirty = FALSE; A.meta_dirty = FALSE; } else flush();
+
+    size_t n = A.pl->n;
+    guint8 *gone = g_malloc0(n);
+    int ok = 0, bad = 0;
+    char *first_err = NULL;
+    long first = -1;
+    for (guint k = 0; k < tg->len; k++) {
+        long i = g_array_index(tg, long, k);
+        GPtrArray *tags = tagcache_copy(i);
+        GFile *f = g_file_new_for_path(A.pl->paths[i]);
+        GError *err = NULL;
+        if (g_file_trash(f, NULL, &err)) {
+            gone[i] = 1;
+            ok++;
+            if (first < 0 || i < first) first = i;
+            for (guint t = 0; t < tags->len; t++) vocab_remove(tags->pdata[t]);
+            g_ptr_array_add(A.trashed, A.pl->paths[i]); /* the string stays alive */
+        } else {
+            bad++;
+            if (!first_err) first_err = g_strdup(err->message);
+            g_error_free(err);
+        }
+        g_object_unref(f);
+        g_ptr_array_free(tags, TRUE);
+    }
+    g_array_free(tg, TRUE);
+    if (ok) {
+        size_t w = 0;
+        for (size_t r = 0; r < n; r++)
+            if (!gone[r]) A.pl->paths[w++] = A.pl->paths[r];
+        A.pl->n = w;
+        cache_clear(A.cache);
+        thumbs_reset(A.thumbs);
+        tagcache_clear();
+        sel_clear();
+        A.anchor = -1;
+        A.cur = -1;
+        if (w == 0) { /* nothing left: an empty black window */
+            if (A.pb) { g_object_unref(A.pb); A.pb = NULL; }
+            A.ow = A.oh = 0;
+            g_ptr_array_set_size(A.tags, 0);
+            A.dirty = FALSE;
+            if (A.orig_tags) { g_ptr_array_free(A.orig_tags, TRUE); A.orig_tags = NULL; }
+            if (A.undo_tags) { g_ptr_array_free(A.undo_tags, TRUE); A.undo_tags = NULL; }
+            A.meta_updating = TRUE;
+            gtk_entry_set_text(GTK_ENTRY(A.date_entry), "");
+            gtk_text_buffer_set_text(A.comment_buf, "", -1);
+            gtk_label_set_text(GTK_LABEL(A.lbl_taken), "");
+            A.meta_updating = FALSE;
+            A.meta_dirty = FALSE;
+            gtk_widget_queue_draw(A.canvas);
+            gtk_widget_queue_draw(A.grid_area);
+            grid_adjust();
+            selection_changed();
+            update_name_label();
+            update_info_label();
+            update_trash_buttons();
+            g_free(gone);
+            status("no photos left");
+            return;
+        }
+        long nc = first < (long)w ? first : (long)w - 1;
+        if (A.grid_mode) {
+            grid_adjust();
+            sel_only(nc);
+            grid_ensure_visible(nc);
+        } else {
+            show_photo(nc);
+        }
+        selection_changed();
+    }
+    g_free(gone);
+    if (bad) {
+        status("%d moved to the Trash, %d FAILED: %s", ok, bad, first_err);
+        GtkWidget *m = gtk_message_dialog_new(GTK_WINDOW(A.win), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
+                                              "%d photo(s) could not be moved to the Trash.", bad);
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(m), "%s", first_err);
+        gtk_dialog_run(GTK_DIALOG(m));
+        gtk_widget_destroy(m);
+    } else {
+        status("%d moved to the Trash", ok);
+    }
+    g_free(first_err);
+    update_trash_buttons();
+}
+
+/* Restore (N): light up only when something deleted in this run can be restored. */
+static void update_trash_buttons(void)
+{
+    if (!A.btn_restore) return;
+    char *l = g_strdup_printf("Restore (%u)", A.trashed->len);
+    gtk_button_set_label(GTK_BUTTON(A.btn_restore), l);
+    g_free(l);
+    gtk_widget_set_sensitive(A.btn_restore, A.trashed->len > 0);
+}
+
+typedef struct {
+    GPtrArray *paths; /* what to restore (strings are never freed) */
+    guint8 *ok;
+    char *first_err;
+} RestoreJob;
+
+/* Quick look-up in the home Trash: the .trashinfo whose Path= is orig, newest copy. Returns the
+ * trashed file's path (g_free) and its info file; NULL if not there (other drives, emptied...). */
+static char *trash_find_home(const char *orig, char **info_out)
+{
+    char *base = g_path_get_basename(orig);
+    char *tdir = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+    char *best = NULL, *best_info = NULL, *best_date = NULL;
+    for (int n = 1; n <= 40; n++) {
+        char *name = n == 1 ? g_strdup(base) : g_strdup_printf("%s.%d", base, n);
+        char *fn = g_strconcat(name, ".trashinfo", NULL);
+        char *info = g_build_filename(tdir, "info", fn, NULL);
+        char *txt = NULL;
+        if (g_file_get_contents(info, &txt, NULL, NULL)) {
+            char *path = NULL, *date = NULL;
+            char **lines = g_strsplit(txt, "\n", -1);
+            for (char **l = lines; *l; l++) {
+                if (g_str_has_prefix(*l, "Path=")) path = g_uri_unescape_string(*l + 5, NULL);
+                else if (g_str_has_prefix(*l, "DeletionDate=")) date = g_strdup(*l + 13);
+            }
+            g_strfreev(lines);
+            char *file = g_build_filename(tdir, "files", name, NULL);
+            if (path && !strcmp(path, orig) && g_file_test(file, G_FILE_TEST_EXISTS) &&
+                (!best || (date && strcmp(date, best_date ? best_date : "") > 0))) {
+                g_free(best); g_free(best_info); g_free(best_date);
+                best = file;
+                best_info = g_strdup(info);
+                best_date = g_strdup(date);
+                file = NULL;
+            }
+            g_free(file);
+            g_free(path);
+            g_free(date);
+            g_free(txt);
+        }
+        g_free(name); g_free(fn); g_free(info);
+    }
+    g_free(base);
+    g_free(tdir);
+    g_free(best_date);
+    *info_out = best_info;
+    return best;
+}
+
+/* Slow path (files trashed on other drives): ask GIO to list the whole Trash once. */
+static GHashTable *trash_enumerate(void)
+{
+    GHashTable *found = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref); /* orig path -> trash file */
+    GHashTable *when = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    GFile *trash = g_file_new_for_uri("trash:///");
+    GFileEnumerator *en = g_file_enumerate_children(trash, "standard::name,trash::orig-path,trash::deletion-date",
+                                                    G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    if (en) {
+        GFileInfo *fi;
+        while ((fi = g_file_enumerator_next_file(en, NULL, NULL))) {
+            const char *op = g_file_info_get_attribute_byte_string(fi, "trash::orig-path");
+            const char *dd = g_file_info_get_attribute_string(fi, "trash::deletion-date");
+            if (op) {
+                const char *prev = g_hash_table_lookup(when, op);
+                if (!prev || (dd && strcmp(dd, prev) > 0)) {
+                    g_hash_table_insert(found, g_strdup(op), g_file_get_child(trash, g_file_info_get_name(fi)));
+                    g_hash_table_insert(when, g_strdup(op), g_strdup(dd ? dd : ""));
+                }
+            }
+            g_object_unref(fi);
+        }
+        g_object_unref(en);
+    }
+    g_object_unref(trash);
+    g_hash_table_destroy(when);
+    return found;
+}
+
+static gboolean restore_done(gpointer p);
+
+/* Background: move each file back out of the Trash. No UI or photo-list access here. */
+static gpointer restore_thread(gpointer p)
+{
+    RestoreJob *j = p;
+    GHashTable *slow = NULL;
+    for (guint k = 0; k < j->paths->len; k++) {
+        const char *path = j->paths->pdata[k];
+        char *info = NULL, *file = trash_find_home(path, &info);
+        GError *err = NULL;
+        gboolean done = FALSE;
+        if (g_file_test(path, G_FILE_TEST_EXISTS)) {
+            if (!j->first_err) j->first_err = g_strdup("a file with that name already exists there");
+            g_free(file); g_free(info);
+            continue;
+        }
+        if (file) {
+            if (g_rename(file, path) == 0) {
+                done = TRUE;
+            } else {
+                GFile *s = g_file_new_for_path(file), *d = g_file_new_for_path(path);
+                done = g_file_move(s, d, G_FILE_COPY_NONE, NULL, NULL, NULL, &err);
+                g_object_unref(s);
+                g_object_unref(d);
+            }
+            if (done) g_unlink(info);
+        } else {
+            if (!slow) slow = trash_enumerate();
+            GFile *src = g_hash_table_lookup(slow, path);
+            if (src) {
+                GFile *d = g_file_new_for_path(path);
+                done = g_file_move(src, d, G_FILE_COPY_NONE, NULL, NULL, NULL, &err);
+                g_object_unref(d);
+            } else if (!j->first_err) {
+                j->first_err = g_strdup("not found in the Trash (already restored or emptied?)");
+            }
+        }
+        if (done) j->ok[k] = 1;
+        else if (err) { if (!j->first_err) j->first_err = g_strdup(err->message); g_error_free(err); }
+        g_free(file);
+        g_free(info);
+    }
+    if (slow) g_hash_table_destroy(slow);
+    g_idle_add(restore_done, j);
+    return NULL;
+}
+
+/* Main loop: put the restored photos back into the list and show them. */
+static gboolean restore_done(gpointer p)
+{
+    RestoreJob *j = p;
+    if (A.restore_timer) { g_source_remove(A.restore_timer); A.restore_timer = 0; }
+    if (A.restore_dlg) { gtk_widget_destroy(A.restore_dlg); A.restore_dlg = NULL; }
+    A.restoring = FALSE;
+    char *curp = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
+    int ok = 0, bad = 0;
+    for (guint k = 0; k < j->paths->len; k++) {
+        char *path = j->paths->pdata[k];
+        if (!j->ok[k]) { bad++; continue; }
+        size_t lo = 0, hi = A.pl->n; /* back in natural order */
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            if (strverscmp(A.pl->paths[mid], path) < 0) lo = mid + 1; else hi = mid;
+        }
+        memmove(A.pl->paths + lo + 1, A.pl->paths + lo, (A.pl->n - lo) * sizeof(char *));
+        A.pl->paths[lo] = path;
+        A.pl->n++;
+        g_ptr_array_remove(A.trashed, path);
+        ok++;
+    }
+    if (ok) {
+        cache_clear(A.cache);
+        thumbs_reset(A.thumbs);
+        tagcache_clear();
+        A.cur = -1;
+        for (size_t i = 0; curp && i < A.pl->n; i++)
+            if (A.pl->paths[i] == curp) A.cur = (long)i;
+        sel_clear();
+        if (A.cur < 0) { /* the list was empty: go to the first photo */
+            if (A.grid_mode) { grid_adjust(); sel_only(0); } else show_photo(0);
+        } else {
+            A.sel[A.cur] = 1;
+            A.sel_n = 1;
+            A.anchor = A.cur;
+            if (A.grid_mode) { grid_adjust(); grid_ensure_visible(A.cur); }
+            else cache_trim(A.cache, A.cur, 8);
+        }
+        selection_changed();
+    }
+    if (bad) status("%d restored, %d FAILED: %s", ok, bad, j->first_err ? j->first_err : "unknown error");
+    else status("%d photos restored", ok);
+    g_ptr_array_free(j->paths, TRUE);
+    g_free(j->ok);
+    g_free(j->first_err);
+    g_free(j);
+    update_trash_buttons();
+    return G_SOURCE_REMOVE;
+}
+
+/* Still busy after half a second: tell the user. */
+static gboolean restore_dlg_cb(gpointer d)
+{
+    A.restore_timer = 0;
+    GtkWidget *w = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_transient_for(GTK_WINDOW(w), GTK_WINDOW(A.win));
+    gtk_window_set_modal(GTK_WINDOW(w), TRUE);
+    gtk_window_set_title(GTK_WINDOW(w), "qtag");
+    gtk_window_set_deletable(GTK_WINDOW(w), FALSE);
+    gtk_window_set_resizable(GTK_WINDOW(w), FALSE);
+    gtk_window_set_position(GTK_WINDOW(w), GTK_WIN_POS_CENTER_ON_PARENT);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_container_set_border_width(GTK_CONTAINER(box), 20);
+    GtkWidget *sp = gtk_spinner_new();
+    gtk_spinner_start(GTK_SPINNER(sp));
+    gtk_box_pack_start(GTK_BOX(box), sp, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Restoring…"), FALSE, FALSE, 0);
+    gtk_container_add(GTK_CONTAINER(w), box);
+    gtk_widget_show_all(w);
+    A.restore_dlg = w;
+    return G_SOURCE_REMOVE;
+}
+
+/* Put every photo deleted during this run back where it was. */
+static void restore_photos(void)
+{
+    if (!A.trashed->len || A.restoring) return;
+    if (job_running()) { status("wait for the running tag edit to finish before restoring"); return; }
+    flush();
+    RestoreJob *j = g_new0(RestoreJob, 1);
+    j->paths = g_ptr_array_new();
+    for (guint k = A.trashed->len; k-- > 0;) g_ptr_array_add(j->paths, A.trashed->pdata[k]); /* newest first */
+    j->ok = g_malloc0(j->paths->len);
+    A.restoring = TRUE;
+    status("restoring %u photos…", j->paths->len);
+    A.restore_timer = g_timeout_add(500, restore_dlg_cb, NULL);
+    g_thread_unref(g_thread_new("restore", restore_thread, j));
+}
+
+/* Jump forward to the next photo that has no tags. */
+static void next_untagged(void)
+{
+    flush();
+    GPtrArray *t = g_ptr_array_new_with_free_func(g_free);
+    for (long i = A.cur + 1; i < (long)A.pl->n; i++) {
+        g_ptr_array_set_size(t, 0);
+        if (xmp_read_tags(A.pl->paths[i], t) == 0 && t->len == 0) {
+            g_ptr_array_free(t, TRUE);
+            show_photo(i);
+            return;
+        }
+    }
+    g_ptr_array_free(t, TRUE);
+    status("no untagged photo after this one");
+}
+
+/* Copy the previous photo's tags onto this one. */
+static void paste_previous(void)
+{
+    if (!A.prev_tags) return;
+    for (guint i = 0; i < A.prev_tags->len; i++) tag_add(A.prev_tags->pdata[i]);
+}
+
+/* Keys that apply whatever has focus. */
+static gboolean nav_key(guint k, GdkModifierType m)
+{
+    switch (k) {
+    case GDK_KEY_Page_Down: if (A.grid_mode) grid_move(A.cur + 1, FALSE); else show_photo(A.cur + 1); return TRUE;
+    case GDK_KEY_Page_Up: if (A.grid_mode) grid_move(A.cur - 1, FALSE); else show_photo(A.cur - 1); return TRUE;
+    }
+    return FALSE;
+}
+
+static void entry_tab(void);
+
+/* Hotkeys. */
+static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d)
+{
+    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(A.win));
+    guint k = e->keyval;
+    GdkModifierType m = e->state & gtk_accelerator_get_default_mod_mask();
+
+    if (focus == A.date_entry || focus == A.comment_view) {
+        if (k == GDK_KEY_Escape) { focus_main(); return TRUE; }
+        return nav_key(k, m);
+    }
+    if (focus == A.entry) {
+        if (k == GDK_KEY_Tab && !(m & GDK_SHIFT_MASK)) { entry_tab(); return TRUE; }
+        if (k == GDK_KEY_Escape) { focus_main(); return TRUE; }
+        return nav_key(k, m); /* Shift+Tab falls through to normal focus traversal */
+    }
+    if (focus && GTK_IS_BUTTON(focus)) { /* a tag button has focus: Enter / Space click it, Tab walks */
+        if (k == GDK_KEY_Escape) { focus_main(); return TRUE; }
+        if (k == GDK_KEY_Return || k == GDK_KEY_KP_Enter || k == GDK_KEY_space || k == GDK_KEY_Tab ||
+            k == GDK_KEY_ISO_Left_Tab)
+            return FALSE;
+    }
+    if (!A.pl->n) { /* empty: only quit does anything */
+        if (k == GDK_KEY_q || ((m & GDK_CONTROL_MASK) && k == GDK_KEY_q)) request_quit();
+        return TRUE;
+    }
+    if (A.grid_mode && grid_key(k, m)) return TRUE;
+    if (m & GDK_CONTROL_MASK) {
+        if (k == GDK_KEY_q) { request_quit(); return TRUE; }
+        if (k == GDK_KEY_l) { gtk_widget_grab_focus(A.entry); return TRUE; }
+        return FALSE;
+    }
+    if (nav_key(k, m)) return TRUE;
+    switch (k) {
+    case GDK_KEY_Right: case GDK_KEY_space: case GDK_KEY_n: show_photo(A.cur + 1); return TRUE;
+    case GDK_KEY_Left: case GDK_KEY_BackSpace: case GDK_KEY_b: show_photo(A.cur - 1); return TRUE;
+    case GDK_KEY_Home: show_photo(0); return TRUE;
+    case GDK_KEY_End: show_photo((long)A.pl->n - 1); return TRUE;
+    case GDK_KEY_Down: show_photo(A.cur + 10); return TRUE;
+    case GDK_KEY_Up: show_photo(A.cur - 10); return TRUE;
+    case GDK_KEY_slash: case GDK_KEY_t: case GDK_KEY_Tab: case GDK_KEY_Return:
+        gtk_widget_grab_focus(A.entry);
+        return TRUE;
+    case GDK_KEY_f: A.fit_mode = TRUE; A.z = A.fit; clamp_view(); gtk_widget_queue_draw(A.canvas); return TRUE;
+    case GDK_KEY_z: zoom_center(1.0 / A.z); return TRUE;
+    case GDK_KEY_plus: case GDK_KEY_equal: case GDK_KEY_KP_Add: zoom_center(1.25); return TRUE;
+    case GDK_KEY_minus: case GDK_KEY_KP_Subtract: zoom_center(0.8); return TRUE;
+    case GDK_KEY_c: cycle_cols(); return TRUE;
+    case GDK_KEY_g: set_grid_mode(!A.grid_mode); return TRUE;
+    case GDK_KEY_e: show_panel(!A.panel_open); return TRUE;
+    case GDK_KEY_Delete: delete_photos(); return TRUE;
+    case GDK_KEY_d: gtk_widget_grab_focus(A.date_entry); return TRUE;
+    case GDK_KEY_m: gtk_widget_grab_focus(A.comment_view); return TRUE;
+    case GDK_KEY_p: paste_previous(); return TRUE;
+    case GDK_KEY_u: next_untagged(); return TRUE;
+    case GDK_KEY_q: request_quit(); return TRUE;
+    }
+    if (k >= GDK_KEY_0 && k <= GDK_KEY_9) {
+        int i = k == GDK_KEY_0 ? 9 : k - GDK_KEY_1;
+        if (i < (int)(A.sug ? A.sug->len : 0)) tag_toggle(A.sug->pdata[i]);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Start of the last comma-separated piece of the entry text (leading spaces skipped). */
+static const char *entry_segment(const char *txt)
+{
+    const char *comma = strrchr(txt, ',');
+    const char *seg = comma ? comma + 1 : txt;
+    while (*seg == ' ') seg++;
+    return seg;
+}
+
+/* First known tag (most used first) that starts with seg and is longer than it; g_free it. */
+static char *prefix_candidate(const char *seg)
+{
+    char *fseg = tag_fold(seg);
+    size_t fl = strlen(fseg);
+    GPtrArray *names = vocab_sorted(-1);
+    char *hit = NULL;
+    for (guint i = 0; i < names->len && !hit; i++) {
+        char *fn = tag_fold(names->pdata[i]);
+        if (g_str_has_prefix(fn, fseg) && strlen(fn) > fl) hit = g_strdup(names->pdata[i]);
+        g_free(fn);
+    }
+    g_ptr_array_free(names, TRUE);
+    g_free(fseg);
+    return hit;
+}
+
+/* After the keystroke has settled (cursor at the end): fill in the rest with the suffix selected. */
+static gboolean complete_idle(gpointer d)
+{
+    A.complete_pending = FALSE;
+    GtkEditable *e = GTK_EDITABLE(A.entry);
+    const char *txt = gtk_entry_get_text(GTK_ENTRY(e));
+    int len = (int)g_utf8_strlen(txt, -1);
+    gint s0, s1;
+    if (gtk_editable_get_selection_bounds(e, &s0, &s1) || gtk_editable_get_position(e) != len) return G_SOURCE_REMOVE;
+    const char *seg = entry_segment(txt);
+    if (!*seg) return G_SOURCE_REMOVE;
+    char *hit = prefix_candidate(seg);
+    if (hit) {
+        char *head = g_strndup(txt, seg - txt);
+        glong typed_end = g_utf8_strlen(head, -1) + g_utf8_strlen(seg, -1);
+        char *full = g_strconcat(head, hit, NULL);
+        A.entry_guard = TRUE;
+        gtk_entry_set_text(GTK_ENTRY(e), full);
+        gtk_editable_select_region(e, typed_end, -1);
+        A.entry_guard = FALSE;
+        A.entry_prev_len = (int)g_utf8_strlen(full, -1);
+        g_free(full);
+        g_free(head);
+        g_free(hit);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/* Tab in the entry: accept the suggested completion one hierarchy part at a time; with none on offer, add the tag and move focus on. */
+static void entry_tab(void)
+{
+    GtkEditable *e = GTK_EDITABLE(A.entry);
+    const char *txt = gtk_entry_get_text(GTK_ENTRY(e));
+    gint s0, s1;
+    if (!gtk_editable_get_selection_bounds(e, &s0, &s1)) {
+        /* no completion on offer: add what is typed, then leave the box for the buttons */
+        if (*txt) g_signal_emit_by_name(A.entry, "activate");
+        gtk_widget_child_focus(A.win, GTK_DIR_TAB_FORWARD);
+        return;
+    }
+    glong off = s0;
+    const char *sel = g_utf8_offset_to_pointer(txt, s0);
+    const char *slash = strchr(sel, '/');
+    glong stop = slash ? off + g_utf8_strlen(sel, slash - sel + 1) : g_utf8_strlen(txt, -1);
+    char *kept = g_strndup(txt, g_utf8_offset_to_pointer(txt, stop) - txt);
+    A.entry_guard = TRUE;
+    gtk_entry_set_text(GTK_ENTRY(e), kept);
+    gtk_editable_set_position(e, -1);
+    A.entry_guard = FALSE;
+    A.entry_prev_len = (int)g_utf8_strlen(kept, -1);
+    g_free(kept);
+    gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
+    if (slash && !A.complete_pending) { A.complete_pending = TRUE; g_idle_add(complete_idle, NULL); }
+}
+
+/* Typing: list other matching tags; when text was added, schedule the inline completion. */
+static void on_entry_changed(GtkEditable *e, gpointer d)
+{
+    if (A.entry_guard) return;
+    const char *txt = gtk_entry_get_text(GTK_ENTRY(e));
+    int len = (int)g_utf8_strlen(txt, -1);
+    gboolean grew = len > A.entry_prev_len;
+    A.entry_prev_len = len;
+
+    const char *seg = entry_segment(txt);
+    if (!*seg) { gtk_label_set_text(GTK_LABEL(A.lbl_match), ""); return; }
+
+    char *fseg = tag_fold(seg);
+    GPtrArray *names = vocab_sorted(-1);
+    GString *others = g_string_new(NULL);
+    int shown = 0;
+    for (guint i = 0; i < names->len && shown < 6; i++) {
+        char *fn = tag_fold(names->pdata[i]);
+        if (strstr(fn, fseg) && strcmp(fn, fseg) != 0) {
+            if (shown) g_string_append(others, "  \u00B7  ");
+            g_string_append(others, names->pdata[i]);
+            shown++;
+        }
+        g_free(fn);
+    }
+    char *hint = shown ? g_strdup_printf("matches: %s", others->str) : g_strdup("new tag");
+    gtk_label_set_text(GTK_LABEL(A.lbl_match), hint);
+    g_free(hint);
+    g_string_free(others, TRUE);
+    g_ptr_array_free(names, TRUE);
+    g_free(fseg);
+
+    if (grew && !A.complete_pending) {
+        A.complete_pending = TRUE;
+        g_idle_add(complete_idle, NULL);
+    }
+}
+
+/* Enter in the entry box: add the typed tag(s), including any completed suffix. */
+static void on_entry_activate(GtkEntry *e, gpointer d)
+{
+    char *text = g_strdup(gtk_entry_get_text(e));
+    A.entry_guard = TRUE;
+    gtk_entry_set_text(e, "");
+    A.entry_guard = FALSE;
+    A.entry_prev_len = 0;
+    gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
+    tags_add_list(text);
+    g_free(text);
+}
+
+/* Prev / Next buttons. */
+static void on_prev(GtkButton *b, gpointer d) { if (A.grid_mode) grid_move(A.cur - 1, FALSE); else show_photo(A.cur - 1); }
+static void on_next(GtkButton *b, gpointer d) { if (A.grid_mode) grid_move(A.cur + 1, FALSE); else show_photo(A.cur + 1); }
+
+/* Save the tag cache file, reporting trouble in the status bar (main thread only). */
+static void save_cache_ui(void)
+{
+    char err[120] = "";
+    if (A.cache_path && tagfile_save(A.cache_path, err, sizeof err) != 0) status("tag cache: %s", err);
+}
+
+/* Background thread: read every photo's tags into the vocabulary, lowest CPU and I/O priority. */
+static gpointer scan_thread(gpointer d)
+{
+    lowprio_thread(1);
+    GPtrArray *t = g_ptr_array_new_with_free_func(g_free);
+    gboolean complete = TRUE;
+    for (size_t i = 0; i < A.pl->n; i++) {
+        if (g_atomic_int_get(&A.scan_cancel)) { complete = FALSE; break; }
+        g_ptr_array_set_size(t, 0);
+        xmp_read_tags(A.pl->paths[i], t);
+        tags_split_commas(t);
+        for (guint j = 0; j < t->len; j++) {
+            char *c = tag_normalize(t->pdata[j]);
+            if (c) { vocab_add(c); g_free(c); }
+        }
+        g_atomic_int_set(&A.scan_pos, (gint)i + 1);
+    }
+    g_ptr_array_free(t, TRUE);
+    if (complete) {
+        vocab_prune_zero();
+        char err[120];
+        if (A.cache_path) tagfile_save(A.cache_path, err, sizeof err);
+        g_atomic_int_set(&A.scan_done, TRUE);
+    }
+    return NULL;
+}
+
+/* Background thread: rename a tag in every photo, or edit tags on the selected photos; lowest priority. */
+static gpointer job_thread(gpointer p)
+{
+    Job *j = p;
+    lowprio_thread(0);
+    for (long k = 0; k < j->total; k++) {
+        if (g_atomic_int_get(&j->cancel)) break;
+        char err[100] = "";
+        int rc;
+        if (j->kind == 0) {
+            g_mutex_lock(&write_lock);
+            rc = retag_file(A.pl->paths[k], j->old, j->new, err, sizeof err);
+            g_mutex_unlock(&write_lock);
+        } else {
+            long i = g_array_index(j->idx, long, k);
+            unsigned am = 0, rm = 0;
+            g_mutex_lock(&write_lock);
+            rc = retag_apply(A.pl->paths[i], (char **)j->adds->pdata, j->adds->len, (char **)j->removes->pdata,
+                             j->removes->len, &am, &rm, err, sizeof err);
+            g_mutex_unlock(&write_lock);
+            if (rc >= 0) {
+                tagcache_drop(i);
+                gboolean cnt = g_atomic_int_get(&A.scan_done) || i < g_atomic_int_get(&A.scan_pos);
+                for (guint b = 0; b < j->adds->len && b < 32; b++)
+                    if (am & (1u << b)) { if (cnt) vocab_add(j->adds->pdata[b]); else vocab_touch(j->adds->pdata[b]); }
+                for (guint b = 0; b < j->removes->len && b < 32; b++)
+                    if ((rm & (1u << b)) && cnt) vocab_remove(j->removes->pdata[b]);
+            }
+        }
+        if (rc > 0) g_atomic_int_inc(&j->changed);
+        if (rc < 0) g_atomic_int_inc(&j->failed);
+        g_atomic_int_set(&j->done, (gint)k + 1);
+    }
+    g_atomic_int_set(&j->finished, TRUE);
+    return NULL;
+}
+
+/* Collect the job thread and drop the job. */
+static void job_finish(void)
+{
+    Job *j = A.job;
+    if (!j) return;
+    g_thread_join(j->th);
+    A.job = NULL;
+    if (j->kind == 1) {
+        if (g_atomic_int_get(&j->cancel)) status("stopped early: %d of %ld photos changed", j->changed, j->total);
+        else if (j->failed) status("%d photos changed, %d FAILED", j->changed, j->failed);
+        else status("%d of %ld selected photos changed", j->changed, j->total);
+        for (guint i = 0; i < j->adds->len; i++) suggest_new(j->adds->pdata[i]);
+        tagcache_clear();
+        if (A.cur >= 0) load_photo_data(A.cur);
+        refresh_tag_ui();
+        selection_changed();
+    } else if (g_atomic_int_get(&j->cancel)) {
+        status("edit of \"%s\" stopped early: %d photos changed; run it again to finish", j->old, j->changed);
+    } else if (j->failed) {
+        status("\"%s\" → \"%s\": %d photos changed, %d FAILED", j->old, j->new, j->changed, j->failed);
+    } else {
+        status("\"%s\" → \"%s\": %d photos changed", j->old, j->new, j->changed);
+        tagcache_clear();
+    }
+    if (j->kind == 0) { /* the files are final: show them as they are on disk */
+        if (A.cur >= 0 && !A.dirty && !A.meta_dirty) load_photo_data(A.cur);
+        refresh_tag_ui();
+        if (set_mode()) selection_changed();
+    }
+    g_free(j->old); g_free(j->new); g_free(j->desc);
+    if (j->idx) g_array_free(j->idx, TRUE);
+    if (j->adds) g_ptr_array_free(j->adds, TRUE);
+    if (j->removes) g_ptr_array_free(j->removes, TRUE);
+    g_free(j);
+}
+
+/* Rename inside a plain tag array (orig/undo snapshots), carrying descendants, deduping. */
+static void remap_array(GPtrArray *a, const char *oldname, const char *newname)
+{
+    if (!a) return;
+    for (guint i = 0; i < a->len; i++) {
+        const char *t = a->pdata[i];
+        const char *rest = tag_same(t, oldname) ? "" : tag_under(t, oldname);
+        if (!rest) continue;
+        char *nn = g_strconcat(newname, rest, NULL);
+        g_free(a->pdata[i]);
+        a->pdata[i] = nn;
+    }
+    for (guint i = 0; i < a->len; i++)
+        for (guint j = i + 1; j < a->len;)
+            if (tag_same(a->pdata[i], a->pdata[j])) g_ptr_array_remove_index(a, j); else j++;
+}
+
+/* Rename \"oldname\" to \"newname\" in every photo, in the background. */
+static void start_rename(const char *oldname, const char *newname)
+{
+    if (job_running()) { status("another tag edit is still running"); return; }
+    if (A.job) job_finish();
+    flush();
+
+    tagcache_clear();
+    RenameRec rr = { g_strdup(oldname), g_strdup(newname), ++A.rename_gen };
+    g_array_append_val(A.renames, rr);
+    if (apply_renames(rr.gen - 1)) { A.dirty = TRUE; flush(); }
+    A.loaded_gen = A.rename_gen;
+    {
+        GPtrArray *names = vocab_sorted(-1);
+        for (guint i = 0; i < names->len; i++) {
+            const char *t = names->pdata[i];
+            const char *rest = tag_same(t, oldname) ? "" : tag_under(t, oldname);
+            if (!rest) continue;
+            char *nn = g_strconcat(newname, rest, NULL);
+            vocab_rename(t, nn);
+            g_free(nn);
+        }
+        g_ptr_array_free(names, TRUE);
+    }
+    build_suggestions();
+    remap_array(A.orig_tags, oldname, newname);
+    remap_array(A.undo_tags, oldname, newname);
+    refresh_tag_ui(); /* the chips and groups on screen show the new names at once */
+    if (set_mode()) selection_changed();
+
+    Job *j = g_new0(Job, 1);
+    j->old = g_strdup(oldname);
+    j->new = g_strdup(newname);
+    j->desc = g_strdup_printf("changing \"%s\" → \"%s\"", oldname, newname);
+    j->total = (long)A.pl->n;
+    A.job = j;
+    j->th = g_thread_new("retag", job_thread, j);
+    status("changing \"%s\" (and everything under it) → \"%s\" in all photos…", oldname, newname);
+}
+
+/* Stop background work, save the cache, leave. */
+static void do_quit(void)
+{
+    flush();
+    g_atomic_int_set(&A.scan_cancel, 1);
+    if (A.scan_thr) { g_thread_join(A.scan_thr); A.scan_thr = NULL; }
+    save_cache_ui();
+    gtk_main_quit();
+}
+
+/* Quit dialog buttons. */
+static void on_quit_response(GtkDialog *dlg, int resp, gpointer d)
+{
+    if (resp == 1) {
+        A.quit_pending = TRUE;
+        gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(dlg, 1), FALSE);
+    } else if (resp == 2) {
+        if (A.job) {
+            g_atomic_int_set(&A.job->cancel, 1);
+            job_finish();
+        }
+        do_quit();
+    }
+}
+
+/* Leave, unless an edit is running: then ask. */
+static void request_quit(void)
+{
+    if (A.restoring) { status("wait for the restore to finish"); return; }
+    flush();
+    if (job_running()) {
+        if (A.quit_dlg) { gtk_window_present(GTK_WINDOW(A.quit_dlg)); return; }
+        A.quit_dlg = gtk_dialog_new_with_buttons("Tag edit still running", GTK_WINDOW(A.win), GTK_DIALOG_MODAL,
+                                                 "Wait for finish", 1, "Close now", 2, NULL);
+        A.quit_lbl = gtk_label_new("");
+        gtk_container_set_border_width(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(A.quit_dlg))), 12);
+        gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(A.quit_dlg))), A.quit_lbl);
+        g_signal_connect(A.quit_dlg, "response", G_CALLBACK(on_quit_response), NULL);
+        gtk_widget_show_all(A.quit_dlg);
+        return;
+    }
+    do_quit();
+}
+
+/* Window close button. */
+static gboolean on_delete(GtkWidget *w, GdkEvent *e, gpointer d)
+{
+    request_quit();
+    return TRUE;
+}
+
+/* UI timer: progress text, edit-job completion, suggestions once there is something to show. */
+static gboolean tick(gpointer d)
+{
+    static int built_early = 0, built_final = 0;
+    char *s;
+
+    if (A.job) {
+        if (g_atomic_int_get(&A.job->finished)) {
+            job_finish();
+            save_cache_ui();
+            if (A.quit_pending) { do_quit(); return G_SOURCE_REMOVE; }
+            if (A.quit_dlg) { gtk_widget_destroy(A.quit_dlg); A.quit_dlg = NULL; }
+        } else {
+            s = g_strdup_printf("%s: %d / %ld", A.job->desc, g_atomic_int_get(&A.job->done), A.job->total);
+            gtk_label_set_text(GTK_LABEL(A.lbl_scan), s);
+            if (A.quit_dlg) gtk_label_set_text(GTK_LABEL(A.quit_lbl), s);
+            g_free(s);
+            return G_SOURCE_CONTINUE;
+        }
+    }
+
+    int pos = g_atomic_int_get(&A.scan_pos);
+    if (g_atomic_int_get(&A.scan_done)) {
+        if (!built_final) { built_final = 1; build_suggestions(); }
+        s = g_strdup_printf("%zu photos indexed", A.pl->n);
+    } else {
+        s = g_strdup_printf("indexing tags %d / %zu", pos, A.pl->n);
+        if (!built_early && pos > 300) { built_early = 1; build_suggestions(); }
+    }
+    gtk_label_set_text(GTK_LABEL(A.lbl_scan), s);
+    g_free(s);
+    return G_SOURCE_CONTINUE;
+}
+
+/* First paint: choose the starting photo once the canvas has a size. */
+static gboolean first_show(gpointer start)
+{
+    if (gtk_widget_get_allocated_width(A.canvas) < 50) return G_SOURCE_CONTINUE;
+    gtk_widget_grab_focus(A.canvas);
+    show_photo(GPOINTER_TO_SIZE(start));
+    return G_SOURCE_REMOVE;
+}
+
+/* Section heading label. */
+static GtkWidget *heading(const char *t)
+{
+    GtkWidget *l = gtk_label_new(t);
+    gtk_widget_set_halign(l, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(l), "head");
+    return l;
+}
+
+/* A flow box for chips or suggestion buttons. */
+static GtkWidget *flow(void)
+{
+    GtkWidget *f = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(f), GTK_SELECTION_NONE);
+    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(f), FALSE);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(f), 3);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(f), 2);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(f), 12);
+    gtk_widget_set_can_focus(f, FALSE);
+    gtk_widget_set_valign(f, GTK_ALIGN_START);
+    return f;
+}
+
+/* Look and feel. */
+static void load_css(void)
+{
+    static const char css[] =
+        "button.chip, button.sug, button.grp { min-height: 0; min-width: 0; margin: 0; }"
+        ".chip { background: #2f6fb0; color: #fff; border-radius: 10px; padding: 0 7px; }"
+        ".chip:hover { background: #c0392b; }"
+        ".sug { border-radius: 10px; padding: 0 6px; }"
+        ".sug:checked { background: #2f6fb0; color: #fff; }"
+        "paned > separator { background-image: none; background-color: #c9ced6; min-width: 6px; min-height: 6px; }"
+        "paned > separator:hover { background-color: #2f6fb0; }"
+        "button.chip:focus, button.sug:focus, button.grp:focus, button.tiny:focus { outline-color: #f5a623; outline-style: solid; outline-width: 2px; outline-offset: 1px; }"
+        "button.tiny.zoomed { background: #f0d29a; }"
+        ".danger { color: #c0392b; }"
+        ".paneltab { min-height: 0; min-width: 0; padding: 14px 3px; margin: 0; border-radius: 6px 0 0 6px; background: #d6d6d6; }"
+        ".paneltab-h { min-height: 0; min-width: 0; padding: 1px 16px; margin: 0; border-radius: 0 0 6px 6px; background: #d6d6d6; }"
+        ".paneltab-h:hover { background: #b9c9dd; }"
+        ".paneltab:hover { background: #b9c9dd; }"
+        ".chip.part { background: #b8751f; }"
+        ".sug.part { background: #f0d29a; color: #222; }"
+        ".grp { background: none; border: none; box-shadow: none; font-weight: bold; color: #666; padding: 0 2px; }"
+        ".grp:hover { color: #2f6fb0; }"
+        "entry.bad { border-color: #c0392b; color: #c0392b; }"
+        ".head { font-weight: bold; color: #888; margin-top: 4px; }"
+        ".dim { color: #888; }"
+        ".big { font-size: 14px; font-weight: bold; }"
+        ".tiny { min-height: 0; min-width: 0; padding: 0 6px; }"
+        ".bar { padding: 2px 6px; }";
+    GtkCssProvider *p = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(p, css, -1, NULL);
+    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(p),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+/* Build the window and run. */
+int ui_run(PhotoList *pl, long start, const char *cache_path)
+{
+    memset(&A, 0, sizeof A);
+    A.pl = pl;
+    A.cur = -1;
+    A.cache_path = cache_path;
+    A.tags = g_ptr_array_new_with_free_func(g_free);
+    A.renames = g_array_new(FALSE, TRUE, sizeof(RenameRec));
+    A.ncols = 2;
+    A.trashed = g_ptr_array_new();
+    A.gsize = 140;
+    A.anchor = -1;
+    A.sel = g_malloc0(pl->n);
+    tagcache = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+    A.collapsed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    A.cache = cache_new(pl);
+    if (cache_path) tagfile_load(cache_path);
+    load_css();
+
+    A.win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(A.win), "qtag " QTAG_VERSION);
+    gtk_window_set_default_size(GTK_WINDOW(A.win), 1400, 900);
+    g_signal_connect(A.win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    g_signal_connect(A.win, "delete-event", G_CALLBACK(on_delete), NULL);
+    g_signal_connect(A.win, "key-press-event", G_CALLBACK(on_key), NULL);
+
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    A.paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    GtkWidget *paned = A.paned;
+    gtk_widget_set_can_focus(paned, FALSE);
+    gtk_paned_set_wide_handle(GTK_PANED(paned), TRUE);
+    gtk_container_add(GTK_CONTAINER(A.win), outer);
+    gtk_box_pack_start(GTK_BOX(outer), paned, TRUE, TRUE, 0);
+
+    /* left: file name bar, image or grid, buttons */
+    GtkWidget *left = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_container_set_border_width(GTK_CONTAINER(top), 3);
+    A.lbl_file = gtk_label_new("");
+    gtk_label_set_ellipsize(GTK_LABEL(A.lbl_file), PANGO_ELLIPSIZE_START);
+    gtk_widget_set_halign(A.lbl_file, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_file), "big");
+    GtkWidget *bcopy = nofocus(gtk_button_new_with_label("⧉"));
+    gtk_widget_set_tooltip_text(bcopy, "Copy the name shown (full path when shown, else file name)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(bcopy), "tiny");
+    g_signal_connect(bcopy, "clicked", G_CALLBACK(on_copy_name), NULL);
+    A.btn_path = nofocus(gtk_toggle_button_new_with_label("/.../..."));
+    gtk_widget_set_tooltip_text(A.btn_path, "Show the full path instead of the file name");
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_path), "tiny");
+    g_signal_connect(A.btn_path, "toggled", G_CALLBACK(on_toggle_path), NULL);
+    A.btn_grid = nofocus(gtk_toggle_button_new_with_label("▦ grid"));
+    gtk_widget_set_tooltip_text(A.btn_grid, "Thumbnail grid  (g)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_grid), "tiny");
+    g_signal_connect(A.btn_grid, "toggled", G_CALLBACK(on_btn_grid), NULL);
+    gtk_box_pack_start(GTK_BOX(top), A.lbl_file, TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(top), A.btn_grid, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(top), gtk_label_new("      "), FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(top), bcopy, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(top), A.btn_path, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(left), top, FALSE, FALSE, 0);
+
+    A.canvas = gtk_drawing_area_new();
+    gtk_widget_set_can_focus(A.canvas, TRUE);
+    gtk_widget_add_events(A.canvas, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_BUTTON_PRESS_MASK |
+                                        GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+    g_signal_connect(A.canvas, "draw", G_CALLBACK(on_draw), NULL);
+    g_signal_connect(A.canvas, "size-allocate", G_CALLBACK(on_size), NULL);
+    g_signal_connect(A.canvas, "scroll-event", G_CALLBACK(on_scroll), NULL);
+    g_signal_connect(A.canvas, "button-press-event", G_CALLBACK(on_press), NULL);
+    g_signal_connect(A.canvas, "button-release-event", G_CALLBACK(on_release), NULL);
+    g_signal_connect(A.canvas, "motion-notify-event", G_CALLBACK(on_motion), NULL);
+    A.stack = gtk_stack_new();
+    gtk_stack_add_named(GTK_STACK(A.stack), A.canvas, "single");
+    GtkWidget *gbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    A.grid_area = gtk_drawing_area_new();
+    gtk_widget_set_can_focus(A.grid_area, TRUE);
+    gtk_widget_add_events(A.grid_area, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_BUTTON_PRESS_MASK);
+    g_signal_connect(A.grid_area, "draw", G_CALLBACK(on_grid_draw), NULL);
+    g_signal_connect(A.grid_area, "size-allocate", G_CALLBACK(on_grid_size), NULL);
+    g_signal_connect(A.grid_area, "scroll-event", G_CALLBACK(on_grid_scroll), NULL);
+    g_signal_connect(A.grid_area, "button-press-event", G_CALLBACK(on_grid_press), NULL);
+    A.gadj = gtk_adjustment_new(0, 0, 1, 1, 1, 1);
+    g_signal_connect_swapped(A.gadj, "value-changed", G_CALLBACK(gtk_widget_queue_draw), A.grid_area);
+    gtk_box_pack_start(GTK_BOX(gbox), A.grid_area, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(gbox), gtk_scrollbar_new(GTK_ORIENTATION_VERTICAL, A.gadj), FALSE, FALSE, 0);
+    gtk_stack_add_named(GTK_STACK(A.stack), gbox, "grid");
+    A.thumbs = thumbs_new(pl, grid_ready, NULL);
+    gtk_box_pack_start(GTK_BOX(left), A.stack, TRUE, TRUE, 0);
+
+    /* bottom row: position + size slider | Prev Next centred | Restore, Delete */
+    GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_container_set_border_width(GTK_CONTAINER(nav), 3);
+    GtkWidget *navl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    A.lbl_info = gtk_label_new("");
+    gtk_box_pack_start(GTK_BOX(navl), A.lbl_info, FALSE, FALSE, 0);
+    A.btn_zoom = nofocus(gtk_button_new_with_label("100%"));
+    gtk_widget_set_tooltip_text(A.btn_zoom, "Zoom: 100% is the whole image in the window. Click to reset  (f)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_zoom), "tiny");
+    g_signal_connect(A.btn_zoom, "clicked", G_CALLBACK(on_zoom_reset), NULL);
+    gtk_box_pack_start(GTK_BOX(navl), A.btn_zoom, FALSE, FALSE, 0);
+    A.grid_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 64, 512, 8);
+    gtk_scale_set_draw_value(GTK_SCALE(A.grid_scale), FALSE);
+    gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize);
+    gtk_widget_set_size_request(A.grid_scale, 180, -1);
+    gtk_widget_set_can_focus(A.grid_scale, FALSE);
+    gtk_widget_set_tooltip_text(A.grid_scale, "Thumbnail size  (Ctrl+wheel, + -)");
+    g_signal_connect(A.grid_scale, "value-changed", G_CALLBACK(on_gsize), NULL);
+    gtk_widget_set_no_show_all(A.grid_scale, TRUE);
+    gtk_box_pack_start(GTK_BOX(navl), A.grid_scale, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(nav), navl, FALSE, FALSE, 0);
+    GtkWidget *navc = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *bp = A.btn_prev = nofocus(gtk_button_new_with_label("◀ Prev"));
+    GtkWidget *bn = A.btn_next = nofocus(gtk_button_new_with_label("Next ▶"));
+    g_signal_connect(bp, "clicked", G_CALLBACK(on_prev), NULL);
+    g_signal_connect(bn, "clicked", G_CALLBACK(on_next), NULL);
+    gtk_box_pack_start(GTK_BOX(navc), bp, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(navc), bn, FALSE, FALSE, 0);
+    gtk_box_set_center_widget(GTK_BOX(nav), navc);
+    GtkWidget *navr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    A.btn_restore = nofocus(gtk_button_new_with_label("Restore (0)"));
+    gtk_widget_set_tooltip_text(A.btn_restore, "Put back every photo deleted during this run");
+    g_signal_connect_swapped(A.btn_restore, "clicked", G_CALLBACK(restore_photos), NULL);
+    gtk_widget_set_sensitive(A.btn_restore, FALSE);
+    A.btn_delete = nofocus(gtk_button_new_with_label("Delete"));
+    gtk_widget_set_tooltip_text(A.btn_delete, "Move this photo (or the selected photos) to the Trash  (Delete key)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_delete), "danger");
+    g_signal_connect_swapped(A.btn_delete, "clicked", G_CALLBACK(delete_photos), NULL);
+    gtk_box_pack_start(GTK_BOX(navr), A.btn_restore, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(navr), A.btn_delete, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(nav), navr, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(left), nav, FALSE, FALSE, 0);
+
+    /* right: collapse tab on the divider, then tags pane over details pane */
+    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    GtkWidget *strip = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(strip), "tabstrip");
+    A.tab_btn = nofocus(gtk_button_new_with_label("⋮"));
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.tab_btn), "paneltab");
+    gtk_widget_set_tooltip_text(A.tab_btn, "Collapse the tag panel  (e)");
+    gtk_widget_set_margin_start(A.tab_btn, 6); /* clear of the divider's own grab area */
+    g_signal_connect(A.tab_btn, "clicked", G_CALLBACK(on_tab), NULL);
+    gtk_box_pack_start(GTK_BOX(strip), gtk_label_new(""), TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(strip), A.tab_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(strip), gtk_label_new(""), TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(right), strip, FALSE, FALSE, 0);
+
+    GtkWidget *vp = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
+    gtk_paned_set_wide_handle(GTK_PANED(vp), TRUE);
+    A.panel = vp;
+    gtk_widget_set_size_request(vp, 300, -1);
+    A.panel_open = TRUE;
+    gtk_box_pack_start(GTK_BOX(right), vp, TRUE, TRUE, 0);
+    gtk_paned_pack1(GTK_PANED(paned), left, TRUE, FALSE);
+    gtk_paned_pack2(GTK_PANED(paned), right, FALSE, FALSE);
+    gtk_paned_set_position(GTK_PANED(paned), 1400 - PANEL_W - 24);
+
+    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3); /* tags pane */
+    gtk_container_set_border_width(GTK_CONTAINER(panel), 8);
+    gtk_paned_pack1(GTK_PANED(vp), panel, TRUE, FALSE);
+
+    GtkWidget *hrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    A.lbl_tags_head = heading("TAGS ON THIS PHOTO");
+    gtk_box_pack_start(GTK_BOX(hrow), A.lbl_tags_head, TRUE, TRUE, 0);
+    A.btn_reset = focusable(gtk_button_new_with_label("Reset"));
+    A.btn_undo = focusable(gtk_button_new_with_label("Undo"));
+    A.btn_clear = focusable(gtk_button_new_with_label("Clear all"));
+    gtk_widget_set_tooltip_text(A.btn_reset, "Tags back to how they were when this photo was shown");
+    gtk_widget_set_tooltip_text(A.btn_undo, "Bring back the tags Clear all removed");
+    gtk_widget_set_tooltip_text(A.btn_clear, "Remove every tag from this photo");
+    GtkWidget *bs[3] = { A.btn_reset, A.btn_undo, A.btn_clear };
+    for (int i = 0; i < 3; i++) gtk_style_context_add_class(gtk_widget_get_style_context(bs[i]), "tiny");
+    g_signal_connect_swapped(A.btn_clear, "clicked", G_CALLBACK(clear_all_tags), NULL);
+    g_signal_connect_swapped(A.btn_undo, "clicked", G_CALLBACK(undo_clear), NULL);
+    g_signal_connect_swapped(A.btn_reset, "clicked", G_CALLBACK(reset_tags), NULL);
+    GtkWidget *tbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3); /* children in visual order = Tab order */
+    gtk_box_pack_start(GTK_BOX(tbox), A.btn_clear, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(tbox), A.btn_undo, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(tbox), A.btn_reset, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(hrow), tbox, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(panel), hrow, FALSE, FALSE, 0);
+    A.cur_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_box_pack_start(GTK_BOX(panel), A.cur_box, FALSE, FALSE, 0);
+
+    gtk_box_pack_start(GTK_BOX(panel), heading("ADD TAGS  ( / or t or Enter to focus; Tab completes one part )"), FALSE, FALSE, 0);
+    A.entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(A.entry), "tag, Group/Sub/Tag, or several separated by commas");
+    g_signal_connect(A.entry, "changed", G_CALLBACK(on_entry_changed), NULL);
+    g_signal_connect(A.entry, "activate", G_CALLBACK(on_entry_activate), NULL);
+    gtk_box_pack_start(GTK_BOX(panel), A.entry, FALSE, FALSE, 0);
+    A.lbl_match = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(A.lbl_match), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(A.lbl_match), TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_match), "dim");
+    gtk_box_pack_start(GTK_BOX(panel), A.lbl_match, FALSE, FALSE, 0);
+
+    GtkWidget *sh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_box_pack_start(GTK_BOX(sh), heading("SUGGESTED  (keys 1-9, 0)"), FALSE, FALSE, 0);
+    A.btn_cols = nofocus(gtk_button_new_with_label("columns: 2  (c)"));
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_cols), "tiny");
+    g_signal_connect_swapped(A.btn_cols, "clicked", G_CALLBACK(cycle_cols), NULL);
+    gtk_box_pack_end(GTK_BOX(sh), A.btn_cols, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(panel), sh, FALSE, FALSE, 0);
+    GtkWidget *sc = gtk_scrolled_window_new(NULL, NULL);
+    gtk_widget_set_can_focus(sc, FALSE); /* Tab goes to the buttons inside, not the scroller */
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    A.sug_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    gtk_container_add(GTK_CONTAINER(sc), A.sug_box);
+    gtk_container_set_focus_vadjustment(GTK_CONTAINER(A.sug_box), gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sc)));
+    gtk_box_pack_start(GTK_BOX(panel), sc, TRUE, TRUE, 0);
+
+    GtkWidget *detwrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0); /* details pane: tab strip + content */
+    GtkWidget *dstrip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    A.det_tab = nofocus(gtk_button_new_with_label("⋯"));
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.det_tab), "paneltab-h");
+    gtk_widget_set_tooltip_text(A.det_tab, "Collapse the details pane");
+    gtk_widget_set_margin_top(A.det_tab, 6); /* clear of the divider's own grab area */
+    g_signal_connect(A.det_tab, "clicked", G_CALLBACK(on_det_tab), NULL);
+    gtk_box_pack_start(GTK_BOX(dstrip), gtk_label_new(""), TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(dstrip), A.det_tab, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(dstrip), gtk_label_new(""), TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(detwrap), dstrip, FALSE, FALSE, 0);
+    GtkWidget *det = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    A.det_content = det;
+    A.det_open = TRUE;
+    gtk_container_set_border_width(GTK_CONTAINER(det), 8);
+    gtk_box_pack_start(GTK_BOX(detwrap), det, TRUE, TRUE, 0);
+    gtk_paned_pack2(GTK_PANED(vp), detwrap, FALSE, FALSE);
+    gtk_paned_set_position(GTK_PANED(vp), 560);
+    gtk_box_pack_start(GTK_BOX(det), heading("DETAILS  (d: date, m: comment)"), FALSE, FALSE, 0);
+    A.lbl_taken = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(A.lbl_taken), 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_taken), "dim");
+    gtk_box_pack_start(GTK_BOX(det), A.lbl_taken, FALSE, FALSE, 0);
+    GtkWidget *drow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_pack_start(GTK_BOX(drow), gtk_label_new("Date"), FALSE, FALSE, 0);
+    A.date_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(A.date_entry), "YYYY, YYYY-MM or YYYY-MM-DD");
+    g_signal_connect(A.date_entry, "changed", G_CALLBACK(on_meta_changed), NULL);
+    g_signal_connect(A.date_entry, "activate", G_CALLBACK(on_date_activate), NULL);
+    gtk_box_pack_start(GTK_BOX(drow), A.date_entry, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(det), drow, FALSE, FALSE, 0);
+    GtkWidget *csc = gtk_scrolled_window_new(NULL, NULL);
+    gtk_widget_set_can_focus(csc, FALSE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(csc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(csc), 48);
+    gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(csc), GTK_SHADOW_IN);
+    A.comment_view = gtk_text_view_new();
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(A.comment_view), GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_accepts_tab(GTK_TEXT_VIEW(A.comment_view), FALSE);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(A.comment_view), 4);
+    A.comment_buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(A.comment_view));
+    g_signal_connect(A.comment_buf, "changed", G_CALLBACK(on_comment_changed), NULL);
+    gtk_container_add(GTK_CONTAINER(csc), A.comment_view);
+    gtk_box_pack_start(GTK_BOX(det), csc, TRUE, TRUE, 0);
+
+    GtkWidget *help = gtk_label_new(
+        "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
+        "g grid   e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
+        "wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f fit   z 1:1   q  save and quit");
+    gtk_widget_set_halign(help, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(help), "dim");
+    gtk_box_pack_start(GTK_BOX(det), help, FALSE, FALSE, 0);
+
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bar), "bar");
+    A.lbl_status = gtk_label_new("");
+    A.lbl_scan = gtk_label_new("");
+    gtk_box_pack_start(GTK_BOX(bar), A.lbl_status, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(bar), A.lbl_scan, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(outer), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(outer), bar, FALSE, FALSE, 0);
+
+    gtk_widget_show_all(A.win);
+    build_suggestions(); /* from the cache file, until the scan has counts */
+    g_idle_add(first_show, GSIZE_TO_POINTER(start));
+    A.scan_thr = g_thread_new("scan", scan_thread, NULL);
+    g_timeout_add(300, tick, NULL);
+    gtk_main();
+    return 0;
+}

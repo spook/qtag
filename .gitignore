@@ -1,0 +1,7 @@
+/build/
+/qtag
+*.o
+*.d
+core
+vgcore.*
+*.swp
