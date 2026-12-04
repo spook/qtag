@@ -19,7 +19,6 @@ char *tag_fold(const char *s);
 /* Same tag ignoring case? */
 int tag_same(const char *a, const char *b);
 
-
 /* If t lies under parent in the hierarchy (parent + "/" + more, ignoring case): the "/more"
  * part (a pointer into t). Otherwise NULL. A tag is not under itself. */
 const char *tag_under(const char *t, const char *parent);

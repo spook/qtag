@@ -2,8 +2,8 @@
 #define _GNU_SOURCE
 #include <glib.h>
 #include <stdio.h>
-#include <unistd.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../src/tagfile.h"
 #include "../src/tagname.h"
@@ -12,16 +12,15 @@
 static int fails = 0, tests = 0;
 
 /* TAP-style check. */
-static void ok(int cond, const char *name)
-{
+static void ok(int cond, const char *name) {
     printf("%s %d - %s\n", cond ? "ok" : "not ok", ++tests, name);
-    if (!cond) fails++;
+    if (!cond)
+        fails++;
 }
 
 /* normalize(in) == want (NULL means rejected)? */
-static void norm(const char *in, const char *want)
-{
-    char *r = tag_normalize(in);
+static void norm(const char *in, const char *want) {
+    char *r    = tag_normalize(in);
     char *name = g_strdup_printf("normalize \"%s\" -> %s", in, want ? want : "(reject)");
     ok(want ? (r && !strcmp(r, want)) : r == NULL, name);
     g_free(name);
@@ -29,8 +28,7 @@ static void norm(const char *in, const char *want)
 }
 
 /* Entry point. */
-int main(void)
-{
+int main(void) {
     norm("/Noella Novotny", "Noella Novotny");
     norm("  a   b  ", "a b");
     norm("#barn,", "barn");
@@ -50,16 +48,19 @@ int main(void)
     g_ptr_array_add(sp, g_strdup("TYLER"));
     g_ptr_array_add(sp, g_strdup("barn"));
     ok(tags_split_commas(sp) == 1 && sp->len == 4 && !strcmp(sp->pdata[1], "critters") &&
-       !strcmp(sp->pdata[2], "Tyler") && !strcmp(sp->pdata[3], "barn"), "comma tag splits and dedupes");
+           !strcmp(sp->pdata[2], "Tyler") && !strcmp(sp->pdata[3], "barn"),
+       "comma tag splits and dedupes");
     g_ptr_array_free(sp, TRUE);
     {
-        const char *in[] = { "1987", "1987-6", "1987/06/05", "1987:06:05 14:30:09", "2001-02-30", "87", "June 1987", "1987-13", NULL };
-        const char *want[] = { "1987", "1987-06", "1987-06-05", "1987-06-05T14:30:09", NULL, NULL, NULL, NULL };
+        const char *in[] =
+            {"1987", "1987-6", "1987/06/05", "1987:06:05 14:30:09", "2001-02-30", "87", "June 1987", "1987-13", NULL};
+        const char *want[] = {"1987", "1987-06", "1987-06-05", "1987-06-05T14:30:09", NULL, NULL, NULL, NULL};
         for (int i = 0; in[i]; i++) {
-            char *r = date_normalize(in[i]);
+            char *r  = date_normalize(in[i]);
             char *nm = g_strdup_printf("date \"%s\" -> %s", in[i], want[i] ? want[i] : "(reject)");
             ok(want[i] ? (r && !strcmp(r, want[i])) : r == NULL, nm);
-            g_free(nm); g_free(r);
+            g_free(nm);
+            g_free(r);
         }
     }
     ok(tag_same("Noella", "nOELLA"), "tag_same ignores case");
@@ -82,9 +83,11 @@ int main(void)
 
     vocab_rename("noella novotny", "Noella Novak");
     {
-        GPtrArray *r = vocab_sorted(-1);
-        int old_listed = 0;
-        for (guint i = 0; i < r->len; i++) if (!strcmp(r->pdata[i], "Noella Novotny")) old_listed++;
+        GPtrArray *r          = vocab_sorted(-1);
+        int        old_listed = 0;
+        for (guint i = 0; i < r->len; i++)
+            if (!strcmp(r->pdata[i], "Noella Novotny"))
+                old_listed++;
         ok(vocab_count("Noella Novak") == 2 && !old_listed, "rename moves count, old name unlisted");
         g_ptr_array_free(r, TRUE);
     }
@@ -104,15 +107,17 @@ int main(void)
     g_ptr_array_free(s, TRUE);
 
     char path[] = "/tmp/qtag-unit-XXXXXX";
-    int fd = g_mkstemp(path);
+    int  fd     = g_mkstemp(path);
     close(fd);
     g_file_set_contents(path, "zebra\n  /Apple \nbanana\nAPPLE\n\n\xff\xfe\n", -1, NULL);
     vocab_reset();
     int n = tagfile_load(path);
     ok(n >= 3, "load reads unsorted, messy lines");
-    GPtrArray *all = vocab_sorted(-1);
-    int apple = 0;
-    for (guint i = 0; i < all->len; i++) if (tag_same(all->pdata[i], "apple")) apple++;
+    GPtrArray *all   = vocab_sorted(-1);
+    int        apple = 0;
+    for (guint i = 0; i < all->len; i++)
+        if (tag_same(all->pdata[i], "apple"))
+            apple++;
     ok(apple == 1, "load folds case duplicates");
     g_ptr_array_free(all, TRUE);
     char err[100] = "";
@@ -120,8 +125,7 @@ int main(void)
     char *txt = NULL;
     g_file_get_contents(path, &txt, NULL, NULL);
     ok(strstr(txt, "banana\n") && strstr(txt, "zebra\n") && strstr(txt, "Apple\n"), "saved all tags");
-    ok(strstr(txt, "Apple") < strstr(txt, "banana") && strstr(txt, "banana") < strstr(txt, "zebra"),
-       "saved sorted");
+    ok(strstr(txt, "Apple") < strstr(txt, "banana") && strstr(txt, "banana") < strstr(txt, "zebra"), "saved sorted");
     g_free(txt);
     unlink(path);
 

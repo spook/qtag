@@ -10,125 +10,128 @@
 #define MAX_BYTES (256u << 20)
 #define MARGIN    40 /* photos beyond the window still worth loading */
 
-static const int BUCKETS[] = { 96, 160, 256, 384, 512, 768 };
+static const int BUCKETS[] = {96, 160, 256, 384, 512, 768};
 
 typedef struct {
     GdkPixbuf *pb; /* NULL: decode failed */
-    int bucket;
-    guint64 stamp;
+    int        bucket;
+    guint64    stamp;
 } Ent;
 
 typedef struct {
-    long idx;
+    long       idx;
     GdkPixbuf *pb;
-    int bucket;
+    int        bucket;
 } Done;
 
 struct Thumbs {
-    PhotoList *pl;
+    PhotoList   *pl;
     GThreadPool *pool;
-    GMutex lock;
-    GHashTable *tbl;     /* idx -> Ent */
-    GHashTable *pending; /* idx -> bucket */
-    GSList *done;
-    gboolean idle_queued;
-    gint lo, hi;
-    gint gen;
-    guint64 stamp;
-    gsize bytes;
+    GMutex       lock;
+    GHashTable  *tbl;     /* idx -> Ent */
+    GHashTable  *pending; /* idx -> bucket */
+    GSList      *done;
+    gboolean     idle_queued;
+    gint         lo, hi;
+    gint         gen;
+    guint64      stamp;
+    gsize        bytes;
     void (*ready)(gpointer);
     gpointer ud;
 };
 
 /* Smallest decode bucket covering size. */
-static int bucket_for(int size)
-{
+static int bucket_for(int size) {
     for (guint i = 0; i < G_N_ELEMENTS(BUCKETS); i++)
-        if (BUCKETS[i] >= size) return BUCKETS[i];
+        if (BUCKETS[i] >= size)
+            return BUCKETS[i];
     return BUCKETS[G_N_ELEMENTS(BUCKETS) - 1];
 }
 
 /* Free an entry. */
-static void ent_free(gpointer p)
-{
+static void ent_free(gpointer p) {
     Ent *e = p;
-    if (e->pb) g_object_unref(e->pb);
+    if (e->pb)
+        g_object_unref(e->pb);
     g_free(e);
 }
 
 /* Oldest-first order. */
-static int by_stamp(gconstpointer a, gconstpointer b)
-{
+static int by_stamp(gconstpointer a, gconstpointer b) {
     guint64 x = (*(Ent *const *)a)->stamp, y = (*(Ent *const *)b)->stamp;
     return x < y ? -1 : x > y;
 }
 
 /* Drop the least recently used thumbnails until the cache is under three quarters of its cap. */
-static void evict(Thumbs *t)
-{
-    GPtrArray *all = g_ptr_array_new();
+static void evict(Thumbs *t) {
+    GPtrArray     *all = g_ptr_array_new();
     GHashTableIter it;
-    gpointer k, v;
+    gpointer       k, v;
     g_hash_table_iter_init(&it, t->tbl);
-    while (g_hash_table_iter_next(&it, &k, &v)) g_ptr_array_add(all, v);
+    while (g_hash_table_iter_next(&it, &k, &v))
+        g_ptr_array_add(all, v);
     g_ptr_array_sort(all, by_stamp);
     for (guint i = 0; i < all->len && t->bytes > MAX_BYTES / 4 * 3; i++) {
         Ent *e = all->pdata[i];
-        if (e->pb) t->bytes -= gdk_pixbuf_get_byte_length(e->pb);
+        if (e->pb)
+            t->bytes -= gdk_pixbuf_get_byte_length(e->pb);
         g_hash_table_iter_init(&it, t->tbl);
         while (g_hash_table_iter_next(&it, &k, &v))
-            if (v == e) { g_hash_table_iter_remove(&it); break; }
+            if (v == e) {
+                g_hash_table_iter_remove(&it);
+                break;
+            }
     }
     g_ptr_array_free(all, TRUE);
 }
 
 /* Main loop: take finished thumbnails into the cache. */
-static gboolean done_idle(gpointer d)
-{
+static gboolean done_idle(gpointer d) {
     Thumbs *t = d;
     g_mutex_lock(&t->lock);
-    GSList *l = t->done;
-    t->done = NULL;
+    GSList *l      = t->done;
+    t->done        = NULL;
     t->idle_queued = FALSE;
     for (GSList *i = l; i; i = i->next) {
-        Done *dn = i->data;
-        Ent *old = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(dn->idx));
-        if (old && old->pb) t->bytes -= gdk_pixbuf_get_byte_length(old->pb);
-        Ent *e = g_new0(Ent, 1);
-        e->pb = dn->pb;
+        Done *dn  = i->data;
+        Ent  *old = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(dn->idx));
+        if (old && old->pb)
+            t->bytes -= gdk_pixbuf_get_byte_length(old->pb);
+        Ent *e    = g_new0(Ent, 1);
+        e->pb     = dn->pb;
         e->bucket = dn->bucket;
-        e->stamp = ++t->stamp;
-        if (e->pb) t->bytes += gdk_pixbuf_get_byte_length(e->pb);
+        e->stamp  = ++t->stamp;
+        if (e->pb)
+            t->bytes += gdk_pixbuf_get_byte_length(e->pb);
         g_hash_table_insert(t->tbl, GSIZE_TO_POINTER(dn->idx), e);
         g_free(dn);
     }
     g_slist_free(l);
-    if (t->bytes > MAX_BYTES) evict(t);
+    if (t->bytes > MAX_BYTES)
+        evict(t);
     g_mutex_unlock(&t->lock);
     t->ready(t->ud);
     return G_SOURCE_REMOVE;
 }
 
 /* Nearest to the middle of the window first. */
-static gint sortfn(gconstpointer a, gconstpointer b, gpointer d)
-{
-    Thumbs *t = d;
-    long c = ((long)g_atomic_int_get(&t->lo) + g_atomic_int_get(&t->hi)) / 2;
-    long da = labs((long)GPOINTER_TO_SIZE(a) - 1 - c), db = labs((long)GPOINTER_TO_SIZE(b) - 1 - c);
+static gint sortfn(gconstpointer a, gconstpointer b, gpointer d) {
+    Thumbs *t  = d;
+    long    c  = ((long)g_atomic_int_get(&t->lo) + g_atomic_int_get(&t->hi)) / 2;
+    long    da = labs((long)GPOINTER_TO_SIZE(a) - 1 - c), db = labs((long)GPOINTER_TO_SIZE(b) - 1 - c);
     return da < db ? -1 : da > db;
 }
 
 /* Thread pool worker: decode one thumbnail. */
-static void worker(gpointer data, gpointer d)
-{
-    Thumbs *t = d;
-    long idx = (long)GPOINTER_TO_SIZE(data) - 1;
-    gpointer pv = NULL;
+static void worker(gpointer data, gpointer d) {
+    Thumbs  *t   = d;
+    long     idx = (long)GPOINTER_TO_SIZE(data) - 1;
+    gpointer pv  = NULL;
     g_mutex_lock(&t->lock);
-    gboolean have = g_hash_table_lookup_extended(t->pending, GSIZE_TO_POINTER(idx), NULL, &pv);
-    int bucket = GPOINTER_TO_INT(pv);
-    gint gen = t->gen;
-    long lo = g_atomic_int_get(&t->lo), hi = g_atomic_int_get(&t->hi);
+    gboolean have   = g_hash_table_lookup_extended(t->pending, GSIZE_TO_POINTER(idx), NULL, &pv);
+    int      bucket = GPOINTER_TO_INT(pv);
+    gint     gen    = t->gen;
+    long     lo = g_atomic_int_get(&t->lo), hi = g_atomic_int_get(&t->hi);
     if (!have || idx < lo - MARGIN || idx > hi + MARGIN) {
         g_hash_table_remove(t->pending, GSIZE_TO_POINTER(idx));
         g_mutex_unlock(&t->lock);
@@ -140,88 +143,94 @@ static void worker(gpointer data, gpointer d)
     if (pb) {
         int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
         if (w > bucket || h > bucket) {
-            double sc = (double)bucket / (w > h ? w : h);
-            GdkPixbuf *s = gdk_pixbuf_scale_simple(pb, w * sc + 0.5 < 1 ? 1 : w * sc + 0.5,
-                                                   h * sc + 0.5 < 1 ? 1 : h * sc + 0.5, GDK_INTERP_BILINEAR);
+            double     sc = (double)bucket / (w > h ? w : h);
+            GdkPixbuf *s  = gdk_pixbuf_scale_simple(pb,
+                                                   w * sc + 0.5 < 1 ? 1 : w * sc + 0.5,
+                                                   h * sc + 0.5 < 1 ? 1 : h * sc + 0.5,
+                                                   GDK_INTERP_BILINEAR);
             g_object_unref(pb);
             pb = s;
         }
     }
-    Done *dn = g_new0(Done, 1);
-    dn->idx = idx;
-    dn->pb = pb;
+    Done *dn   = g_new0(Done, 1);
+    dn->idx    = idx;
+    dn->pb     = pb;
     dn->bucket = bucket;
     g_mutex_lock(&t->lock);
     if (gen != t->gen) { /* the photo list changed while decoding */
         g_mutex_unlock(&t->lock);
-        if (pb) g_object_unref(pb);
+        if (pb)
+            g_object_unref(pb);
         g_free(dn);
         return;
     }
     g_hash_table_remove(t->pending, GSIZE_TO_POINTER(idx));
     t->done = g_slist_prepend(t->done, dn);
-    if (!t->idle_queued) { t->idle_queued = TRUE; g_idle_add(done_idle, t); }
+    if (!t->idle_queued) {
+        t->idle_queued = TRUE;
+        g_idle_add(done_idle, t);
+    }
     g_mutex_unlock(&t->lock);
 }
 
 /* New loader with 3 worker threads. */
-Thumbs *thumbs_new(PhotoList *pl, void (*ready)(gpointer), gpointer ud)
-{
+Thumbs *thumbs_new(PhotoList *pl, void (*ready)(gpointer), gpointer ud) {
     Thumbs *t = g_new0(Thumbs, 1);
-    t->pl = pl;
-    t->ready = ready;
-    t->ud = ud;
+    t->pl     = pl;
+    t->ready  = ready;
+    t->ud     = ud;
     g_mutex_init(&t->lock);
-    t->tbl = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, ent_free);
+    t->tbl     = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, ent_free);
     t->pending = g_hash_table_new(g_direct_hash, g_direct_equal);
-    t->pool = g_thread_pool_new(worker, t, 3, FALSE, NULL);
+    t->pool    = g_thread_pool_new(worker, t, 3, FALSE, NULL);
     g_thread_pool_set_sort_function(t->pool, sortfn, t);
     return t;
 }
 
 /* Cached thumbnail, queueing a better one when needed. */
-GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size)
-{
+GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size) {
     int want = bucket_for(size);
     g_mutex_lock(&t->lock);
-    Ent *e = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(idx));
-    GdkPixbuf *pb = NULL;
-    gboolean request = TRUE;
+    Ent       *e       = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(idx));
+    GdkPixbuf *pb      = NULL;
+    gboolean   request = TRUE;
     if (e) {
         e->stamp = ++t->stamp;
-        pb = e->pb;
-        if (e->bucket >= want) request = FALSE;
+        pb       = e->pb;
+        if (e->bucket >= want)
+            request = FALSE;
     }
     if (request) {
         gpointer pv;
         gboolean was = g_hash_table_lookup_extended(t->pending, GSIZE_TO_POINTER(idx), NULL, &pv);
-        if (!was || GPOINTER_TO_INT(pv) < want) g_hash_table_insert(t->pending, GSIZE_TO_POINTER(idx), GINT_TO_POINTER(want));
-        if (!was) g_thread_pool_push(t->pool, GSIZE_TO_POINTER(idx + 1), NULL);
+        if (!was || GPOINTER_TO_INT(pv) < want)
+            g_hash_table_insert(t->pending, GSIZE_TO_POINTER(idx), GINT_TO_POINTER(want));
+        if (!was)
+            g_thread_pool_push(t->pool, GSIZE_TO_POINTER(idx + 1), NULL);
     }
     g_mutex_unlock(&t->lock);
     return pb;
 }
 
 /* On-screen window. */
-void thumbs_window(Thumbs *t, long lo, long hi)
-{
+void thumbs_window(Thumbs *t, long lo, long hi) {
     g_atomic_int_set(&t->lo, (gint)lo);
     g_atomic_int_set(&t->hi, (gint)hi);
 }
 
 /* Forget everything (the photo list changed): queued and running work is dropped. */
-void thumbs_reset(Thumbs *t)
-{
+void thumbs_reset(Thumbs *t) {
     g_mutex_lock(&t->lock);
     g_hash_table_remove_all(t->tbl);
     g_hash_table_remove_all(t->pending);
     for (GSList *i = t->done; i; i = i->next) {
         Done *dn = i->data;
-        if (dn->pb) g_object_unref(dn->pb);
+        if (dn->pb)
+            g_object_unref(dn->pb);
         g_free(dn);
     }
     g_slist_free(t->done);
-    t->done = NULL;
+    t->done  = NULL;
     t->bytes = 0;
     t->gen++;
     g_mutex_unlock(&t->lock);

@@ -13,8 +13,15 @@
 int retag_file(const char *path, const char *oldname, const char *newname, char *err, size_t errlen);
 
 /* Add the tags in adds and remove those in removes. 1 changed, 0 nothing to do, -1 error. */
-int retag_apply(const char *path, char **adds, int na, char **removes, int nr, unsigned *add_mask, unsigned *rem_mask,
-                char *err, size_t errlen);
+int retag_apply(const char *path,
+                char      **adds,
+                int         na,
+                char      **removes,
+                int         nr,
+                unsigned   *add_mask,
+                unsigned   *rem_mask,
+                char       *err,
+                size_t      errlen);
 
 /* Split comma-containing tags in one file into separate tags. 1 changed, 0 none, -1 error. */
 int retag_split_file(const char *path, char *err, size_t errlen);

@@ -12,8 +12,7 @@
 #define IOPRIO_SHIFT       13
 
 /* Lower this thread. */
-void lowprio_thread(int idle_io)
-{
+void lowprio_thread(int idle_io) {
     pid_t tid = (pid_t)syscall(SYS_gettid);
     setpriority(PRIO_PROCESS, tid, 19);
 #ifdef SYS_ioprio_set

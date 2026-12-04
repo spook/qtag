@@ -17,11 +17,18 @@ typedef struct {
 } XmpMeta;
 
 /* Fill m (zeroed first). 0 ok, -1 error. */
-int xmp_read_meta(const char *path, XmpMeta *m);
+int  xmp_read_meta(const char *path, XmpMeta *m);
 void xmp_meta_clear(XmpMeta *m);
 
-/* Like xmp_write_tags (n < 0 leaves the tags untouched); when set_meta, comment and date (NULL or "" removes) are written too. */
-int xmp_write_all(const char *path, char **tags, int n, const char *comment, const char *date, int set_meta,
-                  char *err, size_t errlen);
+/* Like xmp_write_tags (n < 0 leaves the tags untouched); when set_meta, comment and date (NULL or "" removes) are
+ * written too. */
+int xmp_write_all(const char *path,
+                  char      **tags,
+                  int         n,
+                  const char *comment,
+                  const char *date,
+                  int         set_meta,
+                  char       *err,
+                  size_t      errlen);
 
 #endif

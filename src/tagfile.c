@@ -3,25 +3,28 @@
 
 #include <glib.h>
 #include <stdio.h>
-#include <sys/stat.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "tagname.h"
 #include "vocab.h"
 
 /* Load tags from the file into the vocabulary (count unchanged). */
-int tagfile_load(const char *path)
-{
+int tagfile_load(const char *path) {
     char *txt = NULL;
-    if (!g_file_get_contents(path, &txt, NULL, NULL)) return -1;
+    if (!g_file_get_contents(path, &txt, NULL, NULL))
+        return -1;
     char **lines = g_strsplit(txt, "\n", -1);
-    int n = 0;
+    int    n     = 0;
     for (char **l = lines; *l; l++) {
         char **bits = g_strsplit(*l, ",", -1);
         for (char **b = bits; *b; b++) {
             char *t = tag_normalize(*b);
-            if (t) { vocab_touch(t); n++; }
+            if (t) {
+                vocab_touch(t);
+                n++;
+            }
             g_free(t);
         }
         g_strfreev(bits);
@@ -32,18 +35,16 @@ int tagfile_load(const char *path)
 }
 
 /* Case-insensitive alphabetical order. */
-static int by_name(gconstpointer a, gconstpointer b)
-{
+static int by_name(gconstpointer a, gconstpointer b) {
     char *x = g_utf8_casefold(*(char *const *)a, -1), *y = g_utf8_casefold(*(char *const *)b, -1);
-    int r = g_utf8_collate(x, y);
+    int   r = g_utf8_collate(x, y);
     g_free(x);
     g_free(y);
     return r;
 }
 
 /* Save sorted, atomically, only if changed. */
-int tagfile_save(const char *path, char *err, size_t errlen)
-{
+int tagfile_save(const char *path, char *err, size_t errlen) {
     GPtrArray *names = vocab_sorted(-1);
     g_ptr_array_sort(names, by_name);
     GString *out = g_string_new(NULL);
@@ -53,25 +54,34 @@ int tagfile_save(const char *path, char *err, size_t errlen)
     }
     g_ptr_array_free(names, TRUE);
 
-    int rc = -1;
+    int   rc  = -1;
     char *old = NULL;
-    if (g_file_get_contents(path, &old, NULL, NULL) && strcmp(old, out->str) == 0) { rc = 0; goto done; }
+    if (g_file_get_contents(path, &old, NULL, NULL) && strcmp(old, out->str) == 0) {
+        rc = 0;
+        goto done;
+    }
 
     char *dir = g_path_get_dirname(path);
     char *tmp = g_build_filename(dir, ".qtag-cache-XXXXXX", NULL);
-    int fd = g_mkstemp(tmp);
+    int   fd  = g_mkstemp(tmp);
     if (fd < 0) {
         g_strlcpy(err, "cannot create cache file (directory not writable?)", errlen);
-    } else {
+    }
+    else {
         ssize_t w = write(fd, out->str, out->len);
         if (w != (ssize_t)out->len || fchmod(fd, 0644) != 0 || fsync(fd) != 0) {
             g_strlcpy(err, "cache write failed", errlen);
             close(fd);
             unlink(tmp);
-        } else {
+        }
+        else {
             close(fd);
-            if (rename(tmp, path) == 0) rc = 0;
-            else { g_strlcpy(err, "cache rename failed", errlen); unlink(tmp); }
+            if (rename(tmp, path) == 0)
+                rc = 0;
+            else {
+                g_strlcpy(err, "cache rename failed", errlen);
+                unlink(tmp);
+            }
         }
     }
     g_free(dir);
