@@ -135,3 +135,12 @@ done. It refreshes every 250 ms, so adding a new tag or removing a tag's last us
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## v0.10: rotate the photo file
+
+Two buttons (↺ ↻) left of the Prev/Next row in single view, or `[` and `]`, turn the photo 90°
+left or right. This rewrites the file: the pixels are rotated losslessly with `jpegtran`
+(package libjpeg-turbo-progs), all metadata is kept, and an EXIF orientation is applied to the pixels
+and reset to 1. Width or height that is not a whole 8/16 px block loses its odd edge strip (a few
+pixels, `-trim`), so repeated turns can shave a few more. Atomic, keeps mode and mtime.
+Not available in the grid.

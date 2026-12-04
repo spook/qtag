@@ -31,7 +31,11 @@ build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c | build
 build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c | build
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c $(GTKL)
 
-test: $(BIN) build/xmp_test build/unit_test
+# Unit test helper: lossless rotation driver.
+build/orient_test: t/orient_test.c src/orient.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/orient_test.c src/orient.c $(GTKL) -ljpeg
+
+test: $(BIN) build/xmp_test build/unit_test build/orient_test
 	prove -v t/
 
 install: $(BIN)

@@ -13,6 +13,7 @@
 #include "cache.h"
 #include "jpeg.h"
 #include "lowprio.h"
+#include "orient.h"
 #include "retag.h"
 #include "tagfile.h"
 #include "tagname.h"
@@ -71,8 +72,8 @@ typedef struct {
     gboolean   det_open, restoring;
     int        det_pos;
     guint      restore_timer;
-    GtkWidget *btn_zoom, *btn_prev, *btn_next, *paned, *tab_btn, *btn_clear, *btn_undo, *btn_reset, *btn_delete,
-        *btn_restore;
+    GtkWidget *rot_box, *btn_zoom, *btn_prev, *btn_next, *paned, *tab_btn, *btn_clear, *btn_undo, *btn_reset,
+        *btn_delete, *btn_restore;
     gboolean       panel_open;
     int            panel_w;   /* width of the open tag panel, remembered while collapsed */
     GPtrArray     *undo_tags; /* what "clear all" removed */
@@ -142,6 +143,7 @@ static GHashTable *tagcache; /* photo index -> GPtrArray of its tags (for set ed
 
 static void     show_photo(long idx);
 static void     load_photo_data(long idx);
+static void     rotate_photo(int dir);
 static void     flush(void);
 static gboolean no_target(void);
 static void     delete_photos(void);
@@ -1643,6 +1645,40 @@ static void load_photo_data(long idx) {
     load_meta(idx);
 }
 
+/* Decode photo idx for the canvas box into A.pb and fit it. Returns the pixbuf (NULL if undecodable). */
+static GdkPixbuf *load_image(long idx, int bw, int bh, int *fw, int *fh) {
+    GdkPixbuf *pb = cache_get(A.cache, idx, bw, bh, fw, fh);
+    if (!pb)
+        pb = jpeg_load(A.pl->paths[idx], bw, bh, fw, fh);
+    if (A.pb)
+        g_object_unref(A.pb);
+    A.pb       = pb;
+    A.pb_full  = FALSE;
+    A.ow       = *fw;
+    A.oh       = *fh;
+    A.fit_mode = TRUE;
+    if (pb)
+        refit();
+    else
+        A.ow = A.oh = 0;
+    gtk_widget_queue_draw(A.canvas);
+    return pb;
+}
+
+/* Rotate button: its "dir" data says which way. */
+static void on_rotate_btn(GtkButton *b, gpointer d) {
+    rotate_photo(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "dir")));
+}
+
+/* Keep the photos around idx decoded and ready. */
+static void prefetch_around(long idx, int bw, int bh) {
+    cache_trim(A.cache, idx, 8);
+    for (int i = 1; i <= PREFETCH; i++)
+        cache_prefetch(A.cache, idx + i, bw, bh);
+    cache_prefetch(A.cache, idx - 1, bw, bh);
+    cache_prefetch(A.cache, idx - 2, bw, bh);
+}
+
 /* Show the photo at idx, saving edits to the one we leave. */
 static void show_photo(long idx) {
     if (idx < 0 || idx >= (long)A.pl->n)
@@ -1663,21 +1699,7 @@ static void show_photo(long idx) {
     A.cur = idx;
 
     int        fw = 0, fh = 0;
-    GdkPixbuf *pb = cache_get(A.cache, idx, bw, bh, &fw, &fh);
-    if (!pb)
-        pb = jpeg_load(A.pl->paths[idx], bw, bh, &fw, &fh);
-    if (A.pb)
-        g_object_unref(A.pb);
-    A.pb       = pb;
-    A.pb_full  = FALSE;
-    A.ow       = fw;
-    A.oh       = fh;
-    A.fit_mode = TRUE;
-    if (pb)
-        refit();
-    else
-        A.ow = A.oh = 0;
-    gtk_widget_queue_draw(A.canvas);
+    GdkPixbuf *pb = load_image(idx, bw, bh, &fw, &fh);
 
     load_photo_data(idx);
     if (!pb)
@@ -1686,11 +1708,32 @@ static void show_photo(long idx) {
         status("%d x %d", fw, fh);
     refresh_tag_ui();
 
-    cache_trim(A.cache, idx, 8);
-    for (int i = 1; i <= PREFETCH; i++)
-        cache_prefetch(A.cache, idx + i, bw, bh);
-    cache_prefetch(A.cache, idx - 1, bw, bh);
-    cache_prefetch(A.cache, idx - 2, bw, bh);
+    prefetch_around(idx, bw, bh);
+}
+
+/* Rotate the photo on screen by 90 degrees (dir +1 right, -1 left): the file itself is rewritten, losslessly. */
+static void rotate_photo(int dir) {
+    if (A.cur < 0 || A.grid_mode || no_target())
+        return;
+    flush();
+    char err[200] = "";
+    g_mutex_lock(&write_lock);
+    int rc = orient_rotate(A.pl->paths[A.cur], dir, err, sizeof err);
+    g_mutex_unlock(&write_lock);
+    if (rc != 0) {
+        status("ROTATE FAILED: %s", err);
+        return;
+    }
+    cache_clear(A.cache);
+    if (A.thumbs)
+        thumbs_reset(A.thumbs);
+    int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
+    int fw = 0, fh = 0;
+    if (!load_image(A.cur, bw, bh, &fw, &fh))
+        status("rotated, but cannot decode the file");
+    else
+        status("rotated %s: %d x %d", dir > 0 ? "right" : "left", fw, fh);
+    prefetch_around(A.cur, bw, bh);
 }
 
 /* ---- grid view ---- */
@@ -1985,6 +2028,7 @@ static void set_grid_mode(gboolean on) {
     gtk_stack_set_visible_child_name(GTK_STACK(A.stack), on ? "grid" : "single");
     gtk_widget_set_visible(A.grid_scale, on);
     gtk_widget_set_visible(A.btn_zoom, !on);
+    gtk_widget_set_visible(A.rot_box, !on);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_grid), on);
     if (on) {
         sel_clear();
@@ -2786,6 +2830,12 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
             return TRUE;
         case GDK_KEY_z:
             zoom_center(1.0 / A.z);
+            return TRUE;
+        case GDK_KEY_bracketleft:
+            rotate_photo(-1);
+            return TRUE;
+        case GDK_KEY_bracketright:
+            rotate_photo(1);
             return TRUE;
         case GDK_KEY_plus:
         case GDK_KEY_equal:
@@ -3707,6 +3757,19 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_zoom), "tiny");
     g_signal_connect(A.btn_zoom, "clicked", G_CALLBACK(on_zoom_reset), NULL);
     gtk_box_pack_start(GTK_BOX(navl), A.btn_zoom, FALSE, FALSE, 0);
+    A.rot_box         = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    const char *rl[2] = {"\u21BA", "\u21BB"};
+    const char *rt[2] = {"Rotate left 90\u00B0: rewrites the photo file, losslessly  ( [ )",
+                         "Rotate right 90\u00B0: rewrites the photo file, losslessly  ( ] )"};
+    for (int i = 0; i < 2; i++) {
+        GtkWidget *b = nofocus(gtk_button_new_with_label(rl[i]));
+        gtk_widget_set_tooltip_text(b, rt[i]);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "tiny");
+        g_object_set_data(G_OBJECT(b), "dir", GINT_TO_POINTER(i ? 1 : -1));
+        g_signal_connect(b, "clicked", G_CALLBACK(on_rotate_btn), NULL);
+        gtk_box_pack_start(GTK_BOX(A.rot_box), b, FALSE, FALSE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(navl), A.rot_box, FALSE, FALSE, 0);
     A.grid_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 64, 512, 8);
     gtk_scale_set_draw_value(GTK_SCALE(A.grid_scale), FALSE);
     gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize);
@@ -3883,7 +3946,7 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     GtkWidget *help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
         "g grid   e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
-        "wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f fit   z 1:1   q  save and quit");
+        "[ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);
     gtk_style_context_add_class(gtk_widget_get_style_context(help), "dim");
     gtk_box_pack_start(GTK_BOX(det), help, FALSE, FALSE, 0);
