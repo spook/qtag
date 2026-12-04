@@ -63,7 +63,9 @@ typedef struct {
     const char *cache_path;
 
     GtkWidget *win, *canvas, *lbl_file, *lbl_info, *lbl_status, *lbl_scan;
-    GtkWidget *cur_box, *sug_box, *entry, *lbl_match;
+    GtkWidget *cur_box, *sug_box, *entry, *lbl_match, *pop, *pop_list;
+    GPtrArray *m_names; /* tags matching the typed piece, best first */
+    int *m_lev, m_sel;  /* their match levels; highlighted row or -1 */
     GtkWidget *date_entry, *comment_view, *lbl_taken, *btn_cols, *btn_path;
     GtkWidget *panel, *stack, *grid_area, *grid_scale, *btn_grid, *lbl_tags_head;
     GtkWidget *det_tab, *det_content, *restore_dlg;
@@ -650,9 +652,12 @@ static void focus_main(void)
 }
 
 /* Empty the Add Tags box (when moving to another image). */
+static void pop_close(void);
+
 static void clear_add_box(void)
 {
     if (!A.entry) return;
+    pop_close();
     A.entry_guard = TRUE;
     gtk_entry_set_text(GTK_ENTRY(A.entry), "");
     A.entry_guard = FALSE;
@@ -2330,6 +2335,8 @@ static gboolean nav_key(guint k, GdkModifierType m)
 }
 
 static void entry_tab(void);
+static void pop_move(int d);
+static gboolean entry_accept(gboolean as_typed);
 
 /* Hotkeys. */
 static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d)
@@ -2344,7 +2351,14 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d)
     }
     if (focus == A.entry) {
         if (k == GDK_KEY_Tab && !(m & GDK_SHIFT_MASK)) { entry_tab(); return TRUE; }
-        if (k == GDK_KEY_Escape) { focus_main(); return TRUE; }
+        if (k == GDK_KEY_Down) { pop_move(1); return TRUE; }
+        if (k == GDK_KEY_Up) { pop_move(-1); return TRUE; }
+        if ((k == GDK_KEY_Return || k == GDK_KEY_KP_Enter) && (m & GDK_SHIFT_MASK)) { entry_accept(TRUE); return TRUE; }
+        if (k == GDK_KEY_Escape) { /* first Esc closes the list (Enter then adds what is typed), the next leaves the box */
+            if (A.m_names) { pop_close(); gtk_label_set_text(GTK_LABEL(A.lbl_match), ""); return TRUE; }
+            focus_main();
+            return TRUE;
+        }
         return nav_key(k, m); /* Shift+Tab falls through to normal focus traversal */
     }
     if (focus && GTK_IS_BUTTON(focus)) { /* a tag button has focus: Enter / Space click it, Tab walks */
@@ -2405,21 +2419,173 @@ static const char *entry_segment(const char *txt)
     return seg;
 }
 
-/* First known tag (most used first) that starts with seg and is longer than it; g_free it. */
-static char *prefix_candidate(const char *seg)
+/* ---- Add Tags matching: how a typed piece is matched against known tags ---- */
+
+/* Match levels, best first. */
+enum { M_EXACT, M_LEAF, M_LEAFPRE, M_WORDPRE, M_PATHPRE, M_SUBSTR };
+#define POP_ROWS 10
+
+static const char *leaf_of(const char *s)
 {
-    char *fseg = tag_fold(seg);
+    const char *sl = strrchr(s, '/');
+    return sl ? sl + 1 : s;
+}
+
+/* Drop the match list and close the drop-down. */
+static void pop_close(void)
+{
+    if (A.pop) gtk_widget_hide(A.pop);
+    if (A.m_names) { g_ptr_array_free(A.m_names, TRUE); A.m_names = NULL; }
+    g_free(A.m_lev);
+    A.m_lev = NULL;
+    A.m_sel = -1;
+}
+
+/* Known tags matching seg, best level first; within a level, most used first (so the order is repeatable).
+ * *lev gets each one's level (g_free); dups collects other-path tags sharing the typed leaf. */
+static GPtrArray *match_tags(const char *seg, int **lev, GString *dups)
+{
+    char *fseg = tag_fold(seg), *fleaf = g_strdup(leaf_of(fseg));
     size_t fl = strlen(fseg);
+    gboolean has_slash = strchr(fseg, '/') != NULL, exact_seen = FALSE;
     GPtrArray *names = vocab_sorted(-1);
-    char *hit = NULL;
-    for (guint i = 0; i < names->len && !hit; i++) {
+    int *lv = g_new(int, names->len + 1);
+    for (guint i = 0; i < names->len; i++) {
         char *fn = tag_fold(names->pdata[i]);
-        if (g_str_has_prefix(fn, fseg) && strlen(fn) > fl) hit = g_strdup(names->pdata[i]);
+        const char *leaf = leaf_of(fn);
+        int l = -1;
+        if (!strcmp(fn, fseg)) { l = M_EXACT; exact_seen = TRUE; }
+        else if (!strcmp(leaf, fseg)) l = M_LEAF;
+        else if (g_str_has_prefix(leaf, fseg)) l = M_LEAFPRE;
+        else {
+            gunichar prev = g_utf8_get_char(leaf);
+            for (const char *q = g_utf8_next_char(leaf); *q; q = g_utf8_next_char(q)) {
+                if (!g_unichar_isalnum(prev) && g_str_has_prefix(q, fseg)) { l = M_WORDPRE; break; }
+                prev = g_utf8_get_char(q);
+            }
+            if (l < 0 && g_str_has_prefix(fn, fseg) && strlen(fn) > fl) l = M_PATHPRE;
+            if (l < 0 && strstr(fn, fseg)) l = M_SUBSTR;
+        }
+        if (has_slash && dups && strcmp(fn, fseg) && !strcmp(leaf, fleaf)) {
+            if (dups->len) g_string_append(dups, ", ");
+            g_string_append(dups, names->pdata[i]);
+        }
+        lv[i] = l;
         g_free(fn);
     }
+    if (exact_seen && dups) g_string_truncate(dups, 0);
+    GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+    int *ol = g_new(int, names->len + 1), n = 0;
+    for (int L = M_EXACT; L <= M_SUBSTR; L++)
+        for (guint i = 0; i < names->len; i++)
+            if (lv[i] == L) { g_ptr_array_add(out, g_strdup(names->pdata[i])); ol[n++] = L; }
     g_ptr_array_free(names, TRUE);
+    g_free(lv);
     g_free(fseg);
-    return hit;
+    g_free(fleaf);
+    *lev = ol;
+    return out;
+}
+
+/* Highlight row sel (-1 none) in the drop-down. */
+static void pop_select(int sel)
+{
+    A.m_sel = sel;
+    if (sel < 0) { gtk_list_box_unselect_all(GTK_LIST_BOX(A.pop_list)); return; }
+    GtkListBoxRow *r = gtk_list_box_get_row_at_index(GTK_LIST_BOX(A.pop_list), sel);
+    if (r) gtk_list_box_select_row(GTK_LIST_BOX(A.pop_list), r);
+}
+
+/* Match the typed piece (the text after the last comma) and refresh the drop-down and the hint line. */
+static void update_matches(const char *txt)
+{
+    pop_close();
+    const char *seg = entry_segment(txt);
+    if (!*seg) { gtk_label_set_text(GTK_LABEL(A.lbl_match), ""); return; }
+    GString *dups = g_string_new(NULL);
+    A.m_names = match_tags(seg, &A.m_lev, dups);
+    guint n = A.m_names->len;
+    char *hint;
+    if (!n) {
+        hint = dups->len ? g_strdup_printf("new tag  ·  same name already under: %s", dups->str) : g_strdup("new tag");
+        g_ptr_array_free(A.m_names, TRUE);
+        A.m_names = NULL;
+        g_free(A.m_lev);
+        A.m_lev = NULL;
+        gtk_label_set_text(GTK_LABEL(A.lbl_match), hint);
+        g_free(hint);
+        g_string_free(dups, TRUE);
+        return;
+    }
+    guint nbest = 0;
+    while (nbest < n && A.m_lev[nbest] == A.m_lev[0]) nbest++;
+    clear_children(A.pop_list);
+    guint shown = n < POP_ROWS ? n : POP_ROWS;
+    for (guint i = 0; i < shown; i++) {
+        const char *nm = A.m_names->pdata[i], *lf = leaf_of(nm);
+        char *dir = g_markup_escape_text(nm, lf - nm), *lfe = g_markup_escape_text(lf, -1);
+        char *mk = g_strdup_printf("%s<b>%s</b>", dir, lfe);
+        GtkWidget *l = gtk_label_new(NULL);
+        gtk_label_set_markup(GTK_LABEL(l), mk);
+        gtk_label_set_xalign(GTK_LABEL(l), 0);
+        gtk_widget_set_margin_start(l, 4);
+        gtk_widget_set_margin_end(l, 4);
+        GtkWidget *row = gtk_list_box_row_new();
+        gtk_widget_set_can_focus(row, FALSE);
+        gtk_container_add(GTK_CONTAINER(row), l);
+        gtk_list_box_insert(GTK_LIST_BOX(A.pop_list), row, -1);
+        g_free(dir); g_free(lfe); g_free(mk);
+    }
+    int ew = gtk_widget_get_allocated_width(A.entry);
+    gtk_widget_set_size_request(A.pop_list, ew > 40 ? ew - 20 : -1, -1);
+    gtk_widget_show_all(A.pop_list);
+    gtk_widget_show(A.pop);
+    pop_select(nbest == 1 ? 0 : -1);
+    if (nbest == 1)
+        hint = g_strdup("Enter adds the highlighted tag  ·  Tab shows its full path  ·  Shift+Enter adds as typed");
+    else
+        hint = g_strdup_printf("%u matches: pick one with ↓ or a click  ·  Shift+Enter adds as typed", n);
+    if (n > shown) { char *h2 = g_strdup_printf("%s  (%u more not shown)", hint, n - shown); g_free(hint); hint = h2; }
+    if (dups->len) { char *h2 = g_strdup_printf("%s\n\"%s\" also exists under: %s", hint, leaf_of(seg), dups->str); g_free(hint); hint = h2; }
+    gtk_label_set_text(GTK_LABEL(A.lbl_match), hint);
+    g_free(hint);
+    g_string_free(dups, TRUE);
+}
+
+/* Up / Down in the entry: move the highlight (opening the list if it was closed). */
+static void pop_move(int d)
+{
+    if (!A.m_names) update_matches(gtk_entry_get_text(GTK_ENTRY(A.entry)));
+    if (!A.m_names) return;
+    int shown = (int)(A.m_names->len < POP_ROWS ? A.m_names->len : POP_ROWS);
+    int ns = A.m_sel + d;
+    if (ns < -1) ns = -1;
+    if (ns >= shown) ns = shown - 1;
+    pop_select(ns);
+}
+
+/* What the inline fill should add: the part every path-prefix match has in common, but only when
+ * path-prefix matching is the best there is; g_free it. NULL for nothing to add. */
+static char *common_fill(const char *seg)
+{
+    if (!A.m_names || !A.m_names->len || A.m_lev[0] != M_PATHPRE) return NULL;
+    guint n = 0;
+    while (n < A.m_names->len && A.m_lev[n] == M_PATHPRE) n++;
+    const char *first = A.m_names->pdata[0];
+    char *f0 = tag_fold(first);
+    glong cl = g_utf8_strlen(first, -1), c0 = g_utf8_strlen(f0, -1);
+    if (c0 < cl) cl = c0;
+    for (guint i = 1; i < n; i++) {
+        char *fk = tag_fold(A.m_names->pdata[i]);
+        const char *a = f0, *b = fk;
+        glong k = 0;
+        while (*a && *b && g_utf8_get_char(a) == g_utf8_get_char(b)) { a = g_utf8_next_char(a); b = g_utf8_next_char(b); k++; }
+        if (k < cl) cl = k;
+        g_free(fk);
+    }
+    g_free(f0);
+    if (cl <= g_utf8_strlen(seg, -1)) return NULL;
+    return g_utf8_substring(first, 0, cl);
 }
 
 /* After the keystroke has settled (cursor at the end): fill in the rest with the suffix selected. */
@@ -2433,7 +2599,7 @@ static gboolean complete_idle(gpointer d)
     if (gtk_editable_get_selection_bounds(e, &s0, &s1) || gtk_editable_get_position(e) != len) return G_SOURCE_REMOVE;
     const char *seg = entry_segment(txt);
     if (!*seg) return G_SOURCE_REMOVE;
-    char *hit = prefix_candidate(seg);
+    char *hit = common_fill(seg);
     if (hit) {
         char *head = g_strndup(txt, seg - txt);
         glong typed_end = g_utf8_strlen(head, -1) + g_utf8_strlen(seg, -1);
@@ -2450,15 +2616,66 @@ static gboolean complete_idle(gpointer d)
     return G_SOURCE_REMOVE;
 }
 
-/* Tab in the entry: accept the suggested completion one hierarchy part at a time; with none on offer, add the tag and move focus on. */
+/* Add what is in the box. The highlighted match replaces the typed piece; with several matches and none
+ * highlighted nothing is added (the hint says so); as_typed skips matching. FALSE if nothing was added. */
+static gboolean entry_accept(gboolean as_typed)
+{
+    GtkEditable *e = GTK_EDITABLE(A.entry);
+    const char *txt = gtk_entry_get_text(GTK_ENTRY(e));
+    if (!*txt) return TRUE;
+    gint s0, s1;
+    char *base = gtk_editable_get_selection_bounds(e, &s0, &s1)
+                     ? g_strndup(txt, g_utf8_offset_to_pointer(txt, s0) - txt) /* drop the unaccepted inline fill */
+                     : g_strdup(txt);
+    char *final = NULL;
+    if (!as_typed && A.m_names && A.m_names->len) {
+        if (A.m_sel < 0) {
+            gtk_label_set_text(GTK_LABEL(A.lbl_match),
+                               "several tags match: pick one with ↓ or a click, or Shift+Enter to add as typed");
+            g_free(base);
+            return FALSE;
+        }
+        char *head = g_strndup(base, entry_segment(base) - base);
+        final = g_strconcat(head, A.m_names->pdata[A.m_sel], NULL);
+        g_free(head);
+    }
+    if (!final) final = g_strdup(base);
+    A.entry_guard = TRUE;
+    gtk_entry_set_text(GTK_ENTRY(e), "");
+    A.entry_guard = FALSE;
+    A.entry_prev_len = 0;
+    pop_close();
+    gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
+    tags_add_list(final);
+    g_free(final);
+    g_free(base);
+    return TRUE;
+}
+
+/* Tab in the entry: accept an inline fill one hierarchy part at a time; else expand the highlighted match to its
+ * full path; else add the tag and move focus on. */
 static void entry_tab(void)
 {
     GtkEditable *e = GTK_EDITABLE(A.entry);
     const char *txt = gtk_entry_get_text(GTK_ENTRY(e));
     gint s0, s1;
     if (!gtk_editable_get_selection_bounds(e, &s0, &s1)) {
-        /* no completion on offer: add what is typed, then leave the box for the buttons */
-        if (*txt) g_signal_emit_by_name(A.entry, "activate");
+        if (A.m_names && A.m_sel >= 0) {
+            const char *cand = A.m_names->pdata[A.m_sel], *seg = entry_segment(txt);
+            if (!tag_same(seg, cand)) { /* show the full path in the box first */
+                char *head = g_strndup(txt, seg - txt), *full = g_strconcat(head, cand, NULL);
+                A.entry_guard = TRUE;
+                gtk_entry_set_text(GTK_ENTRY(e), full);
+                gtk_editable_set_position(e, -1);
+                A.entry_guard = FALSE;
+                A.entry_prev_len = (int)g_utf8_strlen(full, -1);
+                update_matches(full);
+                g_free(head);
+                g_free(full);
+                return;
+            }
+        }
+        if (*txt && !entry_accept(FALSE)) return;
         gtk_widget_child_focus(A.win, GTK_DIR_TAB_FORWARD);
         return;
     }
@@ -2472,12 +2689,12 @@ static void entry_tab(void)
     gtk_editable_set_position(e, -1);
     A.entry_guard = FALSE;
     A.entry_prev_len = (int)g_utf8_strlen(kept, -1);
+    update_matches(kept);
     g_free(kept);
-    gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
     if (slash && !A.complete_pending) { A.complete_pending = TRUE; g_idle_add(complete_idle, NULL); }
 }
 
-/* Typing: list other matching tags; when text was added, schedule the inline completion. */
+/* Typing: match the piece being typed; when text was added, schedule the inline fill. */
 static void on_entry_changed(GtkEditable *e, gpointer d)
 {
     if (A.entry_guard) return;
@@ -2485,47 +2702,33 @@ static void on_entry_changed(GtkEditable *e, gpointer d)
     int len = (int)g_utf8_strlen(txt, -1);
     gboolean grew = len > A.entry_prev_len;
     A.entry_prev_len = len;
-
-    const char *seg = entry_segment(txt);
-    if (!*seg) { gtk_label_set_text(GTK_LABEL(A.lbl_match), ""); return; }
-
-    char *fseg = tag_fold(seg);
-    GPtrArray *names = vocab_sorted(-1);
-    GString *others = g_string_new(NULL);
-    int shown = 0;
-    for (guint i = 0; i < names->len && shown < 6; i++) {
-        char *fn = tag_fold(names->pdata[i]);
-        if (strstr(fn, fseg) && strcmp(fn, fseg) != 0) {
-            if (shown) g_string_append(others, "  \u00B7  ");
-            g_string_append(others, names->pdata[i]);
-            shown++;
-        }
-        g_free(fn);
-    }
-    char *hint = shown ? g_strdup_printf("matches: %s", others->str) : g_strdup("new tag");
-    gtk_label_set_text(GTK_LABEL(A.lbl_match), hint);
-    g_free(hint);
-    g_string_free(others, TRUE);
-    g_ptr_array_free(names, TRUE);
-    g_free(fseg);
-
-    if (grew && !A.complete_pending) {
+    update_matches(txt);
+    if (grew && A.m_names && !A.complete_pending) {
         A.complete_pending = TRUE;
         g_idle_add(complete_idle, NULL);
     }
 }
 
-/* Enter in the entry box: add the typed tag(s), including any completed suffix. */
+/* Enter in the entry box. */
 static void on_entry_activate(GtkEntry *e, gpointer d)
 {
-    char *text = g_strdup(gtk_entry_get_text(e));
-    A.entry_guard = TRUE;
-    gtk_entry_set_text(e, "");
-    A.entry_guard = FALSE;
-    A.entry_prev_len = 0;
-    gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
-    tags_add_list(text);
-    g_free(text);
+    entry_accept(FALSE);
+}
+
+/* Leaving the box closes the drop-down. */
+static gboolean on_entry_focus_out(GtkWidget *w, GdkEvent *ev, gpointer d)
+{
+    pop_close();
+    return FALSE;
+}
+
+/* A click on a drop-down row adds that tag. */
+static void on_pop_row(GtkListBox *l, GtkListBoxRow *row, gpointer d)
+{
+    if (!A.m_names) return;
+    A.m_sel = gtk_list_box_row_get_index(row);
+    entry_accept(FALSE);
+    gtk_widget_grab_focus(A.entry);
 }
 
 /* Prev / Next buttons. */
@@ -3032,16 +3235,28 @@ int ui_run(PhotoList *pl, long start, const char *cache_path)
     gtk_box_pack_start(GTK_BOX(panel), A.cur_box, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(panel), heading("ADD TAGS  ( / or t or Enter to focus; Tab completes one part )"), FALSE, FALSE, 0);
+    A.lbl_match = gtk_label_new(" "); /* a blank line keeps the layout still while typing */
+    gtk_label_set_xalign(GTK_LABEL(A.lbl_match), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(A.lbl_match), TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_match), "dim");
+    gtk_box_pack_start(GTK_BOX(panel), A.lbl_match, FALSE, FALSE, 0);
     A.entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(A.entry), "tag, Group/Sub/Tag, or several separated by commas");
     g_signal_connect(A.entry, "changed", G_CALLBACK(on_entry_changed), NULL);
     g_signal_connect(A.entry, "activate", G_CALLBACK(on_entry_activate), NULL);
     gtk_box_pack_start(GTK_BOX(panel), A.entry, FALSE, FALSE, 0);
-    A.lbl_match = gtk_label_new("");
-    gtk_label_set_xalign(GTK_LABEL(A.lbl_match), 0);
-    gtk_label_set_line_wrap(GTK_LABEL(A.lbl_match), TRUE);
-    gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_match), "dim");
-    gtk_box_pack_start(GTK_BOX(panel), A.lbl_match, FALSE, FALSE, 0);
+    A.m_sel = -1;
+    A.pop = gtk_popover_new(A.entry);
+    gtk_popover_set_modal(GTK_POPOVER(A.pop), FALSE);
+    gtk_popover_set_position(GTK_POPOVER(A.pop), GTK_POS_BOTTOM);
+    gtk_widget_set_can_focus(A.pop, FALSE);
+    A.pop_list = gtk_list_box_new();
+    gtk_widget_set_can_focus(A.pop_list, FALSE);
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(A.pop_list), GTK_SELECTION_SINGLE);
+    gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(A.pop_list), TRUE);
+    g_signal_connect(A.pop_list, "row-activated", G_CALLBACK(on_pop_row), NULL);
+    gtk_container_add(GTK_CONTAINER(A.pop), A.pop_list);
+    g_signal_connect(A.entry, "focus-out-event", G_CALLBACK(on_entry_focus_out), NULL);
 
     GtkWidget *sh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_box_pack_start(GTK_BOX(sh), heading("SUGGESTED  (keys 1-9, 0)"), FALSE, FALSE, 0);

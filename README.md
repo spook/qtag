@@ -111,3 +111,17 @@ Quitting while a tag edit is still running asks: "Wait for finish" or "Close now
     src/   C sources (xmp, jpeg, cache, scan, vocab, ui, main)
     doc/   design notes
     t/     tests (Perl + a C round-trip helper; `make test`)
+
+## v0.9: leaf matching and drop-down in Add Tags
+
+Typing matches known tags by their last part (the leaf), not only from the start of the path.
+Levels, best first: exact tag, whole leaf (`2026`), leaf starts with, a later word in the leaf
+starts with (`doe`), path starts with (`Peo`), anywhere in the path. Within a level the most
+used tag comes first, so the order is repeatable. Up to 10 matches show in a drop-down under the box.
+
+- One best match is highlighted: Enter adds it, Tab writes its full path into the box first.
+- Several tied matches (`2026` under two events): nothing is highlighted and Enter adds nothing;
+  pick with Up/Down or a click.
+- Shift+Enter adds exactly what is typed (a new tag). Esc closes the list; Esc again leaves the box.
+- Inline fill (Tab one part at a time) now fills only what all path-start matches share.
+- A new `A/B/Leaf` whose leaf exists under another path is flagged in the hint line.
