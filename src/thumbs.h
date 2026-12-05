@@ -21,6 +21,13 @@ GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size);
 /* Photos in lo..hi are the ones on screen: loads for others are dropped, nearest first. */
 void thumbs_window(Thumbs *t, long lo, long hi);
 
+/*
+ * Read ahead: queue loads for up to `ahead` photos each side of the on-screen window (fewer if the cache
+ * could not hold them), nearest first, so thumbnails are already there when scrolled into view.
+ * n is the photo count.
+ */
+void thumbs_prefetch(Thumbs *t, long n, long ahead, int size);
+
 /* Forget everything: for when the photo list changed under it. */
 void thumbs_reset(Thumbs *t);
 

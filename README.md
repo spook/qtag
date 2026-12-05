@@ -144,3 +144,10 @@ left or right. This rewrites the file: the pixels are rotated losslessly with `j
 and reset to 1. Width or height that is not a whole 8/16 px block loses its odd edge strip (a few
 pixels, `-trim`), so repeated turns can shave a few more. Atomic, keeps mode and mtime.
 Not available in the grid.
+
+## v0.10.1: thumbnails read ahead
+
+The grid no longer waits until a thumbnail scrolls into view. Whenever the grid is shown, a background
+read-ahead decodes up to six screens above and below the visible rows (fewer if they would not fit in
+half of the 256 MB thumbnail cache), nearest first, so they are usually ready before you scroll to them.
+Scrolling far or jumping past the read-ahead range still loads on demand.

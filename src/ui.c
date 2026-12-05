@@ -1824,6 +1824,7 @@ static gboolean on_grid_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
     long lo, hi;
     grid_range(&lo, &hi);
     thumbs_window(A.thumbs, lo, hi);
+    thumbs_prefetch(A.thumbs, (long)A.pl->n, 6 * (hi - lo + 1), A.gsize);
     double val = gtk_adjustment_get_value(A.gadj);
     int    pad = (vw - cols * cw) / 2, S = A.gsize;
     if (pad < 0)

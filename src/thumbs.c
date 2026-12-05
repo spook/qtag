@@ -32,7 +32,8 @@ struct Thumbs {
     GHashTable  *pending; /* idx -> bucket */
     GSList      *done;
     gboolean     idle_queued;
-    gint         lo, hi;
+    gint         lo, hi;   /* on screen */
+    gint         plo, phi; /* read-ahead range: loads outside it are dropped */
     gint         gen;
     guint64      stamp;
     gsize        bytes;
@@ -131,8 +132,12 @@ static void worker(gpointer data, gpointer d) {
     gboolean have   = g_hash_table_lookup_extended(t->pending, GSIZE_TO_POINTER(idx), NULL, &pv);
     int      bucket = GPOINTER_TO_INT(pv);
     gint     gen    = t->gen;
-    long     lo = g_atomic_int_get(&t->lo), hi = g_atomic_int_get(&t->hi);
-    if (!have || idx < lo - MARGIN || idx > hi + MARGIN) {
+    long     lo = g_atomic_int_get(&t->lo) - MARGIN, hi = g_atomic_int_get(&t->hi) + MARGIN;
+    if (g_atomic_int_get(&t->plo) < lo)
+        lo = g_atomic_int_get(&t->plo);
+    if (g_atomic_int_get(&t->phi) > hi)
+        hi = g_atomic_int_get(&t->phi);
+    if (!have || idx < lo || idx > hi) {
         g_hash_table_remove(t->pending, GSIZE_TO_POINTER(idx));
         g_mutex_unlock(&t->lock);
         return;
@@ -216,6 +221,37 @@ GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size) {
 void thumbs_window(Thumbs *t, long lo, long hi) {
     g_atomic_int_set(&t->lo, (gint)lo);
     g_atomic_int_set(&t->hi, (gint)hi);
+}
+
+/* Queue thumbnails around the on-screen window, so they are ready before they scroll into view. */
+void thumbs_prefetch(Thumbs *t, long n, long ahead, int size) {
+    long lo = g_atomic_int_get(&t->lo), hi = g_atomic_int_get(&t->hi);
+    int  want = bucket_for(size);
+    /* stay within half the cache budget (a decoded thumbnail is about 3 bytes per bucket pixel squared) */
+    long cap  = (long)(MAX_BYTES / 2 / (3u * want * want));
+    long vis  = hi - lo + 1;
+    long side = (cap - vis) / 2;
+    if (side > ahead)
+        side = ahead;
+    if (side < 0)
+        side = 0;
+    long from = lo - side < 0 ? 0 : lo - side, to = hi + side >= n ? n - 1 : hi + side;
+    g_atomic_int_set(&t->plo, (gint)from);
+    g_atomic_int_set(&t->phi, (gint)to);
+    g_mutex_lock(&t->lock);
+    for (long i = from; i <= to; i++) {
+        Ent *e = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(i));
+        if (e && e->bucket >= want)
+            continue;
+        gpointer pv;
+        gboolean was = g_hash_table_lookup_extended(t->pending, GSIZE_TO_POINTER(i), NULL, &pv);
+        if (was && GPOINTER_TO_INT(pv) >= want)
+            continue;
+        g_hash_table_insert(t->pending, GSIZE_TO_POINTER(i), GINT_TO_POINTER(want));
+        if (!was)
+            g_thread_pool_push(t->pool, GSIZE_TO_POINTER(i + 1), NULL);
+    }
+    g_mutex_unlock(&t->lock);
 }
 
 /* Forget everything (the photo list changed): queued and running work is dropped. */
