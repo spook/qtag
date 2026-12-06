@@ -1,4 +1,4 @@
-/* policy.h: the tagging policy from the INI config file: group tags that need a subtag, and rewrite rules. */
+/* policy.h: the tagging policy from the INI config file: group tags that need a subtag, synonyms, rewrite rules. */
 #ifndef QTAG_POLICY_H
 #define QTAG_POLICY_H
 
@@ -17,15 +17,20 @@ void    policy_free(Policy *p);
 /* The group tag that tag is (ignoring case), if it is a bare group tag that needs a subtag; NULL if it is fine. */
 const char *policy_bare_group(const Policy *p, const char *tag);
 
+/* The [synonyms] name for tag (anything under a synonym moves along), g_malloc'd; a copy when none applies. *rule
+ * (may be NULL) gets the synonym matched or NULL. */
+char *policy_synonym(const Policy *p, const char *tag, const char **rule);
+
 /*
- * The tag to store for a typed or clicked tag: the first matching [rewrite] rule (the longest "from" wins) turns
- * from, or anything under it, into its target; a YYYY part becomes year (or is dropped when year is 0).
- * g_malloc'd; a copy of tag when no rule matches. *rule (may be NULL) gets the rule's "from" or NULL.
+ * The tag to store for a typed or clicked tag: synonyms first, then the first matching [rewrite] rule (the longest
+ * "from" wins) turns from, or anything under it, into its target; a YYYY part becomes year (or is dropped when year is
+ * 0). g_malloc'd; a copy of tag when no rule matches. *rule (may be NULL) gets the rule's "from" or NULL.
  */
 char *policy_rewrite(const Policy *p, const char *tag, int year, const char **rule);
 
 /* Counts, for messages. */
 int policy_ngroups(const Policy *p);
 int policy_nrules(const Policy *p);
+int policy_nsynonyms(const Policy *p);
 
 #endif

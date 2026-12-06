@@ -163,7 +163,8 @@ typedef struct {
 
     /* recently used tags, most recent first; the row is rebuilt when the photo changes */
     GPtrArray *recent;
-    GtkWidget *rec_box, *rec_btn[NREC];
+    char      *rec_key[10]; /* tag on key 1..9, 0 (slot 0 = key 1); sticky until all ten are taken */
+    GtkWidget *rec_box, *rec_btn[NREC], *rec_kbtn[10];
     gboolean   rec_dirty;
     long       rec_cur;
     gboolean   updating;
@@ -881,6 +882,11 @@ static void edit_tag(const char *old_in) {
     gtk_widget_destroy(dlg);
     if (resp == GTK_RESPONSE_OK) {
         char *clean = tag_normalize(text);
+        if (clean) {
+            char *sy = policy_synonym(A.policy, clean, NULL);
+            g_free(clean);
+            clean = sy;
+        }
         if (!clean) {
             status("not a valid tag: \"%s\"", text);
         }
@@ -1304,17 +1310,48 @@ static void layout_sug(void) {
     sync_sug();
 }
 
-/* A tag was just used: it moves to the front of the recent list (shown from the next photo on). */
-static void recent_note(const char *name) {
+/* Position of name in the recent list, or -1. */
+static int recent_pos(const char *name) {
     for (guint i = 0; i < A.recent->len; i++)
-        if (tag_same(A.recent->pdata[i], name)) {
-            g_ptr_array_remove_index(A.recent, i);
-            break;
-        }
+        if (tag_same(A.recent->pdata[i], name))
+            return (int)i;
+    return -1;
+}
+
+/*
+ * A tag was just used: it moves to the front of the recent list (shown from the next photo on) and gets a key
+ * 1..9, 0 if it has none. Keys are sticky: a tag keeps its key while it is in use; only when all ten are taken
+ * does a new tag take the key of the keyed tag used longest ago (one that has left the list first).
+ */
+static void recent_note(const char *name) {
+    int at = recent_pos(name);
+    if (at >= 0)
+        g_ptr_array_remove_index(A.recent, at);
     g_ptr_array_insert(A.recent, 0, g_strdup(name));
     if (A.recent->len > NREC)
         g_ptr_array_set_size(A.recent, NREC);
     A.rec_dirty = TRUE;
+    for (int k = 0; k < 10; k++)
+        if (A.rec_key[k] && tag_same(A.rec_key[k], name))
+            return; /* keeps its key */
+    int slot = -1;
+    for (int k = 0; k < 10 && slot < 0; k++)
+        if (!A.rec_key[k])
+            slot = k;
+    if (slot < 0) { /* all taken: the keyed tag used longest ago gives its key up */
+        int worst = -1;
+        for (int k = 0; k < 10; k++) {
+            int p = recent_pos(A.rec_key[k]);
+            if (p < 0)
+                p = NREC + 1; /* gone from the list: oldest of all */
+            if (p > worst) {
+                worst = p;
+                slot  = k;
+            }
+        }
+    }
+    g_free(A.rec_key[slot]);
+    A.rec_key[slot] = g_strdup(name);
 }
 
 /* Recent-tag button click. */
@@ -1324,7 +1361,28 @@ static void on_rec(GtkToggleButton *b, gpointer d) {
     tag_toggle(g_object_get_data(G_OBJECT(b), "tag"));
 }
 
-/* Check marks on the recent buttons; rebuild the row first if the photo changed since tags were used. */
+/* One recent-tag button; key is 0..9 for keys 1..9, 0, or -1. */
+static GtkWidget *rec_button(const char *tag, int key) {
+    GtkWidget *b = focusable(gtk_toggle_button_new_with_label(tag));
+    gtk_style_context_add_class(gtk_widget_get_style_context(b), "sug");
+    g_object_set_data_full(G_OBJECT(b), "tag", g_strdup(tag), g_free);
+    g_object_set_data(G_OBJECT(b), "key", GINT_TO_POINTER(key));
+    g_object_set_data_full(G_OBJECT(b), "fkey", g_strdup_printf("r:%s", tag), g_free);
+    g_signal_connect(b, "toggled", G_CALLBACK(on_rec), NULL);
+    g_signal_connect(b, "button-press-event", G_CALLBACK(on_tag_press), NULL);
+    if (key >= 0) {
+        char *tt = g_strdup_printf("%s\nkey %d toggles it (the key stays with this tag)", tag, (key + 1) % 10);
+        gtk_widget_set_tooltip_text(b, tt);
+        g_free(tt);
+    }
+    else
+        gtk_widget_set_tooltip_text(b, tag);
+    flow_add(A.rec_box, b);
+    return b;
+}
+
+/* Check marks on the recent buttons; rebuild the row first if the photo changed since tags were used.
+ * Keyed tags come first in key order (1..9, 0), so they keep their places; then the others, newest first. */
 static void sync_recent(void) {
     if (!A.rec_box)
         return;
@@ -1332,18 +1390,21 @@ static void sync_recent(void) {
         A.rec_dirty = FALSE;
         clear_children(A.rec_box);
         memset(A.rec_btn, 0, sizeof A.rec_btn);
-        for (guint i = 0; i < A.recent->len; i++) {
-            GtkWidget *b = A.rec_btn[i] = focusable(gtk_toggle_button_new_with_label(A.recent->pdata[i]));
-            gtk_style_context_add_class(gtk_widget_get_style_context(b), "sug");
-            g_object_set_data_full(G_OBJECT(b), "tag", g_strdup(A.recent->pdata[i]), g_free);
-            g_object_set_data_full(G_OBJECT(b), "fkey", g_strdup_printf("r:%s", (char *)A.recent->pdata[i]), g_free);
-            g_signal_connect(b, "toggled", G_CALLBACK(on_rec), NULL);
-            g_signal_connect(b, "button-press-event", G_CALLBACK(on_tag_press), NULL);
-            flow_add(A.rec_box, b);
+        memset(A.rec_kbtn, 0, sizeof A.rec_kbtn);
+        int nb = 0;
+        for (int k = 0; k < 10; k++)
+            if (A.rec_key[k])
+                A.rec_btn[nb++] = A.rec_kbtn[k] = rec_button(A.rec_key[k], k);
+        for (guint i = 0; i < A.recent->len && nb < NREC; i++) {
+            gboolean keyed = FALSE;
+            for (int k = 0; k < 10; k++)
+                keyed |= A.rec_key[k] && tag_same(A.rec_key[k], A.recent->pdata[i]);
+            if (!keyed)
+                A.rec_btn[nb++] = rec_button(A.recent->pdata[i], -1);
         }
         gtk_widget_show_all(A.rec_box);
         GtkWidget *rv = gtk_widget_get_parent(A.rec_box);
-        if (A.recent->len)
+        if (nb)
             gtk_widget_show_all(rv);
         else
             gtk_widget_hide(rv);
@@ -1352,21 +1413,19 @@ static void sync_recent(void) {
     A.updating  = TRUE;
     gboolean sm = set_mode();
     for (int i = 0; i < NREC && A.rec_btn[i]; i++) {
-        const char *t  = g_object_get_data(G_OBJECT(A.rec_btn[i]), "tag");
-        int         st = sm ? set_state(t) : (tag_index(t) >= 0 ? 2 : 0);
+        const char *t   = g_object_get_data(G_OBJECT(A.rec_btn[i]), "tag");
+        int         key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(A.rec_btn[i]), "key"));
+        int         st  = sm ? set_state(t) : (tag_index(t) >= 0 ? 2 : 0);
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.rec_btn[i]), st == 2);
         GtkStyleContext *sc = gtk_widget_get_style_context(A.rec_btn[i]);
         if (st == 1)
             gtk_style_context_add_class(sc, "part");
         else
             gtk_style_context_remove_class(sc, "part");
-        char *lab = g_strdup_printf("%s%s%s",
-                                    st == 2   ? "✓ "
-                                    : st == 1 ? "◐ "
-                                              : "",
-                                    i < 10 ? (char[]){(char)('0' + (i + 1) % 10), ' ', 0} : "",
-                                    t);
-        gtk_widget_set_tooltip_text(A.rec_btn[i], i < 10 ? "Alt+digit toggles it" : NULL);
+        char num[4] = "";
+        if (key >= 0)
+            g_snprintf(num, sizeof num, "%d ", (key + 1) % 10);
+        char *lab = g_strdup_printf("%s%s%s", st == 2 ? "✓ " : st == 1 ? "◐ " : "", num, t);
         gtk_button_set_label(GTK_BUTTON(A.rec_btn[i]), lab);
         g_free(lab);
     }
@@ -1883,10 +1942,44 @@ static void prefetch_around(long idx, int bw, int bh) {
     cache_prefetch(A.cache, idx - 2, bw, bh);
 }
 
-static void fix_reject(void);
+static void     fix_reject(void);
+static gboolean entry_accept(gboolean as_typed);
+static void     update_matches(const char *txt);
+
+/* Text left in Add Tags (typed, but no Enter or Tab) is added before moving to another photo or selection.
+ * FALSE (and the hint says why) when it cannot be added as it stands: several tags match and none is picked,
+ * or it is a group on its own; the move is then not made, so nothing typed is lost. */
+static gboolean commit_add_box(void) {
+    if (!A.entry || !*gtk_entry_get_text(GTK_ENTRY(A.entry)) || no_target())
+        return TRUE;
+    pop_close(); /* match afresh against this box (the list may have closed when focus left it) */
+    A.pe     = A.entry;
+    A.pe_lbl = A.lbl_match;
+    gtk_popover_set_relative_to(GTK_POPOVER(A.pop), A.entry);
+    gint  s0, s1;
+    char *typed = gtk_editable_get_selection_bounds(GTK_EDITABLE(A.entry), &s0, &s1)
+                      ? g_strndup(gtk_entry_get_text(GTK_ENTRY(A.entry)),
+                                  g_utf8_offset_to_pointer(gtk_entry_get_text(GTK_ENTRY(A.entry)), s0) -
+                                      gtk_entry_get_text(GTK_ENTRY(A.entry)))
+                      : g_strdup(gtk_entry_get_text(GTK_ENTRY(A.entry)));
+    update_matches(typed);
+    g_free(typed);
+    if (entry_accept(FALSE))
+        return TRUE;
+    pop_close();
+    status(
+        "Add Tags still holds text that cannot be added as it is: pick a match, or Shift+Enter to add it as "
+        "typed, or clear the box");
+    gtk_widget_grab_focus(A.entry);
+    gtk_editable_set_position(GTK_EDITABLE(A.entry), -1);
+    return FALSE;
+}
+
 /* Show the photo at idx, saving edits to the one we leave. */
 static void show_photo(long idx) {
     if (idx < 0 || idx >= (long)A.pl->n)
+        return;
+    if (idx != A.cur && !commit_add_box())
         return;
     fix_reject();
     int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
@@ -2612,6 +2705,8 @@ static void sel_toggle(long idx) {
 
 /* Move the cursor to `to`, extending the selection from the anchor or replacing it. */
 static void grid_move(long to, gboolean extend) {
+    if (!commit_add_box())
+        return;
     if (to < 0)
         to = 0;
     if (to >= (long)A.pl->n)
@@ -2689,6 +2784,10 @@ static long grid_pending = -1; /* photo to centre once the grid has its size */
 static void set_grid_mode(gboolean on) {
     if (on == A.grid_mode || A.cur < 0)
         return;
+    if (!commit_add_box()) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_grid), A.grid_mode);
+        return;
+    }
     fix_reject();
     flush();
     A.grid_mode = on;
@@ -2819,9 +2918,11 @@ static void filter_add_list(const char *txt) {
     char   **bits = g_strsplit(txt, ",", -1);
     gboolean any  = FALSE;
     for (char **b = bits; *b; b++) {
-        char *t = tag_normalize(*b);
-        if (!t)
+        char *t0 = tag_normalize(*b);
+        if (!t0)
             continue;
+        char *t = policy_synonym(A.policy, t0, NULL);
+        g_free(t0);
         char *c = vocab_canon(t);
         if (c) {
             g_free(t);
@@ -2927,6 +3028,8 @@ static gboolean on_grid_scroll(GtkWidget *w, GdkEventScroll *e, gpointer d) {
 
 /* Click, Shift-click (range), Ctrl-click (toggle), double-click. */
 static gboolean on_grid_press(GtkWidget *w, GdkEventButton *e, gpointer d) {
+    if (e->button == 1 && e->type == GDK_BUTTON_PRESS && !commit_add_box())
+        return TRUE;
     gtk_widget_grab_focus(w);
     if (e->button != 1)
         return TRUE;
@@ -3864,16 +3967,18 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
             queue_dialog();
             return TRUE;
     }
-    if (k >= GDK_KEY_0 && k <= GDK_KEY_9 && (m & GDK_MOD1_MASK)) {
-        int i = k == GDK_KEY_0 ? 9 : k - GDK_KEY_1;
-        if (i < (int)A.recent->len && A.rec_btn[i])
-            tag_toggle(g_object_get_data(G_OBJECT(A.rec_btn[i]), "tag"));
-        return TRUE;
-    }
-    if (k >= GDK_KEY_0 && k <= GDK_KEY_9) {
+    if (k >= GDK_KEY_0 && k <= GDK_KEY_9 && (m & GDK_MOD1_MASK)) { /* Alt+digit: suggestions */
         int i = k == GDK_KEY_0 ? 9 : k - GDK_KEY_1;
         if (i < (int)(A.sug ? A.sug->len : 0))
             tag_toggle(A.sug->pdata[i]);
+        return TRUE;
+    }
+    if (k >= GDK_KEY_0 && k <= GDK_KEY_9) { /* digit: the recent tag on that key */
+        int i = k == GDK_KEY_0 ? 9 : k - GDK_KEY_1;
+        if (A.rec_kbtn[i])
+            tag_toggle(g_object_get_data(G_OBJECT(A.rec_kbtn[i]), "tag"));
+        else
+            status("no recent tag on key %d yet", (i + 1) % 10);
         return TRUE;
     }
     return FALSE;
@@ -4167,8 +4272,11 @@ static gboolean entry_accept(gboolean as_typed) {
                       : g_strdup(txt);
     char *final = NULL;
     if (!as_typed && A.m_names && A.m_names->len && A.m_sel < 0 && A.pe == A.entry && !strchr(base, ',')) {
-        char *b2 = g_strstrip(g_strdup(base)); /* a group typed in full, nothing picked: treat as typed */
-        if (policy_bare_group(A.policy, b2))
+        char    *b2  = g_strstrip(g_strdup(base)); /* a group typed in full, nothing picked: treat as typed */
+        char    *s2  = policy_synonym(A.policy, b2, NULL);
+        gboolean isg = policy_bare_group(A.policy, s2) != NULL;
+        g_free(s2);
+        if (isg)
             final = b2;
         else
             g_free(b2);
@@ -4186,7 +4294,9 @@ static gboolean entry_accept(gboolean as_typed) {
     }
     if (!final)
         final = g_strdup(base);
-    const char *grp = A.pe == A.entry && !strchr(final, ',') ? policy_bare_group(A.policy, g_strstrip(final)) : NULL;
+    char       *fsyn = policy_synonym(A.policy, g_strstrip(final), NULL);
+    const char *grp  = A.pe == A.entry && !strchr(final, ',') ? policy_bare_group(A.policy, fsyn) : NULL;
+    g_free(fsyn);
     if (grp) { /* a group on its own: leave "Group/" in the box to type the rest */
         char *more    = g_strconcat(grp, "/", NULL);
         A.entry_guard = TRUE;
@@ -5398,13 +5508,13 @@ int ui_run(PhotoList  *pl,
     A.pe_lbl = A.lbl_match;
 
     GtkWidget *rv = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-    gtk_box_pack_start(GTK_BOX(rv), heading("RECENT  (Alt+1-9, 0)"), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(rv), heading("RECENT  (keys 1-9, 0; a key stays with its tag)"), FALSE, FALSE, 0);
     A.rec_box = flow();
     gtk_box_pack_start(GTK_BOX(rv), A.rec_box, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(panel), rv, FALSE, FALSE, 0);
 
     GtkWidget *sh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    gtk_box_pack_start(GTK_BOX(sh), heading("SUGGESTED  (keys 1-9, 0)"), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(sh), heading("SUGGESTED  (Alt+1-9, 0)"), FALSE, FALSE, 0);
     A.btn_cols = nofocus(gtk_button_new_with_label("columns: 2  (c)"));
     gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_cols), "tiny");
     g_signal_connect_swapped(A.btn_cols, "clicked", G_CALLBACK(cycle_cols), NULL);
@@ -5467,7 +5577,8 @@ int ui_run(PhotoList  *pl,
     GtkWidget *help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
         "g grid   in the grid: s by date, f filter, a all/any, u untagged, x clear, r refilter\n"
-        "o operations queue   e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
+        "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel   c columns\n"
+        "p copy previous tags   u next untagged   Del trash   "
         "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "
         "fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);
@@ -5494,9 +5605,10 @@ int ui_run(PhotoList  *pl,
     gtk_widget_hide(gtk_widget_get_parent(A.rec_box)); /* until a tag is used */
     build_suggestions();                               /* from the cache file, until the scan has counts */
     if (A.policy)
-        status("tagging policy: %s  (%d group tags, %d rewrite rules)",
+        status("tagging policy: %s  (%d group tags, %d synonyms, %d rewrite rules)",
                A.policy_path,
                policy_ngroups(A.policy),
+               policy_nsynonyms(A.policy),
                policy_nrules(A.policy));
     else
         status("tagging policy off (--no-policy)");

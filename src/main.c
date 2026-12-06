@@ -12,66 +12,96 @@
 #include "ui.h"
 #include "version.h"
 
-/* Usage text. */
+/* Usage text, in the style of GNU --help. */
 static void usage(void) {
-    puts(
-        "usage: qtag [--no-recurse] [--cache FILE | --no-cache] [--config FILE | --no-policy] [--split-commas]\n"
-        "            [--version] [DIR | PHOTO.jpg]\n"
-        "  Browses every JPEG under DIR (default: current directory), recursively.\n"
-        "  --no-recurse (-n): browse only the JPEGs in DIR itself, not its subdirectories.\n"
-        "  Given a PHOTO, browses its directory and starts on that photo.\n"
-        "  Tagging policy (group tags that need a subtag, rewrite rules) is read from DIR/qtag.cfg,\n"
-        "  else ~/.config/qtag/qtag.cfg (created with the defaults if missing), or --config FILE.\n"
-        "  --no-policy: do not enforce it this session.\n"
-        "  --split-commas: rewrite tags like \"Dogs, cats\" as separate tags, then exit.\n"
-        "  A slash makes a hierarchy: Critters/Dogs/Tyler (Tab completes one part at a time).\n"
-        "  Tags are stored in each photo's embedded XMP dc:subject.\n"
-        "  An index (one CSV line per photo: path, size, change time, date, tags) is kept in\n"
-        "  DIR/qtag-index.csv (or FILE); it is only a speed-up: photos whose line is missing or\n"
-        "  out of date are read again by the background scan.");
+    fputs(
+        "Usage: qtag [OPTION]... [DIR | PHOTO]\n"
+        "Tag the JPEG photos under DIR (the current directory by default), recursively.\n"
+        "Given a PHOTO, browse its directory and start on that photo.\n"
+        "Tags are stored in each photo's own XMP metadata (dc:subject); there is no database.\n"
+        "\n"
+        "Mandatory arguments to long options are mandatory for short options too.\n"
+        "  -n, --no-recurse      browse only the photos in DIR itself, not its subdirectories\n"
+        "      --cache=FILE      keep the photo index in FILE instead of DIR/qtag-index.csv\n"
+        "      --no-cache        do not read or write a photo index\n"
+        "      --config=FILE     read the tagging policy from FILE\n"
+        "      --no-policy       do not enforce the tagging policy this session\n"
+        "      --split-commas    rewrite tags like \"Dogs, cats\" as separate tags, then exit\n"
+        "  -h, --help            display this help and exit\n"
+        "      --version         output version information and exit\n"
+        "\n"
+        "The tagging policy (group tags that need a subtag, synonyms, rewrite rules) is\n"
+        "read from DIR/qtag.cfg, else ~/.config/qtag/qtag.cfg, which is created with the\n"
+        "defaults when missing; see qtag.cfg(5).  The keys are listed in the window and in\n"
+        "qtag(1).\n"
+        "\n"
+        "Exit status:\n"
+        " 0  if OK,\n"
+        " 1  if there are no photos, a file cannot be read, or the policy file is wrong,\n"
+        " 2  if the command line is wrong.\n",
+        stdout);
+}
+
+/* Value of --opt=VALUE or --opt VALUE (advancing *i); NULL if argv[*i] is not that option. */
+static const char *opt_value(int argc, char **argv, int *i, const char *opt) {
+    size_t n = strlen(opt);
+    if (strncmp(argv[*i], opt, n))
+        return NULL;
+    if (argv[*i][n] == '=')
+        return argv[*i] + n + 1;
+    if (argv[*i][n] == 0 && *i + 1 < argc)
+        return argv[++*i];
+    if (argv[*i][n] == 0) {
+        fprintf(stderr, "qtag: option '%s' requires an argument\nTry 'qtag --help' for more information.\n", opt);
+        exit(2);
+    }
+    return NULL;
 }
 
 /* Entry point. */
 int main(int argc, char **argv) {
-    const char *arg       = ".";
-    const char *cache_opt = NULL, *config_opt = NULL;
-    int         no_policy = 0;
-    int         no_cache = 0, split = 0, recurse = 1;
+    const char *arg       = NULL;
+    const char *cache_opt = NULL, *config_opt = NULL, *v;
+    int         no_policy = 0, no_cache = 0, split = 0, recurse = 1, only_args = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--cache") && i + 1 < argc) {
-            cache_opt = argv[++i];
-            continue;
+        const char *a = argv[i];
+        if (only_args || a[0] != '-' || !a[1]) {
+            if (arg) {
+                fprintf(stderr, "qtag: one DIR or PHOTO only ('%s' and '%s')\n", arg, a);
+                return 2;
+            }
+            arg = a;
         }
-        if (!strcmp(argv[i], "--config") && i + 1 < argc) {
-            config_opt = argv[++i];
-            continue;
-        }
-        if (!strcmp(argv[i], "--no-policy")) {
+        else if (!strcmp(a, "--"))
+            only_args = 1;
+        else if ((v = opt_value(argc, argv, &i, "--cache")))
+            cache_opt = v;
+        else if ((v = opt_value(argc, argv, &i, "--config")))
+            config_opt = v;
+        else if (!strcmp(a, "--no-policy"))
             no_policy = 1;
-            continue;
-        }
-        if (!strcmp(argv[i], "--no-cache")) {
+        else if (!strcmp(a, "--no-cache"))
             no_cache = 1;
-            continue;
-        }
-        if (!strcmp(argv[i], "--no-recurse") || !strcmp(argv[i], "-n")) {
+        else if (!strcmp(a, "--no-recurse") || !strcmp(a, "-n"))
             recurse = 0;
-            continue;
-        }
-        if (!strcmp(argv[i], "--split-commas")) {
+        else if (!strcmp(a, "--split-commas"))
             split = 1;
-            continue;
-        }
-        if (!strcmp(argv[i], "--version")) {
-            printf("qtag %s\n", QTAG_VERSION);
+        else if (!strcmp(a, "--version")) {
+            printf("qtag %s\nCopyright (c) 2026 Uncle Spook.\nLicense MIT: <https://opensource.org/licenses/MIT>.\n",
+                   QTAG_VERSION);
             return 0;
         }
-        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+        else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
             usage();
             return 0;
         }
-        arg = argv[i];
+        else {
+            fprintf(stderr, "qtag: unrecognized option '%s'\nTry 'qtag --help' for more information.\n", a);
+            return 2;
+        }
     }
+    if (!arg)
+        arg = ".";
 
     struct stat st;
     if (stat(arg, &st) != 0) {

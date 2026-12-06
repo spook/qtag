@@ -6,13 +6,14 @@
 #include "tagname.h"
 
 struct Policy {
-    GPtrArray *groups; /* normalized tag names */
-    GPtrArray *from, *to;
+    GPtrArray *groups;            /* normalized tag names */
+    GPtrArray *syn_from, *syn_to; /* [synonyms] */
+    GPtrArray *from, *to;         /* [rewrite] */
 };
 
 static const char DEFAULT_TEXT[] =
     "# qtag tagging policy (INI). Lines starting with # are comments; names are matched ignoring case.\n"
-    "# Run qtag with --no-policy to switch all of this off for a session.\n"
+    "# Run qtag with --no-policy to switch all of this off for a session. See qtag.cfg(5).\n"
     "\n"
     "[groups]\n"
     "# Tags that only group others: a photo gets People/Jane Doe, never plain People.\n"
@@ -20,11 +21,15 @@ static const char DEFAULT_TEXT[] =
     "# One per line, with nothing after the =.\n"
     "People =\n"
     "Animals =\n"
-    "Critters =\n"
     "Events =\n"
     "Events/Holidays =\n"
     "Places =\n"
     "Things =\n"
+    "\n"
+    "[synonyms]\n"
+    "# other name = the name written. Anything under it moves along (Critters/Dogs -> Animals/Dogs).\n"
+    "# Applies to tags you add, rename to and filter by.\n"
+    "Critters = Animals\n"
     "\n"
     "[rewrite]\n"
     "# typed tag = the tag stored instead. Anything under the typed tag moves along\n"
@@ -42,26 +47,44 @@ void policy_free(Policy *p) {
     if (!p)
         return;
     g_ptr_array_free(p->groups, TRUE);
+    g_ptr_array_free(p->syn_from, TRUE);
+    g_ptr_array_free(p->syn_to, TRUE);
     g_ptr_array_free(p->from, TRUE);
     g_ptr_array_free(p->to, TRUE);
     g_free(p);
 }
 
-/* Build from a GKeyFile. */
+/* Sort from/to pairs longest "from" first, so the most specific wins; stable (equal lengths keep file order). */
+static void most_specific_first(GPtrArray *from, GPtrArray *to) {
+    for (guint i = 1; i < from->len; i++)
+        for (guint j = i; j > 0 && strlen(from->pdata[j]) > strlen(from->pdata[j - 1]); j--) {
+            gpointer t         = from->pdata[j];
+            from->pdata[j]     = from->pdata[j - 1];
+            from->pdata[j - 1] = t;
+            t                  = to->pdata[j];
+            to->pdata[j]       = to->pdata[j - 1];
+            to->pdata[j - 1]   = t;
+        }
+}
+
+/* Build from a GKeyFile; NULL (err set) on a problem. */
 static Policy *from_keyfile(GKeyFile *kf, char *err, size_t errlen) {
-    Policy *p = g_new0(Policy, 1);
-    p->groups = g_ptr_array_new_with_free_func(g_free);
-    p->from   = g_ptr_array_new_with_free_func(g_free);
-    p->to     = g_ptr_array_new_with_free_func(g_free);
+    Policy *p   = g_new0(Policy, 1);
+    p->groups   = g_ptr_array_new_with_free_func(g_free);
+    p->syn_from = g_ptr_array_new_with_free_func(g_free);
+    p->syn_to   = g_ptr_array_new_with_free_func(g_free);
+    p->from     = g_ptr_array_new_with_free_func(g_free);
+    p->to       = g_ptr_array_new_with_free_func(g_free);
     gsize  ng;
     char **secs = g_key_file_get_groups(kf, &ng);
-    for (gsize s = 0; s < ng; s++) {
-        gboolean grp = !g_ascii_strcasecmp(secs[s], "groups"), rw = !g_ascii_strcasecmp(secs[s], "rewrite");
-        if (!grp && !rw) {
-            g_snprintf(err, errlen, "unknown section [%s] (known: [groups], [rewrite])", secs[s]);
-            g_strfreev(secs);
+    for (gsize s = 0; s < ng && p; s++) {
+        gboolean grp = !g_ascii_strcasecmp(secs[s], "groups"), syn = !g_ascii_strcasecmp(secs[s], "synonyms");
+        gboolean rw = !g_ascii_strcasecmp(secs[s], "rewrite");
+        if (!grp && !syn && !rw) {
+            g_snprintf(err, errlen, "unknown section [%s] (known: [groups], [synonyms], [rewrite])", secs[s]);
             policy_free(p);
-            return NULL;
+            p = NULL;
+            break;
         }
         gsize  nk;
         char **keys = g_key_file_get_keys(kf, secs[s], &nk, NULL);
@@ -69,10 +92,9 @@ static Policy *from_keyfile(GKeyFile *kf, char *err, size_t errlen) {
             char *t = tag_normalize(keys[k]);
             if (!t) {
                 g_snprintf(err, errlen, "[%s]: \"%s\" is not a valid tag", secs[s], keys[k]);
-                g_strfreev(keys);
-                g_strfreev(secs);
                 policy_free(p);
-                return NULL;
+                p = NULL;
+                break;
             }
             if (grp) {
                 g_ptr_array_add(p->groups, t);
@@ -82,29 +104,22 @@ static Policy *from_keyfile(GKeyFile *kf, char *err, size_t errlen) {
             char *to = v ? tag_normalize(v) : NULL;
             g_free(v);
             if (!to) {
-                g_snprintf(err, errlen, "[rewrite] %s: the target is not a valid tag", t);
+                g_snprintf(err, errlen, "[%s] %s: the target is not a valid tag", secs[s], t);
                 g_free(t);
-                g_strfreev(keys);
-                g_strfreev(secs);
                 policy_free(p);
-                return NULL;
+                p = NULL;
+                break;
             }
-            g_ptr_array_add(p->from, t);
-            g_ptr_array_add(p->to, to);
+            g_ptr_array_add(syn ? p->syn_from : p->from, t);
+            g_ptr_array_add(syn ? p->syn_to : p->to, to);
         }
         g_strfreev(keys);
     }
     g_strfreev(secs);
-    /* the most specific rule first: longest "from" (stable, so equal lengths keep file order) */
-    for (guint i = 1; i < p->from->len; i++)
-        for (guint j = i; j > 0 && strlen(p->from->pdata[j]) > strlen(p->from->pdata[j - 1]); j--) {
-            gpointer t            = p->from->pdata[j];
-            p->from->pdata[j]     = p->from->pdata[j - 1];
-            p->from->pdata[j - 1] = t;
-            t                     = p->to->pdata[j];
-            p->to->pdata[j]       = p->to->pdata[j - 1];
-            p->to->pdata[j - 1]   = t;
-        }
+    if (p) {
+        most_specific_first(p->syn_from, p->syn_to);
+        most_specific_first(p->from, p->to);
+    }
     return p;
 }
 
@@ -143,10 +158,28 @@ const char *policy_bare_group(const Policy *p, const char *tag) {
     return NULL;
 }
 
-/* Apply the first matching rule, then fill in YYYY. */
-char *policy_rewrite(const Policy *p, const char *tag, int year, const char **rule) {
+/* First matching synonym. */
+char *policy_synonym(const Policy *p, const char *tag, const char **rule) {
     if (rule)
         *rule = NULL;
+    for (guint i = 0; p && i < p->syn_from->len; i++) {
+        const char *f    = p->syn_from->pdata[i];
+        const char *rest = tag_same(tag, f) ? "" : tag_under(tag, f);
+        if (!rest)
+            continue;
+        if (rule)
+            *rule = f;
+        return g_strconcat(p->syn_to->pdata[i], rest, NULL);
+    }
+    return g_strdup(tag);
+}
+
+/* Synonyms, then the first matching rewrite rule, then YYYY. */
+char *policy_rewrite(const Policy *p, const char *tag_in, int year, const char **rule) {
+    const char *srule = NULL;
+    char       *tag   = policy_synonym(p, tag_in, &srule);
+    if (rule)
+        *rule = srule;
     for (guint i = 0; p && i < p->from->len; i++) {
         const char *f    = p->from->pdata[i];
         const char *rest = tag_same(tag, f) ? "" : tag_under(tag, f);
@@ -171,9 +204,10 @@ char *policy_rewrite(const Policy *p, const char *tag, int year, const char **ru
         }
         g_strfreev(parts);
         g_string_append(g, rest);
+        g_free(tag);
         return g_string_free(g, FALSE);
     }
-    return g_strdup(tag);
+    return tag;
 }
 
 /* Counts. */
@@ -182,4 +216,7 @@ int policy_ngroups(const Policy *p) {
 }
 int policy_nrules(const Policy *p) {
     return p ? (int)p->from->len : 0;
+}
+int policy_nsynonyms(const Policy *p) {
+    return p ? (int)p->syn_from->len : 0;
 }

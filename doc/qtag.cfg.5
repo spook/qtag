@@ -1,0 +1,115 @@
+.\" qtag.cfg(5): the qtag tagging policy file. Format with: man -l doc/qtag.cfg.5
+.TH QTAG.CFG 5 "December 2026" "qtag 0.15.0" "File Formats"
+.SH NAME
+qtag.cfg \- tagging policy for qtag: group tags, synonyms and rewrite rules
+.SH SYNOPSIS
+.IR DIR /qtag.cfg
+.br
+.I ~/.config/qtag/qtag.cfg
+.SH DESCRIPTION
+.BR qtag (1)
+reads a tagging policy when it starts: which tags are only groups (and so always
+need a subtag), which names are synonyms of others, and which tags are rewritten
+into a longer form.
+The policy is applied when a tag is added, typed in the grid filter, or chosen as
+the new name of a tag; tags already on photos are left alone until they are edited.
+.PP
+qtag uses the first of:
+.IP 1. 4
+the file given with
+.BR \-\-config ;
+.IP 2. 4
+.IR DIR /qtag.cfg
+in the browsed directory, so a library can carry its own rules;
+.IP 3. 4
+.IR $XDG_CONFIG_HOME /qtag/qtag.cfg
+(normally
+.IR ~/.config/qtag/qtag.cfg ),
+which is written with the defaults below when it does not exist.
+.PP
+.B \-\-no\-policy
+switches the policy off for a session.
+A file that cannot be parsed stops qtag at startup with the reason.
+.SH FORMAT
+An INI file, UTF-8.
+Lines starting with
+.B #
+are comments; blank lines are ignored.
+Section and tag names are matched ignoring case; tags are cleaned up as when typed.
+Every line in a section has the form
+.IB name " = " value
+(for
+.B [groups]
+the value is empty).
+Unknown sections are an error.
+.SS [groups]
+Tags that only group others.
+qtag refuses to add one on its own: typing
+.B People
+and
+.B Enter
+leaves
+.B People/
+in the box to type the rest.
+A photo that already carries a bare group tag keeps it; its chip is marked until
+it is removed or renamed.
+.SS [synonyms]
+.IB "other name" " = " "the name written"
+.PP
+The other name, and anything under it, becomes the written name
+.RB ( Critters/Dogs
+becomes
+.BR Animals/Dogs ).
+Applies to tags that are added, renamed to and filtered by.
+A synonym of a group is that group, so it needs a subtag too.
+.SS [rewrite]
+.IB "typed tag" " = " "tag stored"
+.PP
+The typed tag, and anything under it, is stored as the target.
+A target part
+.B YYYY
+becomes the photo's year (from its date, see
+.BR qtag (1));
+it is left out when the photo has no date.
+On a selection of photos each photo gets its own year.
+.SS Order
+Synonyms are applied first, then the first matching rewrite rule (the most
+specific one, the longest name, wins), then the group check.
+.SH DEFAULTS
+.EX
+[groups]
+People =
+Animals =
+Events =
+Events/Holidays =
+Places =
+Things =
+
+[synonyms]
+Critters = Animals
+
+[rewrite]
+Events/Christmas = Events/Holidays/Christmas/YYYY
+.EE
+.SH EXAMPLES
+With the defaults, on a photo dated 2026\-12\-25:
+.TP 32
+.B Events/Christmas
+is stored as
+.BR Events/Holidays/Christmas/2026 .
+.TP
+.B critters/Dogs/Tyler
+is stored as
+.BR Animals/Dogs/Tyler .
+.TP
+.BR People ", " Critters
+are refused: they are groups.
+.SH FILES
+.TP
+.IR DIR /qtag.cfg
+The library's own policy.
+.TP
+.I ~/.config/qtag/qtag.cfg
+The user's policy.
+.SH SEE ALSO
+.BR qtag (1)

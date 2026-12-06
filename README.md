@@ -20,7 +20,8 @@ Needs `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev`.
 | next / previous | Right, Space, n / Left, Backspace, b; Next/Prev buttons; mouse back/forward buttons |
 | next / previous, even while typing | PgDn / PgUp |
 | jump 10, first, last | Down/Up, Home, End |
-| toggle suggested tag | 1 to 9, 0 (or click the button) |
+| toggle a recent tag | 1 to 9, 0: a key stays with its tag (or click the button) |
+| toggle a suggested tag | Alt+1 to Alt+9, Alt+0 (or click the button) |
 | add tags | `/`, `t`, Tab or Enter focuses the box. Typing completes from known tags (rest selected; Enter takes it, Delete drops it, so a brand-new tag is never forced). Commas add several: `a, b, c` |
 | fix / rename a tag everywhere | right-click the tag (chip or suggestion) > Edit; runs in the background for all photos |
 | remove a tag | click its chip |
@@ -262,3 +263,22 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
   `Events/Holidays/Christmas/2026/Morning`); the most specific rule wins; matching ignores case. On a
   selection the year comes from each photo's own date. Rewrites apply when a tag is added, not to tags
   already on photos (rename a tag for that).
+
+## v0.15: synonyms, sticky recent keys, --help, man pages
+
+- **Synonyms:** `qtag.cfg` has a `[synonyms]` section: `Critters = Animals` writes `Animals` (and
+  `Critters/Dogs` becomes `Animals/Dogs`) for tags added, renamed to and filtered by. `Animals` is a group tag;
+  `Critters` is no longer one (it becomes `Animals`, which is). Order: synonyms, then rewrite rules, then the
+  group check.
+- **Keys swapped:** plain `1`–`9`, `0` toggle the RECENT tags; `Alt+1`–`Alt+0` toggle the SUGGESTED ones.
+- **Sticky recent keys:** a tag keeps its key as you go from photo to photo. A new tag gets a free key; only
+  when all ten are taken does it take the key of the keyed tag used longest ago. The row shows the keyed tags in
+  key order (1 … 9, 0), then any other recent tags, so buttons stay put.
+- **`--help`** follows the GNU style (one option per line, `--cache=FILE` as well as `--cache FILE`); unknown
+  options and missing arguments are errors (exit 2).
+- **Man pages:** `doc/qtag.1` and `doc/qtag.cfg.5` (read them with `man -l doc/qtag.1`). Not installed yet;
+  that comes with the package.
+- **Typed but not entered:** text left in Add Tags is added when you move on: Prev/Next, PgUp/PgDn, switching
+  to or from the grid, or clicking or moving to other photos in the grid (it goes to the photo or selection
+  you typed it for). If it cannot be added as it stands (several tags match and none is picked, or it is a
+  group on its own), qtag stays where it is and says so, so nothing typed is lost.

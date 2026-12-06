@@ -1,0 +1,327 @@
+.\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
+.TH QTAG 1 "December 2026" "qtag 0.15.0" "User Commands"
+.SH NAME
+qtag \- quick photo tagger: view JPEG photos and tag them, with the tags stored in the photos
+.SH SYNOPSIS
+.B qtag
+[\fIOPTION\fR]... [\fIDIR\fR | \fIPHOTO\fR]
+.SH DESCRIPTION
+.B qtag
+shows the JPEG photos under
+.I DIR
+(the current directory by default, including its subdirectories) one at a time or
+as a thumbnail grid, and lets you add and remove tags quickly with the keyboard and
+the mouse together.
+Given a
+.IR PHOTO ,
+it browses that photo's directory and starts on it.
+.PP
+Tags are stored in each photo's own XMP metadata, in
+.B dc:subject
+(the "Keywords" or "Subject" most photo software reads); there is no database.
+A slash makes a hierarchy:
+\fBPeople/Jane Doe\fR, \fBPlaces/Ranch/Pond\fR.
+Tags are matched ignoring case and are cleaned up when typed (spaces trimmed and
+collapsed, stray punctuation at the ends removed); a tag that matches a known one
+takes that tag's spelling.
+Photos are rewritten atomically, keeping their permissions and modification time.
+.PP
+A background scan reads every photo's tags and date at startup, at the lowest CPU
+and I/O priority, to build the tag list, the suggestions and the grid's date groups.
+An index file (see
+.BR FILES )
+lets later starts skip photos that have not changed.
+.SH OPTIONS
+Mandatory arguments to long options are mandatory for short options too.
+.TP
+.BR \-n ", " \-\-no\-recurse
+Browse only the photos in
+.I DIR
+itself, not its subdirectories.
+.TP
+.BR \-\-cache =\fIFILE\fR
+Keep the photo index in
+.I FILE
+instead of
+.IR DIR /qtag\-index.csv.
+.TP
+.B \-\-no\-cache
+Do not read or write a photo index; every photo is read at startup.
+.TP
+.BR \-\-config =\fIFILE\fR
+Read the tagging policy from
+.IR FILE ;
+see
+.BR qtag.cfg (5).
+.TP
+.B \-\-no\-policy
+Do not enforce the tagging policy this session.
+.TP
+.B \-\-split\-commas
+Rewrite tags such as "Dogs, cats" (written by other software as one tag) as
+separate tags in every photo, then exit.
+.TP
+.BR \-h ", " \-\-help
+Display a short help and exit.
+.TP
+.B \-\-version
+Output version information and exit.
+.SH KEYS AND MOUSE
+Every action has a key and a mouse way to do it; the window lists the keys too.
+.SS Photo view
+.TP 22
+.BR Right ", " Space ", " n
+Next photo (also the
+.B Next
+button and the mouse forward button).
+.TP
+.BR Left ", " BackSpace ", " b
+Previous photo.
+.TP
+.BR PgDn ", " PgUp
+Next, previous photo, even while typing in a box.
+.TP
+.BR Down ", " Up
+Ten photos on, back.
+.TP
+.BR Home ", " End
+First, last photo.
+.TP
+.BR "wheel" ", " + ", " \-
+Zoom (the wheel zooms about the pointer).
+.TP
+.BR f ", " z
+Fit the photo to the window; show it at 1:1.
+Double-click toggles between the two.
+.TP
+.B drag, middle button
+Pan.
+.TP
+.BR "[" ", " "]"
+Rotate the photo file 90\(de left, right.
+The pixels are rotated losslessly with
+.BR jpegtran (1);
+an edge strip that is not a whole JPEG block (a few pixels) is trimmed.
+.TP
+.B l
+Fix: levels and white balance.
+Each colour channel is stretched so its darkest 0.5% becomes black and its
+brightest 0.5% white, which adds contrast to flat or faded scans and removes a
+colour cast.
+A preview is shown:
+.B Enter
+accepts,
+.B Esc
+(or any other key, or moving to another photo) rejects,
+.B l
+switches between before and after.
+Accepting rewrites the photo at about the same quality (the original's
+quantization tables, chroma sampling and progressive mode), keeps all its
+metadata, adds a JPEG comment saying what was done and moves the original to the
+Trash;
+.B Restore
+puts the original back.
+.TP
+.B Delete
+Move the photo (in the grid: the selected photos) to the Trash, after asking.
+.B Restore
+puts back everything trashed during the session.
+.TP
+.B g
+Switch between the photo and the thumbnail grid.
+.TP
+.B e
+Show or hide the tag panel.
+.TP
+.BR d ", " m
+Edit the photo's date, comment.
+.TP
+.B o
+Show the operations queue.
+.TP
+.BR q ", " Ctrl+Q
+Save and quit.
+.SS Tags
+.TP 22
+.BR / ", " t ", " Tab ", " Enter ", " Ctrl+L
+Go to the Add Tags box.
+Typing shows matching tags (a tag's last part counts most, so "Jane" finds
+\fBPeople/Jane Doe\fR);
+.B Enter
+adds the highlighted one,
+.B Shift+Enter
+adds the text as typed,
+.B Tab
+completes one part of the hierarchy at a time,
+.BR Up / Down
+move in the list,
+.B Esc
+closes the list, then leaves the box.
+Commas add several tags at once.
+Text left in the box is added when you move to another photo (or, in the grid,
+another selection); if it cannot be added as it stands (several tags match and
+none is picked), qtag stays put and says so.
+.TP
+.BR 1 \(en 9 ", " 0
+Toggle the tag on that key in the
+.B RECENT
+row.
+A key stays with its tag from photo to photo; a new tag gets a free key, and only
+when all ten are taken does it take the key of the keyed tag used longest ago.
+.TP
+.BR Alt+1 \(en 9 ", " Alt+0
+Toggle the first ten
+.B SUGGESTED
+tags (the most used).
+.TP
+.B p
+Add the previous photo's tags.
+.TP
+.B u
+Go to the next photo that has no tags.
+.TP
+.B click
+A tag's chip removes it; a suggestion toggles it.
+.TP
+.B right-click
+A tag: edit (rename or merge it in every photo, in the background), remove, or
+add to every selected photo.
+.SS Grid
+.TP 22
+.BR "arrows" ", " PgUp ", " PgDn ", " Home ", " End
+Move; with
+.B Shift
+select a range.
+.TP
+.B click
+Select;
+.B Shift+click
+a range,
+.B Ctrl+click
+one more;
+.B double-click
+opens the photo (or, on a selection, the tag panel to edit them all).
+.TP
+.BR Space ", " Ctrl+A ", " Esc
+Toggle the current photo in the selection; select all shown; back to one.
+.TP
+.B Enter
+Open the photo; with several selected, edit their tags together.
+.TP
+.BR + ", " \- ", " Ctrl+wheel
+Thumbnail size.
+.TP
+.B s
+Group by photo date (the default), with a divider per day, or show file order.
+The date is the one set in qtag (XMP
+.BR photoshop:DateCreated ),
+else the camera's EXIF date taken; photos without one go last.
+.TP
+.B f
+Filter: show only photos with the tags typed here.
+A group such as
+.B People
+also matches every
+.BR People/ ...
+tag.
+.TP
+.BR a ", " u ", " x ", " r
+Filter: match all or any of the tags; photos with no tags; clear the filter;
+apply it again (it is not reapplied after every edit, so photos do not vanish
+while you tag them).
+.SH OPERATIONS QUEUE
+Tag renames, edits to a selection of photos and deletions run in the background,
+one at a time and in order.
+They can be started at any time, also while the startup scan is still running
+(a deletion waits for the scan to finish).
+The status bar shows the queue depth; clicking it (or
+.BR o )
+lists what runs and what waits; a waiting deletion or edit can be cancelled.
+Quitting with work queued opens a window that waits for the queue to empty and then
+quits;
+.B Don't quit
+goes back,
+.B Quit now
+lets the running operation finish and drops the rest.
+.SH SIGNALS
+.TP
+.BR SIGHUP ", " SIGINT ", " SIGTERM
+Quit now: the running operation is finished, waiting ones are dropped, and a line
+saying so is printed on standard output.
+A second signal exits at once (every file write is atomic, so no photo is left
+half written).
+.SH FILES
+.TP
+.IR DIR /qtag\-index.csv
+The photo index, a cache written by qtag (another place with
+.BR \-\-cache ).
+Plain CSV, one line per photo:
+.RS
+.PP
+.EX
+path,size,changed,date,tag,tag,...
+2019/img 01.jpg,336020,1796521177.791107264,1999\-12\-25,People/Jane Doe
+.EE
+.PP
+The path is relative to
+.IR DIR ;
+.I changed
+is the file's status-change time (seconds.nanoseconds), which every write changes;
+a photo whose size and change time still match its line is not opened at startup.
+Lines starting with # are comments; fields are quoted only when they contain a comma or a quote.
+The file is saved when the scan finishes and on quit.
+It can be deleted at any time; the next start reads every photo again.
+.RE
+.TP
+.IR DIR /qtag.cfg
+The tagging policy for this library, if present; see
+.BR qtag.cfg (5).
+.TP
+.I ~/.config/qtag/qtag.cfg
+The tagging policy used when
+.IR DIR /qtag.cfg
+does not exist; written with the defaults when missing.
+.TP
+.I ~/.local/share/Trash/
+Deleted photos, and the originals of fixed photos, go to the desktop Trash
+(on other drives, that drive's Trash); qtag's
+.B Restore
+puts them back.
+.TP
+.IR DIR /.qtag\-*
+Temporary files while a photo is rewritten; they are renamed over the photo, or
+removed on failure.
+.SH ENVIRONMENT
+.TP
+.B XDG_CONFIG_HOME
+Where the user's
+.B qtag/qtag.cfg
+is looked for (default
+.IR ~/.config ).
+.TP
+.B DISPLAY
+The X display (qtag is a GTK 3 program).
+.SH EXIT STATUS
+.TP
+.B 0
+OK.
+.TP
+.B 1
+No photos were found, a file could not be read, or the policy file is wrong.
+.TP
+.B 2
+The command line is wrong.
+.SH NOTES
+Only JPEG files are read.
+Rotation needs
+.BR jpegtran (1)
+(package libjpeg-turbo-progs).
+.SH AUTHOR
+Written by Uncle Spook.
+.SH COPYRIGHT
+Copyright \(co 2026 Uncle Spook.
+License MIT: <https://opensource.org/licenses/MIT>.
+.SH SEE ALSO
+.BR qtag.cfg (5),
+.BR exiftool (1),
+.BR jpegtran (1)

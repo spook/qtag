@@ -249,7 +249,7 @@ int main(void) {
     {
         char    perr[200] = "";
         Policy *p         = policy_parse(policy_default_text(), perr, sizeof perr);
-        ok(p && policy_ngroups(p) == 7 && policy_nrules(p) == 1, "default policy parses");
+        ok(p && policy_ngroups(p) == 6 && policy_nrules(p) == 1 && policy_nsynonyms(p) == 1, "default policy parses");
         ok(policy_bare_group(p, "people") && policy_bare_group(p, "Events/Holidays") &&
                !policy_bare_group(p, "People/Jane Doe") && !policy_bare_group(p, "Barn"),
            "bare group tags, ignoring case");
@@ -259,6 +259,15 @@ int main(void) {
         g_free(r);
         r = policy_rewrite(p, "Events/Christmas/Morning", 0, NULL);
         ok(!strcmp(r, "Events/Holidays/Christmas/Morning"), "rewrite without a date drops YYYY, keeps the rest");
+        g_free(r);
+        r = policy_rewrite(p, "critters/Dogs/Tyler", 0, &rule);
+        ok(!strcmp(r, "Animals/Dogs/Tyler") && rule, "synonym, with what is under it");
+        g_free(r);
+        r = policy_rewrite(p, "Critters", 0, NULL);
+        ok(!strcmp(r, "Animals") && policy_bare_group(p, r), "a synonym of a group is a bare group too");
+        g_free(r);
+        r = policy_synonym(p, "Crittersome", NULL);
+        ok(!strcmp(r, "Crittersome"), "synonyms match whole parts only");
         g_free(r);
         r = policy_rewrite(p, "Events/Christmas Party", 2026, &rule);
         ok(!strcmp(r, "Events/Christmas Party") && !rule, "no rule: unchanged");
