@@ -71,7 +71,9 @@ typedef struct {
     long        cur;
     Cache      *cache;
     const char *cache_path; /* index file, or NULL */
-    const char *root;       /* the browsed directory */
+    Policy     *policy;     /* tagging policy, NULL when off */
+    const char *policy_path;
+    const char *root; /* the browsed directory */
     size_t      rootlen;
     gboolean    recurse;
     GHashTable *irows;     /* rows loaded from the index file (read only after startup) */
@@ -450,6 +452,27 @@ static void selection_changed(void) {
         A.info_timer = g_timeout_add(120, info_timer_cb, NULL);
 }
 
+static long long date_key_of(const char *path);
+
+/* Year of the photo on screen for YYYY in rewrite rules: the Date field as typed, else its indexed date. 0 if none. */
+static int photo_year(void) {
+    if (A.cur < 0)
+        return 0;
+    long long k = A.date_entry ? layout_date_key(gtk_entry_get_text(GTK_ENTRY(A.date_entry))) : 0;
+    if (!k)
+        k = date_key_of(A.pl->paths[A.cur]);
+    return (int)(k / 10000000000LL);
+}
+
+/* Refuse a bare group tag (policy): TRUE (and a status message) if tag is one. */
+static gboolean policy_refuses(const char *tag) {
+    const char *g = policy_bare_group(A.policy, tag);
+    if (!g)
+        return FALSE;
+    status("\"%s\" is a group (tagging policy): add a tag under it, such as %s/\u2026", g, g);
+    return TRUE;
+}
+
 /* A set edit is queued or running: tag edits would race with it. */
 static gboolean busy_set_job(void) {
     return A.set_jobs > 0;
@@ -461,9 +484,19 @@ static void update_trash_buttons(void);
 
 static void recent_note(const char *name);
 /* Add and remove tags on every selected photo, in the background. */
-static void set_apply(GPtrArray *adds, GPtrArray *removes) {
-    if ((!adds || !adds->len) && (!removes || !removes->len))
+static void set_apply(GPtrArray *adds_in, GPtrArray *removes) {
+    GPtrArray *adds = NULL;
+    if (adds_in) { /* group tags on their own are refused */
+        adds = g_ptr_array_new();
+        for (guint i = 0; i < adds_in->len; i++)
+            if (!policy_refuses(adds_in->pdata[i]))
+                g_ptr_array_add(adds, adds_in->pdata[i]);
+    }
+    if ((!adds || !adds->len) && (!removes || !removes->len)) {
+        if (adds)
+            g_ptr_array_free(adds, TRUE);
         return;
+    }
     for (guint i = 0; adds && i < adds->len; i++)
         recent_note(adds->pdata[i]);
     flush();
@@ -489,6 +522,7 @@ static void set_apply(GPtrArray *adds, GPtrArray *removes) {
         g_string_append_printf(d, "%s\u2212%s", d->len ? ", " : "", (char *)j->removes->pdata[i]);
     j->desc = g_strdup_printf("tags %s on %ld photos", d->str, j->total);
     g_string_free(d, TRUE);
+    g_ptr_array_free(adds, TRUE);
     A.set_jobs++;
     queue_add(j);
 }
@@ -551,11 +585,27 @@ static int tag_add(const char *raw) {
         g_free(t);
         return 0;
     }
+    const char *rule = NULL;
+    char       *rw   = policy_rewrite(A.policy, clean, photo_year(), &rule);
+    if (rule) {
+        g_free(clean);
+        clean = rw;
+    }
+    else
+        g_free(rw);
     char       *canon   = vocab_canon(clean);
     const char *use     = canon ? canon : clean;
     char       *trimmed = g_strstrip(g_strdup(raw));
-    gboolean    fixed   = strcmp(trimmed, use) != 0;
+    gboolean    fixed   = !rule && strcmp(trimmed, use) != 0;
     int         added   = 0;
+    if (policy_refuses(use)) {
+        g_free(trimmed);
+        g_free(canon);
+        g_free(clean);
+        return 0;
+    }
+    if (rule)
+        status("tagging policy: \"%s\" \u2192 \"%s\"", trimmed, use);
     if (tag_index(use) < 0) {
         g_ptr_array_add(A.tags, g_strdup(use));
         A.dirty = TRUE;
@@ -834,6 +884,9 @@ static void edit_tag(const char *old_in) {
         if (!clean) {
             status("not a valid tag: \"%s\"", text);
         }
+        else if (strcmp(clean, old) != 0 && policy_bare_group(A.policy, clean) && !policy_bare_group(A.policy, old)) {
+            status("cannot rename to \"%s\": it is a group (tagging policy); rename to a tag under it", clean);
+        }
         else if (strcmp(clean, old) != 0) {
             gboolean go    = TRUE;
             char    *other = vocab_canon(clean);
@@ -1057,7 +1110,17 @@ static GtkWidget *tag_button(int mode, guint i, const char *full, const char *ba
         b         = focusable(gtk_button_new_with_label(lab));
         g_free(lab);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "chip");
-        gtk_widget_set_tooltip_text(b, full);
+        if (policy_bare_group(A.policy, full)) {
+            char *tt = g_strdup_printf(
+                "%s\nA group tag on its own (tagging policy): replace it with a tag under it. "
+                "It stays until you remove or edit it.",
+                full);
+            gtk_widget_set_tooltip_text(b, tt);
+            g_free(tt);
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "warn");
+        }
+        else
+            gtk_widget_set_tooltip_text(b, full);
         g_signal_connect(b, "clicked", G_CALLBACK(on_chip), NULL);
     }
     else {
@@ -4103,7 +4166,14 @@ static gboolean entry_accept(gboolean as_typed) {
                       ? g_strndup(txt, g_utf8_offset_to_pointer(txt, s0) - txt) /* drop the unaccepted inline fill */
                       : g_strdup(txt);
     char *final = NULL;
-    if (!as_typed && A.m_names && A.m_names->len) {
+    if (!as_typed && A.m_names && A.m_names->len && A.m_sel < 0 && A.pe == A.entry && !strchr(base, ',')) {
+        char *b2 = g_strstrip(g_strdup(base)); /* a group typed in full, nothing picked: treat as typed */
+        if (policy_bare_group(A.policy, b2))
+            final = b2;
+        else
+            g_free(b2);
+    }
+    if (!final && !as_typed && A.m_names && A.m_names->len) {
         if (A.m_sel < 0) {
             gtk_label_set_text(GTK_LABEL(A.pe_lbl),
                                "several tags match: pick one with ↓ or a click, or Shift+Enter to add as typed");
@@ -4116,6 +4186,21 @@ static gboolean entry_accept(gboolean as_typed) {
     }
     if (!final)
         final = g_strdup(base);
+    const char *grp = A.pe == A.entry && !strchr(final, ',') ? policy_bare_group(A.policy, g_strstrip(final)) : NULL;
+    if (grp) { /* a group on its own: leave "Group/" in the box to type the rest */
+        char *more    = g_strconcat(grp, "/", NULL);
+        A.entry_guard = TRUE;
+        gtk_entry_set_text(GTK_ENTRY(e), more);
+        gtk_editable_set_position(e, -1);
+        A.entry_guard    = FALSE;
+        A.entry_prev_len = (int)g_utf8_strlen(more, -1);
+        update_matches(more);
+        gtk_label_set_text(GTK_LABEL(A.pe_lbl), "that is a group (tagging policy): type or pick the tag under it");
+        g_free(more);
+        g_free(final);
+        g_free(base);
+        return FALSE;
+    }
     A.entry_guard = TRUE;
     gtk_entry_set_text(GTK_ENTRY(e), "");
     A.entry_guard    = FALSE;
@@ -4349,12 +4434,16 @@ static gpointer job_thread(gpointer p) {
             g_mutex_unlock(&write_lock);
         }
         else {
-            long     i  = photolist_find(A.pl, path); /* the list does not change while a job runs */
-            unsigned am = 0, rm = 0;
+            long       i  = photolist_find(A.pl, path); /* the list does not change while a job runs */
+            unsigned   am = 0, rm = 0;
+            GPtrArray *padds = g_ptr_array_new_with_free_func(g_free); /* rewrite rules use this photo's year */
+            int        year  = (int)(date_key_of(path) / 10000000000LL);
+            for (guint b = 0; b < j->adds->len; b++)
+                g_ptr_array_add(padds, policy_rewrite(A.policy, j->adds->pdata[b], year, NULL));
             g_mutex_lock(&write_lock);
             rc = retag_apply(path,
-                             (char **)j->adds->pdata,
-                             j->adds->len,
+                             (char **)padds->pdata,
+                             padds->len,
                              (char **)j->removes->pdata,
                              j->removes->len,
                              &am,
@@ -4365,17 +4454,18 @@ static gpointer job_thread(gpointer p) {
             if (rc >= 0 && i >= 0) {
                 tagcache_drop(i);
                 gboolean cnt = g_atomic_int_get(&A.scan_done) || i < g_atomic_int_get(&A.scan_pos);
-                for (guint b = 0; b < j->adds->len && b < 32; b++)
+                for (guint b = 0; b < padds->len && b < 32; b++)
                     if (am & (1u << b)) {
                         if (cnt)
-                            vocab_add(j->adds->pdata[b]);
+                            vocab_add(padds->pdata[b]);
                         else
-                            vocab_touch(j->adds->pdata[b]);
+                            vocab_touch(padds->pdata[b]);
                     }
                 for (guint b = 0; b < j->removes->len && b < 32; b++)
                     if ((rm & (1u << b)) && cnt)
                         vocab_remove(j->removes->pdata[b]);
             }
+            g_ptr_array_free(padds, TRUE);
         }
         if (rc > 0) {
             g_atomic_int_inc(&j->changed);
@@ -4936,6 +5026,7 @@ static void load_css(void) {
         "button.chip, button.sug, button.grp { min-height: 0; min-width: 0; margin: 0; }"
         ".chip { background: #2f6fb0; color: #fff; border-radius: 10px; padding: 0 7px; }"
         ".chip:hover { background: #c0392b; }"
+        ".chip.warn { background: #b8751f; border: 2px dashed rgba(255,255,255,0.35); }"
         ".sug { border-radius: 10px; padding: 0 6px; }"
         ".sug:checked { background: #2f6fb0; color: #fff; }"
         "paned > separator { background-image: none; background-color: #c9ced6; min-width: 6px; min-height: 6px; }"
@@ -4968,22 +5059,30 @@ static void load_css(void) {
 }
 
 /* Build the window and run. */
-int ui_run(PhotoList *pl, long start, const char *cache_path, const char *root, int recurse) {
+int ui_run(PhotoList  *pl,
+           long        start,
+           const char *cache_path,
+           const char *root,
+           int         recurse,
+           Policy     *policy,
+           const char *policy_path) {
     memset(&A, 0, sizeof A);
-    A.pl         = pl;
-    A.cur        = -1;
-    A.cache_path = cache_path;
-    A.root       = root;
-    A.rootlen    = strlen(root);
-    A.recurse    = recurse;
-    A.tags       = g_ptr_array_new_with_free_func(g_free);
-    A.renames    = g_array_new(FALSE, TRUE, sizeof(RenameRec));
-    A.ncols      = 2;
-    A.trashed    = g_ptr_array_new();
-    A.gsize      = 140;
-    A.anchor     = -1;
-    A.sel        = g_malloc0(pl->n);
-    A.info       = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, info_free);
+    A.pl          = pl;
+    A.cur         = -1;
+    A.cache_path  = cache_path;
+    A.root        = root;
+    A.rootlen     = strlen(root);
+    A.recurse     = recurse;
+    A.policy      = policy;
+    A.policy_path = policy_path;
+    A.tags        = g_ptr_array_new_with_free_func(g_free);
+    A.renames     = g_array_new(FALSE, TRUE, sizeof(RenameRec));
+    A.ncols       = 2;
+    A.trashed     = g_ptr_array_new();
+    A.gsize       = 140;
+    A.anchor      = -1;
+    A.sel         = g_malloc0(pl->n);
+    A.info        = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, info_free);
     g_mutex_init(&A.info_lock);
     A.filt        = g_ptr_array_new_with_free_func(g_free);
     A.recent      = g_ptr_array_new_with_free_func(g_free);
@@ -5394,6 +5493,13 @@ int ui_run(PhotoList *pl, long start, const char *cache_path, const char *root, 
     gtk_widget_show_all(A.win);
     gtk_widget_hide(gtk_widget_get_parent(A.rec_box)); /* until a tag is used */
     build_suggestions();                               /* from the cache file, until the scan has counts */
+    if (A.policy)
+        status("tagging policy: %s  (%d group tags, %d rewrite rules)",
+               A.policy_path,
+               policy_ngroups(A.policy),
+               policy_nrules(A.policy));
+    else
+        status("tagging policy off (--no-policy)");
     g_idle_add(first_show, GSIZE_TO_POINTER(start));
     A.scan_thr = g_thread_new("scan", scan_thread, NULL);
     g_timeout_add(250, tick, NULL);

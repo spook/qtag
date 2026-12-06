@@ -28,8 +28,8 @@ build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c | build
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/retag.c src/tagname.c $(GTKL) -ljpeg
 
 # Unit test helper: tag names, vocabulary, tag cache file.
-build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c | build
-	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c $(GTKL)
+build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c $(GTKL)
 
 # Unit test helper: lossless rotation driver.
 build/orient_test: t/orient_test.c src/orient.c | build

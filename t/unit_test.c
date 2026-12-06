@@ -7,6 +7,7 @@
 
 #include "../src/index.h"
 #include "../src/layout.h"
+#include "../src/policy.h"
 #include "../src/tagfile.h"
 #include "../src/tagname.h"
 #include "../src/vocab.h"
@@ -242,6 +243,36 @@ int main(void) {
         g_ptr_array_free(rows, TRUE);
         unlink(ipath);
         ok(index_load("/nonexistent/qtag-index.csv", NULL) == NULL, "missing index file");
+    }
+
+    /* tagging policy */
+    {
+        char    perr[200] = "";
+        Policy *p         = policy_parse(policy_default_text(), perr, sizeof perr);
+        ok(p && policy_ngroups(p) == 7 && policy_nrules(p) == 1, "default policy parses");
+        ok(policy_bare_group(p, "people") && policy_bare_group(p, "Events/Holidays") &&
+               !policy_bare_group(p, "People/Jane Doe") && !policy_bare_group(p, "Barn"),
+           "bare group tags, ignoring case");
+        const char *rule = NULL;
+        char       *r    = policy_rewrite(p, "events/christmas", 2026, &rule);
+        ok(!strcmp(r, "Events/Holidays/Christmas/2026") && rule, "rewrite with the year");
+        g_free(r);
+        r = policy_rewrite(p, "Events/Christmas/Morning", 0, NULL);
+        ok(!strcmp(r, "Events/Holidays/Christmas/Morning"), "rewrite without a date drops YYYY, keeps the rest");
+        g_free(r);
+        r = policy_rewrite(p, "Events/Christmas Party", 2026, &rule);
+        ok(!strcmp(r, "Events/Christmas Party") && !rule, "no rule: unchanged");
+        g_free(r);
+        policy_free(p);
+        p = policy_parse("[rewrite]\nA = X\nA/B = Y/YYYY\n", perr, sizeof perr);
+        r = policy_rewrite(p, "a/b/c", 1999, NULL);
+        ok(!strcmp(r, "Y/1999/c"), "the most specific rule wins");
+        g_free(r);
+        policy_free(p);
+        ok(!policy_parse("[colours]\nred =\n", perr, sizeof perr) && strstr(perr, "unknown section"),
+           "unknown section rejected");
+        ok(!policy_parse("[groups\n", perr, sizeof perr), "broken INI rejected");
+        ok(!policy_parse("[rewrite]\nA =\n", perr, sizeof perr) && strstr(perr, "target"), "empty target rejected");
     }
 
     printf("1..%d\n", tests);

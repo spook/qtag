@@ -230,3 +230,35 @@ mode as the original, so about the same quality and size; EXIF, XMP, ICC and oth
 comment records what was done; modification time kept) and moves the original to the Trash. **Restore**
 undoes it: the fixed version goes to the Trash and the original comes back. Detail that is pure black or
 pure white in the scan cannot be brought back by this or any adjustment.
+
+## v0.14: tagging policy (`qtag.cfg`)
+
+A small INI file describes the library's tagging rules. qtag reads `DIR/qtag.cfg` (so a library can carry
+its own), else `~/.config/qtag/qtag.cfg`, which is created with the defaults below if it does not exist;
+`--config FILE` picks another; `--no-policy` switches enforcement off for the session. A broken file stops
+qtag at startup with the reason (fix it, or use `--no-policy`).
+
+```ini
+[groups]
+# Tags that only group others: a photo gets People/Jane Doe, never plain People.
+People =
+Animals =
+Critters =
+Events =
+Events/Holidays =
+Places =
+Things =
+
+[rewrite]
+# typed tag = the tag stored instead; YYYY becomes the photo's year (left out if it has no date)
+Events/Christmas = Events/Holidays/Christmas/YYYY
+```
+
+- **Groups:** adding a group tag on its own is refused: typing `People` and Enter leaves `People/` in the box
+  so you type or pick the rest; clicking a bare group suggestion, adding one to a selection, or renaming a
+  tag to a bare group says why it was refused. Photos that already carry a bare group tag keep it; its chip
+  is drawn amber with a dashed border until you remove it or rename it.
+- **Rewrites:** the typed tag, or anything under it, becomes the target (`Events/Christmas/Morning` ->
+  `Events/Holidays/Christmas/2026/Morning`); the most specific rule wins; matching ignores case. On a
+  selection the year comes from each photo's own date. Rewrites apply when a tag is added, not to tags
+  already on photos (rename a tag for that).
