@@ -69,9 +69,16 @@ static const char* opt_value(int argc, char** argv, int* i, const char* opt) {
 
 /* Entry point. */
 int main(int argc, char** argv) {
-    const char* arg       = NULL;
-    const char *cache_opt = NULL, *config_opt = NULL, *v;
-    int         no_policy = 0, no_cache = 0, split = 0, recurse = 1, only_args = 0, check = 0;
+    const char* arg        = NULL;
+    const char* cache_opt  = NULL;
+    const char* config_opt = NULL;
+    const char* v;
+    int         no_policy = 0;
+    int         no_cache  = 0;
+    int         split     = 0;
+    int         recurse   = 1;
+    int         only_args = 0;
+    int         check     = 0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (only_args || a[0] != '-' || !a[1]) {
@@ -135,7 +142,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (split) {
-        int changed = 0, bad = 0;
+        int changed = 0;
+        int bad     = 0;
         for (size_t i = 0; i < pl.n; i++) {
             char err[160] = "";
             int  r        = retag_split_file(pl.paths[i], err, sizeof err);

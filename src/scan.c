@@ -56,7 +56,8 @@ size_t photolist_scan(PhotoList* pl, const char* root, int recurse) {
 
 /* Binary search by the same comparator. */
 long photolist_find(const PhotoList* pl, const char* path) {
-    size_t lo = 0, hi = pl->n;
+    size_t lo = 0;
+    size_t hi = pl->n;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
         int    c   = strverscmp(pl->paths[mid], path);

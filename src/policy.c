@@ -6,9 +6,13 @@
 #include "tagname.h"
 
 struct Policy {
-    GPtrArray* groups;            /* normalized tag names */
-    GPtrArray *syn_from, *syn_to; /* [synonyms] */
-    GPtrArray *from, *to;         /* [rewrite] */
+    GPtrArray* groups; /* normalized tag names */
+    /* [synonyms] */
+    GPtrArray* syn_from;
+    GPtrArray* syn_to;
+    /* [rewrite] */
+    GPtrArray* from;
+    GPtrArray* to;
 };
 
 static const char DEFAULT_TEXT[] =
@@ -78,8 +82,9 @@ static Policy* from_keyfile(GKeyFile* kf, char* err, size_t errlen) {
     gsize  ng;
     char** secs = g_key_file_get_groups(kf, &ng);
     for (gsize s = 0; s < ng && p; s++) {
-        gboolean grp = !g_ascii_strcasecmp(secs[s], "groups"), syn = !g_ascii_strcasecmp(secs[s], "synonyms");
-        gboolean rw = !g_ascii_strcasecmp(secs[s], "rewrite");
+        gboolean grp = !g_ascii_strcasecmp(secs[s], "groups");
+        gboolean syn = !g_ascii_strcasecmp(secs[s], "synonyms");
+        gboolean rw  = !g_ascii_strcasecmp(secs[s], "rewrite");
         if (!grp && !syn && !rw) {
             g_snprintf(err, errlen, "unknown section [%s] (known: [groups], [synonyms], [rewrite])", secs[s]);
             policy_free(p);

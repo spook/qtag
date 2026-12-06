@@ -11,15 +11,18 @@ typedef struct {
 } LaySection;
 
 typedef struct {
-    long        n;     /* photos shown */
-    long        total; /* photos in the list */
-    long*       ord;   /* display position -> photo index */
-    long*       pos;   /* photo index -> display position, -1 when not shown */
-    int*        col;   /* display position -> column */
-    long*       row;   /* display position -> row number */
-    long        nrows;
-    long *      rstart, *rcount, *ry; /* per row: first position, photos in it, top y (px) */
-    long        nsec;                 /* 0 in file order: no divider lines */
+    long  n;     /* photos shown */
+    long  total; /* photos in the list */
+    long* ord;   /* display position -> photo index */
+    long* pos;   /* photo index -> display position, -1 when not shown */
+    int*  col;   /* display position -> column */
+    long* row;   /* display position -> row number */
+    long  nrows;
+    /* per row: first position, photos in it, top y (px) */
+    long*       rstart;
+    long*       rcount;
+    long*       ry;
+    long        nsec; /* 0 in file order: no divider lines */
     LaySection* sec;
     long        height; /* total height in px */
 } Layout;

@@ -17,7 +17,9 @@ int xmp_write_tags(const char* path, char** tags, int n, char* err, size_t errle
 /* Other metadata. comment = dc:description, date = photoshop:DateCreated (editable);
  * taken = EXIF DateTimeOriginal as "YYYY-MM-DD HH:MM:SS" (read only). NULL when absent. */
 typedef struct {
-    char *comment, *date, *taken;
+    char* comment;
+    char* date;
+    char* taken;
 } XmpMeta;
 
 /* Fill m (zeroed first). 0 ok, -1 error. */

@@ -15,7 +15,7 @@ Debian / Ubuntu package names:
 | building | `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev` |
 | running | `libgtk-3-0 libjpeg-turbo8` (pulled in by the above), and `libjpeg-turbo-progs` (`jpegtran`, used by the rotate buttons and keys) |
 | `make test` | `perl` (`prove`, in a default install), `libimage-exiftool-perl` (`exiftool`), `groff-base` (the man page checks); tests skip what is missing |
-| working on the source | `clang-format` and `perl`: `make tidy` formats the sources (strings split after each embedded newline, then clang-format with your `~/.clang-format`); `xvfb` if you want to try the window without a display |
+| working on the source | `clang-format` and `perl`: `make tidy` formats the sources (strings split after each embedded newline, one variable per declaration, clang-format with your `~/.clang-format`, numeric initializers right-aligned); `xvfb` if you want to try the window without a display |
 
     sudo apt install build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libjpeg-turbo-progs
     sudo apt install libimage-exiftool-perl groff-base      # only for make test

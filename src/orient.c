@@ -32,7 +32,8 @@ static int find_orient(const char* path, int* val, long* vpos, int* le) {
     if (fread(h, 1, 2, fp) != 2 || h[0] != 0xFF || h[1] != 0xD8)
         goto out;
     while (fread(h, 1, 4, fp) == 4 && h[0] == 0xFF) {
-        unsigned m = h[1], len = (h[2] << 8) | h[3];
+        unsigned m   = h[1];
+        unsigned len = (h[2] << 8) | h[3];
         if (m == 0xDA || m == 0xD9 || len < 2)
             break;
         long start = ftell(fp); /* first payload byte */
@@ -40,7 +41,8 @@ static int find_orient(const char* path, int* val, long* vpos, int* le) {
             unsigned char* buf = g_malloc(len - 2);
             if (fread(buf, 1, len - 2, fp) == len - 2 && !memcmp(buf, "Exif\0\0", 6)) {
                 const unsigned char* t = buf + 6;
-                unsigned             n = len - 2 - 6, off;
+                unsigned             n = len - 2 - 6;
+                unsigned             off;
                 int                  l = t[0] == 'I';
                 off                    = rd32(t + 4, l);
                 if (off + 2 <= n) {
@@ -79,14 +81,16 @@ out:
 }
 
 int orient_read(const char* path) {
-    int  v = 1, le;
+    int  v = 1;
+    int  le;
     long pos;
     return find_orient(path, &v, &pos, &le) == 1 ? v : 1;
 }
 
 /* Set an existing orientation entry to 1, in place. */
 static int set_upright(const char* path) {
-    int  v, le;
+    int  v;
+    int  le;
     long pos;
     int  f = find_orient(path, &v, &pos, &le);
     if (f < 0)
@@ -124,12 +128,14 @@ int orient_rotate(const char* path, int dir, char* err, size_t errlen) {
         goto out;                             \
     }                                         \
     while (0)
-    int         rc  = -1;
-    char *      tmp = NULL, *dirn = NULL;
+    int         rc   = -1;
+    char*       tmp  = NULL;
+    char*       dirn = NULL;
     struct stat st;
     if (stat(path, &st) != 0)
         FAIL("cannot read file");
-    int  v = 1, le;
+    int  v = 1;
+    int  le;
     long pos;
     if (find_orient(path, &v, &pos, &le) < 0)
         FAIL("unusual EXIF orientation entry: not rotating");

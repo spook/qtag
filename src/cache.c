@@ -5,13 +5,17 @@
 
 typedef struct {
     GdkPixbuf* pb;
-    int        bw, bh, fw, fh;
+    int        bw;
+    int        bh;
+    int        fw;
+    int        fh;
 } Entry;
 
 typedef struct {
     Cache* c;
     long   idx;
-    int    bw, bh;
+    int    bw;
+    int    bh;
     gint   gen;
 } Task;
 
@@ -21,7 +25,8 @@ struct Cache {
     GHashTable*      ents;     /* idx+1 -> Entry* */
     GHashTable*      inflight; /* idx+1 -> (set) */
     GThreadPool*     pool;
-    long             center, radius;
+    long             center;
+    long             radius;
     gint             gen; /* bumped by cache_clear: older work is dropped */
 };
 
@@ -43,7 +48,8 @@ static void worker(gpointer data, gpointer user) {
 
     Entry* e = NULL;
     if (!skip) {
-        int        fw = 0, fh = 0;
+        int        fw = 0;
+        int        fh = 0;
         GdkPixbuf* pb = jpeg_load(c->pl->paths[t->idx], t->bw, t->bh, &fw, &fh);
         if (pb) {
             e     = g_new0(Entry, 1);
@@ -123,7 +129,8 @@ void cache_trim(Cache* c, long center, long radius) {
     c->center = center;
     c->radius = radius;
     GHashTableIter it;
-    gpointer       k, v;
+    gpointer       k;
+    gpointer       v;
     g_hash_table_iter_init(&it, c->ents);
     while (g_hash_table_iter_next(&it, &k, &v))
         if (labs((long)GPOINTER_TO_SIZE(k) - 1 - center) > radius)

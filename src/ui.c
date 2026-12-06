@@ -43,17 +43,24 @@ typedef struct {
 /* A queued operation. */
 enum { JOB_RENAME, JOB_SET, JOB_DELETE };
 typedef struct Job {
-    int        kind;
-    char *     old, *new; /* rename */
-    int        gen;       /* rename: its RenameRec generation */
-    char*      desc;      /* what it does, for the status bar and the queue window */
-    GPtrArray* paths;     /* the photos it works on (copies; a rename takes all photos when it starts) */
-    GPtrArray *adds, *removes;
+    int kind;
+    /* rename */
+    char*      old;
+    char*      new_name;
+    int        gen;   /* rename: its RenameRec generation */
+    char*      desc;  /* what it does, for the status bar and the queue window */
+    GPtrArray* paths; /* the photos it works on (copies; a rename takes all photos when it starts) */
+    GPtrArray* adds;
+    GPtrArray* removes;
     guint8*    ok; /* delete: which files went to the Trash */
     char*      first_err;
     long       total;
     GThread*   th;
-    gint       done, changed, failed, cancel, finished;
+    gint       done;
+    gint       changed;
+    gint       failed;
+    gint       cancel;
+    gint       finished;
 } Job;
 
 typedef struct {
@@ -81,20 +88,61 @@ typedef struct {
     GHashTable* irows;     /* rows loaded from the index file (read only after startup) */
     gint        scan_read; /* photos the scan had to read (index line missing or out of date) */
 
-    GtkWidget *win, *canvas, *lbl_file, *lbl_info, *lbl_status, *lbl_scan;
-    GtkWidget *cur_box, *sug_box, *entry, *lbl_match, *pop, *pop_list;
-    GtkWidget *pe, *pe_lbl; /* the entry the tag drop-down serves (Add Tags or the grid filter) and its hint line */
-    GtkWidget *fentry, *fchips, *fhint, *fcount, *btn_fany, *btn_funt; /* grid filter bar */
-    GPtrArray* m_names;                                                /* tags matching the typed piece, best first */
-    int *      m_lev, m_sel;                                           /* their match levels; highlighted row or -1 */
-    GtkWidget *date_entry, *comment_view, *lbl_taken, *btn_path;
-    GtkWidget *panel, *stack, *grid_area, *grid_scale, *btn_grid, *btn_sort, *lbl_tags_head;
-    GtkWidget *det_tab, *det_content, *restore_dlg;
-    gboolean   det_open, restoring;
-    int        det_pos;
-    guint      restore_timer;
-    GtkWidget *rot_box, *btn_zoom, *btn_prev, *btn_next, *paned, *tab_btn, *btn_clear, *btn_undo, *btn_reset,
-        *btn_delete, *btn_restore;
+    GtkWidget* win;
+    GtkWidget* canvas;
+    GtkWidget* lbl_file;
+    GtkWidget* lbl_info;
+    GtkWidget* lbl_status;
+    GtkWidget* lbl_scan;
+    GtkWidget* cur_box;
+    GtkWidget* sug_box;
+    GtkWidget* entry;
+    GtkWidget* lbl_match;
+    GtkWidget* pop;
+    GtkWidget* pop_list;
+    /* the entry the tag drop-down serves (Add Tags or the grid filter) and its hint line */
+    GtkWidget* pe;
+    GtkWidget* pe_lbl;
+    /* grid filter bar */
+    GtkWidget* fentry;
+    GtkWidget* fchips;
+    GtkWidget* fhint;
+    GtkWidget* fcount;
+    GtkWidget* btn_fany;
+    GtkWidget* btn_funt;
+    GPtrArray* m_names; /* tags matching the typed piece, best first */
+    /* their match levels; highlighted row or -1 */
+    int*           m_lev;
+    int            m_sel;
+    GtkWidget*     date_entry;
+    GtkWidget*     comment_view;
+    GtkWidget*     lbl_taken;
+    GtkWidget*     btn_path;
+    GtkWidget*     panel;
+    GtkWidget*     stack;
+    GtkWidget*     grid_area;
+    GtkWidget*     grid_scale;
+    GtkWidget*     btn_grid;
+    GtkWidget*     btn_sort;
+    GtkWidget*     lbl_tags_head;
+    GtkWidget*     det_tab;
+    GtkWidget*     det_content;
+    GtkWidget*     restore_dlg;
+    gboolean       det_open;
+    gboolean       restoring;
+    int            det_pos;
+    guint          restore_timer;
+    GtkWidget*     rot_box;
+    GtkWidget*     btn_zoom;
+    GtkWidget*     btn_prev;
+    GtkWidget*     btn_next;
+    GtkWidget*     paned;
+    GtkWidget*     tab_btn;
+    GtkWidget*     btn_clear;
+    GtkWidget*     btn_undo;
+    GtkWidget*     btn_reset;
+    GtkWidget*     btn_delete;
+    GtkWidget*     btn_restore;
     gboolean       panel_open;
     int            panel_w;   /* width of the open tag panel, remembered while collapsed */
     GPtrArray*     undo_tags; /* what "clear all" removed */
@@ -107,9 +155,12 @@ typedef struct {
 
     /* grid layout: file order, or grouped by photo date */
     Layout      L;
-    gboolean    lay_ok, lay_dated;
+    gboolean    lay_ok;
+    gboolean    lay_dated;
     long        lay_n;
-    int         lay_cols, lay_ch, lay_fgen;
+    int         lay_cols;
+    int         lay_ch;
+    int         lay_fgen;
     gboolean    date_sort; /* the user wants the grid by date */
     GHashTable* info;      /* path -> Info, filled by the index scan */
     GMutex      info_lock;
@@ -124,7 +175,8 @@ typedef struct {
     gboolean       filt_dirty; /* recompute filt_set at the next layout */
     int            filt_gen;
     guint8*        sel; /* selected photos */
-    long           sel_n, anchor;
+    long           sel_n;
+    long           anchor;
     guint          coll_timer; /* deferred "click on a member collapses the set" */
     gint           sel_gen;    /* bumps whenever the selection changes */
     guint          info_timer;
@@ -135,23 +187,33 @@ typedef struct {
     int            ncols;     /* suggestion columns: follows the panel width, at least MINCOLS */
     int            ccols;     /* columns for the photo's own tag chips (wider: fewer) */
     GHashTable*    collapsed; /* "c:Group" / "s:Group" -> collapsed */
-    gboolean       meta_dirty, meta_updating;
+    gboolean       meta_dirty;
+    gboolean       meta_updating;
     char*          orig_date;
     int            entry_prev_len;
-    gboolean       entry_guard, complete_pending;
+    gboolean       entry_guard;
+    gboolean       complete_pending;
 
     /* the photo on screen */
     GdkPixbuf* pb;
-    int        ow, oh;  /* upright full-resolution size */
-    gboolean   pb_full; /* pb is the full-resolution decode */
-    double     z, fit;  /* zoom in screen px per original px */
-    double     ox, oy;  /* top-left of the image in canvas coords */
-    gboolean   fit_mode;
+    /* upright full-resolution size */
+    int      ow;
+    int      oh;
+    gboolean pb_full; /* pb is the full-resolution decode */
+    /* zoom in screen px per original px */
+    double z;
+    double fit;
+    /* top-left of the image in canvas coords */
+    double   ox;
+    double   oy;
+    gboolean fit_mode;
 
     /* fix preview: the photo as it is and as it would be */
-    GdkPixbuf * fix_orig, *fix_new;
+    GdkPixbuf*  fix_orig;
+    GdkPixbuf*  fix_new;
     guint8      fix_lut[3][256];
-    GtkWidget * fix_box, *btn_fix;
+    GtkWidget*  fix_box;
+    GtkWidget*  btn_fix;
     GHashTable* fixed; /* paths fixed this run (original in the Trash; Restore swaps it back) */
 
     /* tags of the photo on screen */
@@ -167,14 +229,17 @@ typedef struct {
     /* recently used tags, most recent first; the row is rebuilt when the photo changes */
     GPtrArray* recent;
     char*      rec_key[10]; /* tag on key 1..9, 0 (slot 0 = key 1); sticky until all ten are taken */
-    GtkWidget *rec_box, *rec_btn[NREC], *rec_kbtn[10];
+    GtkWidget* rec_box;
+    GtkWidget* rec_btn[NREC];
+    GtkWidget* rec_kbtn[10];
     gboolean   rec_dirty;
     long       rec_cur;
     gboolean   updating;
 
     /* pointer state */
     gboolean panning;
-    double   px, py;
+    double   px;
+    double   py;
 
     /* background tag scan */
     gint     scan_pos;
@@ -184,16 +249,23 @@ typedef struct {
 
     /* operations queue: A.job runs, A.queue waits (first in, first out) */
     GQueue*     queue;
-    int         queue_gen, queue_dlg_gen;
+    int         queue_gen;
+    int         queue_dlg_gen;
     GHashTable* pending_del; /* paths queued for the Trash */
-    int         renames_pending, rename_done_gen, set_jobs;
+    int         renames_pending;
+    int         rename_done_gen;
+    int         set_jobs;
     int         sigs;
-    GtkWidget * btn_queue, *queue_dlg, *queue_box, *queue_prog;
+    GtkWidget*  btn_queue;
+    GtkWidget*  queue_dlg;
+    GtkWidget*  queue_box;
+    GtkWidget*  queue_prog;
     Job*        job;
     int         rename_gen;
     GArray*     renames; /* RenameRec */
     gboolean    quit_pending;
-    GtkWidget * quit_dlg, *quit_lbl;
+    GtkWidget*  quit_dlg;
+    GtkWidget*  quit_lbl;
 } App;
 
 static App         A;
@@ -319,7 +391,8 @@ static void set_info_free(SetInfo* si) {
 
 /* Order names alphabetically, ignoring case. */
 static int name_cmp(gconstpointer a, gconstpointer b) {
-    char *x = tag_fold(*(char* const*)a), *y = tag_fold(*(char* const*)b);
+    char* x = tag_fold(*(char* const*)a);
+    char* y = tag_fold(*(char* const*)b);
     int   r = g_utf8_collate(x, y);
     g_free(x);
     g_free(y);
@@ -405,7 +478,8 @@ static gpointer setinfo_thread(gpointer p) {
     si->total = r->idx->len;
     if (ok) {
         GHashTableIter it;
-        gpointer       k, v;
+        gpointer       k;
+        gpointer       v;
         g_hash_table_iter_init(&it, si->by);
         while (g_hash_table_iter_next(&it, &k, &v))
             g_ptr_array_add(si->names, ((SetTag*)v)->name);
@@ -731,7 +805,8 @@ static char* comment_unwrap(const char* t) {
 
 /* Comment text from the box, stripped, capped. g_free it. */
 static char* comment_text(void) {
-    GtkTextIter i0, i1;
+    GtkTextIter i0;
+    GtkTextIter i1;
     gtk_text_buffer_get_bounds(A.comment_buf, &i0, &i1);
     char* raw = gtk_text_buffer_get_text(A.comment_buf, &i0, &i1, FALSE);
     char* t   = comment_unwrap(raw);
@@ -753,7 +828,8 @@ static void flush(void) {
         return;
     apply_renames(A.loaded_gen);
     A.loaded_gen = A.rename_gen;
-    char *cm = NULL, *dt = NULL;
+    char* cm     = NULL;
+    char* dt     = NULL;
     if (A.meta_dirty) {
         cm          = comment_text();
         char* typed = g_strstrip(g_strdup(gtk_entry_get_text(GTK_ENTRY(A.date_entry))));
@@ -995,11 +1071,13 @@ static void group_free(gpointer p) {
 
 /* Order groups: flat first, then alphabetical ignoring case. */
 static int group_cmp(gconstpointer a, gconstpointer b) {
-    const Group *x = *(Group* const*)a, *y = *(Group* const*)b;
+    const Group* x = *(Group* const*)a;
+    const Group* y = *(Group* const*)b;
     if (!*x->name || !*y->name)
         return (*x->name ? 1 : 0) - (*y->name ? 1 : 0);
-    char *fx = tag_fold(x->name), *fy = tag_fold(y->name);
-    int   r = g_utf8_collate(fx, fy);
+    char* fx = tag_fold(x->name);
+    char* fy = tag_fold(y->name);
+    int   r  = g_utf8_collate(fx, fy);
     g_free(fx);
     g_free(fy);
     return r;
@@ -1027,7 +1105,8 @@ static GPtrArray* build_groups(GPtrArray* names) {
     GHashTable* by  = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     GPtrArray*  out = g_ptr_array_new_with_free_func(group_free);
     for (guint i = 0; i < names->len; i++) { /* hierarchical tags first */
-        const char *t = names->pdata[i], *sl = strchr(t, '/');
+        const char* t  = names->pdata[i];
+        const char* sl = strchr(t, '/');
         if (!sl)
             continue;
         char* top = g_strndup(t, sl - t);
@@ -1248,7 +1327,8 @@ static void render_groups(GtkWidget* box, GPtrArray* names, int mode) {
             }
             gtk_box_pack_start(GTK_BOX(gv), f, FALSE, FALSE, 0);
         }
-        int w = 1 + (coll ? 0 : (int)g->idx->len / 2 + 1), best = 0;
+        int w    = 1 + (coll ? 0 : (int)g->idx->len / 2 + 1);
+        int best = 0;
         for (int c = 1; c < ncols; c++)
             if (weight[c] < weight[best])
                 best = c;
@@ -1609,8 +1689,10 @@ static void update_zoom_btn(void) {
 
 /* Keep image offsets valid for the current zoom and canvas size. */
 static void clamp_view(void) {
-    int    vw = gtk_widget_get_allocated_width(A.canvas), vh = gtk_widget_get_allocated_height(A.canvas);
-    double iw = A.ow * A.z, ih = A.oh * A.z;
+    int    vw = gtk_widget_get_allocated_width(A.canvas);
+    int    vh = gtk_widget_get_allocated_height(A.canvas);
+    double iw = A.ow * A.z;
+    double ih = A.oh * A.z;
     if (iw <= vw)
         A.ox = (vw - iw) / 2;
     else
@@ -1624,7 +1706,8 @@ static void clamp_view(void) {
 
 /* Recompute the fit zoom (never magnify past 1:1) and, in fit mode, apply it. */
 static void refit(void) {
-    int vw = gtk_widget_get_allocated_width(A.canvas), vh = gtk_widget_get_allocated_height(A.canvas);
+    int vw = gtk_widget_get_allocated_width(A.canvas);
+    int vh = gtk_widget_get_allocated_height(A.canvas);
     if (!A.pb || vw < 2 || vh < 2)
         return;
     A.fit = fmin(1.0, fmin((double)vw / A.ow, (double)vh / A.oh));
@@ -1652,7 +1735,8 @@ static void ensure_resolution(void) {
 
 /* Paint the photo. */
 static gboolean on_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
-    int vw = gtk_widget_get_allocated_width(w), vh = gtk_widget_get_allocated_height(w);
+    int vw = gtk_widget_get_allocated_width(w);
+    int vh = gtk_widget_get_allocated_height(w);
     if (A.pl->n)
         cairo_set_source_rgb(cr, 0.10, 0.10, 0.11);
     else
@@ -1974,7 +2058,8 @@ static gboolean commit_add_box(void) {
     A.pe     = A.entry;
     A.pe_lbl = A.lbl_match;
     gtk_popover_set_relative_to(GTK_POPOVER(A.pop), A.entry);
-    gint  s0, s1;
+    gint  s0;
+    gint  s1;
     char* typed = gtk_editable_get_selection_bounds(GTK_EDITABLE(A.entry), &s0, &s1)
                       ? g_strndup(gtk_entry_get_text(GTK_ENTRY(A.entry)),
                                   g_utf8_offset_to_pointer(gtk_entry_get_text(GTK_ENTRY(A.entry)), s0) -
@@ -2000,7 +2085,8 @@ static void show_photo(long idx) {
     if (idx != A.cur && !commit_add_box())
         return;
     fix_reject();
-    int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
+    int bw = gtk_widget_get_allocated_width(A.canvas);
+    int bh = gtk_widget_get_allocated_height(A.canvas);
     if (bw < 2 || bh < 2)
         return;
     if (idx != A.cur) {
@@ -2015,7 +2101,8 @@ static void show_photo(long idx) {
     }
     A.cur = idx;
 
-    int        fw = 0, fh = 0;
+    int        fw = 0;
+    int        fh = 0;
     GdkPixbuf* pb = load_image(idx, bw, bh, &fw, &fh);
 
     load_photo_data(idx);
@@ -2045,8 +2132,10 @@ static void rotate_photo(int dir) {
     cache_clear(A.cache);
     if (A.thumbs)
         thumbs_reset(A.thumbs);
-    int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
-    int fw = 0, fh = 0;
+    int bw = gtk_widget_get_allocated_width(A.canvas);
+    int bh = gtk_widget_get_allocated_height(A.canvas);
+    int fw = 0;
+    int fh = 0;
     if (!load_image(A.cur, bw, bh, &fw, &fh))
         status("rotated, but cannot decode the file");
     else
@@ -2159,8 +2248,10 @@ static void fix_accept(void) {
     cache_clear(A.cache);
     if (A.thumbs)
         thumbs_reset(A.thumbs);
-    int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
-    int fw = 0, fh = 0;
+    int bw = gtk_widget_get_allocated_width(A.canvas);
+    int bh = gtk_widget_get_allocated_height(A.canvas);
+    int fw = 0;
+    int fh = 0;
     load_image(A.cur, bw, bh, &fw, &fh);
     status("fixed: levels + white balance; the original is in the Trash (Restore puts it back)");
 }
@@ -2220,7 +2311,8 @@ static Info* info_read(const char* path, GPtrArray* norm) {
     struct stat st;
     gboolean    have_st = stat(path, &st) == 0;
     GPtrArray*  t       = g_ptr_array_new_with_free_func(g_free);
-    char *      date = NULL, *taken = NULL;
+    char*       date    = NULL;
+    char*       taken   = NULL;
     xmp_read_index(path, t, &date, &taken);
     tags_split_commas(t);
     GPtrArray* nt = g_ptr_array_new();
@@ -2314,7 +2406,8 @@ static gboolean filter_match(const char* path, char** ff, int nf) {
     Info*    in = g_hash_table_lookup(A.info, path);
     gboolean r  = FALSE;
     if (in) {
-        int want = nf + (A.filt_untagged ? 1 : 0), hits = 0;
+        int want = nf + (A.filt_untagged ? 1 : 0);
+        int hits = 0;
         for (int c = 0; c < nf; c++) {
             size_t l = strlen(ff[c]);
             for (int t = 0; t < in->nt; t++) {
@@ -2369,7 +2462,10 @@ static void grid_geom(int* cols, int* cw, int* ch, int* lab);
 
 /* Rebuild the layout when the width, thumbnail size, photo count or sort has changed. */
 static void lay_ensure(void) {
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
     gboolean dated = A.date_sort && g_atomic_int_get(&A.scan_done);
     if (A.filt_dirty)
@@ -2439,16 +2535,23 @@ static void grid_geom(int* cols, int* cw, int* ch, int* lab) {
 
 /* Display positions of the photos in the visible rows (lo > hi: none). */
 static void grid_range(long* lo, long* hi) {
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
     lay_ensure();
-    double v = gtk_adjustment_get_value(A.gadj), page = gtk_widget_get_allocated_height(A.grid_area);
+    double v    = gtk_adjustment_get_value(A.gadj);
+    double page = gtk_widget_get_allocated_height(A.grid_area);
     layout_visible(&A.L, ch, v, v + page, lo, hi);
 }
 
 /* Size the scroll range for the photo count. */
 static void grid_adjust(void) {
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
     lay_ensure();
     double page = gtk_widget_get_allocated_height(A.grid_area);
@@ -2463,9 +2566,13 @@ static void grid_adjust(void) {
 
 /* Scroll so photo idx is in view. */
 static void grid_ensure_visible(long idx) {
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
-    double v = gtk_adjustment_get_value(A.gadj), page = gtk_widget_get_allocated_height(A.grid_area);
+    double v    = gtk_adjustment_get_value(A.gadj);
+    double page = gtk_widget_get_allocated_height(A.grid_area);
     lay_ensure();
     if (idx < 0 || A.L.pos[idx] < 0)
         return;
@@ -2481,7 +2588,10 @@ static void grid_ensure_visible(long idx) {
 
 /* Scroll so photo idx is in the middle. */
 static void grid_center(long idx) {
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
     double page = gtk_widget_get_allocated_height(A.grid_area);
     lay_ensure();
@@ -2492,17 +2602,22 @@ static void grid_center(long idx) {
 
 /* Photo under window position (x, y), or -1. */
 static long grid_hit(double x, double y) {
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
     int vw  = gtk_widget_get_allocated_width(A.grid_area);
     int pad = (vw - cols * cw) / 2;
     if (pad < 0)
         pad = 0;
-    double fx = x - pad - GGAP / 2.0, fy = y + gtk_adjustment_get_value(A.gadj) - GGAP / 2.0;
+    double fx = x - pad - GGAP / 2.0;
+    double fy = y + gtk_adjustment_get_value(A.gadj) - GGAP / 2.0;
     if (fx < 0 || fy < 0)
         return -1;
     lay_ensure();
-    long col = (long)(fx / cw), row = layout_row_at(&A.L, ch, fy);
+    long col = (long)(fx / cw);
+    long row = layout_row_at(&A.L, ch, fy);
     if (col >= cols || row < 0 || col >= A.L.rcount[row])
         return -1;
     return A.L.ord[A.L.rstart[row] + col];
@@ -2511,7 +2626,9 @@ static long grid_hit(double x, double y) {
 /* "2026-10-05 Sat  ·  12 photos" for a day section; partial dates give "2026-10" or "1985". */
 static char* section_label(long long day, long count) {
     static const char* wd[] = {"", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
-    int                y = (int)(day / 10000), m = (int)(day / 100 % 100), d = (int)(day % 100);
+    int                y    = (int)(day / 10000);
+    int                m    = (int)(day / 100 % 100);
+    int                d    = (int)(day % 100);
     char*              when;
     if (!day)
         when = g_strdup("No date");
@@ -2533,7 +2650,8 @@ static char* section_label(long long day, long count) {
 static void draw_dividers(cairo_t* cr, int vw, int vh, int cw) {
     if (!A.L.nsec)
         return;
-    int cols = A.lay_cols, pad = (vw - cols * cw) / 2;
+    int cols = A.lay_cols;
+    int pad  = (vw - cols * cw) / 2;
     if (pad < 0)
         pad = 0;
     double                val = gtk_adjustment_get_value(A.gadj);
@@ -2548,7 +2666,8 @@ static void draw_dividers(cairo_t* cr, int vw, int vh, int cw) {
         char* t = section_label(A.L.sec[k].day, A.L.sec[k].count);
         pango_layout_set_text(lay, t, -1);
         g_free(t);
-        int tw, th;
+        int tw;
+        int th;
         pango_layout_get_pixel_size(lay, &tw, &th);
         double ty = y + (DIVH - GGAP - th) / 2.0 + 4;
         cairo_set_source_rgb(cr, 0.88, 0.88, 0.9);
@@ -2566,14 +2685,19 @@ static void draw_dividers(cairo_t* cr, int vw, int vh, int cw) {
 
 /* Paint the visible thumbnails with selection and cursor marks. */
 static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
-    int vw = gtk_widget_get_allocated_width(w), vh = gtk_widget_get_allocated_height(w);
+    int vw = gtk_widget_get_allocated_width(w);
+    int vh = gtk_widget_get_allocated_height(w);
     cairo_set_source_rgb(cr, 0.13, 0.13, 0.14);
     cairo_paint(cr);
     if (!A.pl->n)
         return TRUE;
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
-    long lo, hi;
+    long lo;
+    long hi;
     grid_range(&lo, &hi);
     thumbs_window(A.thumbs, lo, hi);
     thumbs_prefetch(A.thumbs, A.L.n, 6 * (hi - lo + 1), A.gsize);
@@ -2589,7 +2713,8 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
         g_object_unref(el);
     }
     double val = gtk_adjustment_get_value(A.gadj);
-    int    pad = (vw - cols * cw) / 2, S = A.gsize;
+    int    pad = (vw - cols * cw) / 2;
+    int    S   = A.gsize;
     if (pad < 0)
         pad = 0;
     PangoLayout* lay = NULL;
@@ -2603,7 +2728,8 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
     }
     for (long p = lo; p <= hi; p++) {
         long   i = A.L.ord[p];
-        double x = pad + A.L.col[p] * cw + GGAP / 2.0, y = A.L.ry[A.L.row[p]] - val + GGAP / 2.0;
+        double x = pad + A.L.col[p] * cw + GGAP / 2.0;
+        double y = A.L.ry[A.L.row[p]] - val + GGAP / 2.0;
         if (y > vh || y + ch < 0)
             continue;
         if (A.sel[i]) {
@@ -2613,7 +2739,8 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
         }
         GdkPixbuf* pb = thumbs_get(A.thumbs, i, S);
         if (pb) {
-            int    pw = gdk_pixbuf_get_width(pb), ph = gdk_pixbuf_get_height(pb);
+            int    pw = gdk_pixbuf_get_width(pb);
+            int    ph = gdk_pixbuf_get_height(pb);
             double sc = (double)S / pw < (double)S / ph ? (double)S / pw : (double)S / ph;
             cairo_save(cr);
             cairo_translate(cr, x + (S - pw * sc) / 2, y + (S - ph * sc) / 2);
@@ -3040,7 +3167,10 @@ static gboolean on_grid_scroll(GtkWidget* w, GdkEventScroll* e, gpointer d) {
         gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize - dy * 24);
         return TRUE;
     }
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
     gtk_adjustment_set_value(A.gadj, gtk_adjustment_get_value(A.gadj) + dy * ch * 0.8);
     return TRUE;
@@ -3104,17 +3234,22 @@ static void on_gsize(GtkRange* r, gpointer d) {
     int ns = (int)(gtk_range_get_value(r) + 0.5);
     if (ns == A.gsize)
         return;
-    long lo, hi;
+    long lo;
+    long hi;
     grid_range(&lo, &hi);
     long target;
     if (A.cur >= 0 && A.L.pos[A.cur] >= 0 && A.L.pos[A.cur] >= lo && A.L.pos[A.cur] <= hi) {
         target = A.cur;
     }
     else {
-        int cols, cw, ch, lab;
+        int cols;
+        int cw;
+        int ch;
+        int lab;
         grid_geom(&cols, &cw, &ch, &lab);
         double mid = gtk_adjustment_get_value(A.gadj) + gtk_widget_get_allocated_height(A.grid_area) / 2.0;
-        long   l2, h2;
+        long   l2;
+        long   h2;
         layout_visible(&A.L, ch, mid, mid + ch, &l2, &h2);
         target = A.L.n ? A.L.ord[l2 <= h2 ? l2 : (lo <= hi ? lo : 0)] : A.cur;
     }
@@ -3126,7 +3261,10 @@ static void on_gsize(GtkRange* r, gpointer d) {
 
 /* Keys in the grid; TRUE if used. */
 static gboolean grid_key(guint k, GdkModifierType m) {
-    int cols, cw, ch, lab;
+    int cols;
+    int cw;
+    int ch;
+    int lab;
     grid_geom(&cols, &cw, &ch, &lab);
     gboolean sh   = m & GDK_SHIFT_MASK;
     long     page = gtk_widget_get_allocated_height(A.grid_area) / ch; /* rows */
@@ -3338,7 +3476,8 @@ static void delete_finish(Job* j) {
         if (j->ok[k])
             g_hash_table_add(gone_set, j->paths->pdata[k]);
     }
-    int    ok = j->changed, bad = j->failed;
+    int    ok    = j->changed;
+    int    bad   = j->failed;
     size_t n     = A.pl->n;
     char*  curp  = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
     long   first = -1;
@@ -3463,16 +3602,19 @@ typedef struct {
 /* Quick look-up in the home Trash: the .trashinfo whose Path= is orig, newest copy. Returns the
  * trashed file's path (g_free) and its info file; NULL if not there (other drives, emptied...). */
 static char* trash_find_home(const char* orig, char** info_out) {
-    char* base = g_path_get_basename(orig);
-    char* tdir = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
-    char *best = NULL, *best_info = NULL, *best_date = NULL;
+    char* base      = g_path_get_basename(orig);
+    char* tdir      = g_build_filename(g_get_user_data_dir(), "Trash", NULL);
+    char* best      = NULL;
+    char* best_info = NULL;
+    char* best_date = NULL;
     for (int n = 1; n <= 40; n++) {
         char* name = n == 1 ? g_strdup(base) : g_strdup_printf("%s.%d", base, n);
         char* fn   = g_strconcat(name, ".trashinfo", NULL);
         char* info = g_build_filename(tdir, "info", fn, NULL);
         char* txt  = NULL;
         if (g_file_get_contents(info, &txt, NULL, NULL)) {
-            char * path = NULL, *date = NULL;
+            char*  path  = NULL;
+            char*  date  = NULL;
             char** lines = g_strsplit(txt, "\n", -1);
             for (char** l = lines; *l; l++) {
                 if (g_str_has_prefix(*l, "Path="))
@@ -3548,7 +3690,8 @@ static gpointer restore_thread(gpointer p) {
     GHashTable* slow = NULL;
     for (guint k = 0; k < j->paths->len; k++) {
         const char* path = j->paths->pdata[k];
-        char *      info = NULL, *file = trash_find_home(path, &info);
+        char*       info = NULL;
+        char*       file = trash_find_home(path, &info);
         GError*     err  = NULL;
         gboolean    done = FALSE;
         if (j->fixed[k] && g_file_test(path, G_FILE_TEST_EXISTS)) { /* undo a fix: swap the versions */
@@ -3578,8 +3721,9 @@ static gpointer restore_thread(gpointer p) {
                 done = TRUE;
             }
             else {
-                GFile *s = g_file_new_for_path(file), *d = g_file_new_for_path(path);
-                done = g_file_move(s, d, G_FILE_COPY_NONE, NULL, NULL, NULL, &err);
+                GFile* s = g_file_new_for_path(file);
+                GFile* d = g_file_new_for_path(path);
+                done     = g_file_move(s, d, G_FILE_COPY_NONE, NULL, NULL, NULL, &err);
                 g_object_unref(s);
                 g_object_unref(d);
             }
@@ -3626,9 +3770,10 @@ static gboolean restore_done(gpointer p) {
         gtk_widget_destroy(A.restore_dlg);
         A.restore_dlg = NULL;
     }
-    A.restoring   = FALSE;
-    char*    curp = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
-    int      ok = 0, bad = 0;
+    A.restoring      = FALSE;
+    char*    curp    = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
+    int      ok      = 0;
+    int      bad     = 0;
     gboolean unfixed = FALSE;
     for (guint k = 0; k < j->paths->len; k++) {
         char* path = j->paths->pdata[k];
@@ -3644,7 +3789,9 @@ static gboolean restore_done(gpointer p) {
             ok++;
             continue;
         }
-        size_t lo = 0, hi = A.pl->n; /* back in natural order */
+        /* back in natural order */
+        size_t lo = 0;
+        size_t hi = A.pl->n;
         while (lo < hi) {
             size_t mid = (lo + hi) / 2;
             if (strverscmp(A.pl->paths[mid], path) < 0)
@@ -3693,8 +3840,10 @@ static gboolean restore_done(gpointer p) {
         cache_clear(A.cache);
         thumbs_reset(A.thumbs);
         if (!A.grid_mode && A.cur >= 0) {
-            int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
-            int fw = 0, fh = 0;
+            int bw = gtk_widget_get_allocated_width(A.canvas);
+            int bh = gtk_widget_get_allocated_height(A.canvas);
+            int fw = 0;
+            int fh = 0;
             load_image(A.cur, bw, bh, &fw, &fh);
         }
         gtk_widget_queue_draw(A.grid_area);
@@ -4045,7 +4194,8 @@ static void add_parents(GPtrArray* names) {
     for (guint i = 0; i < n; i++) {
         const char* t = names->pdata[i];
         for (const char* sl = strchr(t, '/'); sl; sl = strchr(sl + 1, '/')) {
-            char *par = g_strndup(t, sl - t), *f = tag_fold(par);
+            char* par = g_strndup(t, sl - t);
+            char* f   = tag_fold(par);
             if (g_hash_table_contains(seen, f)) {
                 g_free(par);
                 g_free(f);
@@ -4061,10 +4211,12 @@ static void add_parents(GPtrArray* names) {
 /* Known tags matching seg, best level first; within a level, most used first (so the order is repeatable).
  * *lev gets each one's level (g_free); dups collects other-path tags sharing the typed leaf. */
 static GPtrArray* match_tags(const char* seg, int** lev, GString* dups) {
-    char *     fseg = tag_fold(seg), *fleaf = g_strdup(leaf_of(fseg));
-    size_t     fl        = strlen(fseg);
-    gboolean   has_slash = strchr(fseg, '/') != NULL, exact_seen = FALSE;
-    GPtrArray* names = vocab_sorted(-1);
+    char*      fseg       = tag_fold(seg);
+    char*      fleaf      = g_strdup(leaf_of(fseg));
+    size_t     fl         = strlen(fseg);
+    gboolean   has_slash  = strchr(fseg, '/') != NULL;
+    gboolean   exact_seen = FALSE;
+    GPtrArray* names      = vocab_sorted(-1);
     if (A.pe && A.pe == A.fentry)
         add_parents(names);
     int* lv = g_new(int, names->len + 1);
@@ -4105,7 +4257,8 @@ static GPtrArray* match_tags(const char* seg, int** lev, GString* dups) {
     if (exact_seen && dups)
         g_string_truncate(dups, 0);
     GPtrArray* out = g_ptr_array_new_with_free_func(g_free);
-    int *      ol = g_new(int, names->len + 1), n = 0;
+    int*       ol  = g_new(int, names->len + 1);
+    int        n   = 0;
     for (int L = M_EXACT; L <= M_SUBSTR; L++)
         for (guint i = 0; i < names->len; i++)
             if (lv[i] == L) {
@@ -4161,10 +4314,12 @@ static void update_matches(const char* txt) {
     clear_children(A.pop_list);
     guint shown = n < POP_ROWS ? n : POP_ROWS;
     for (guint i = 0; i < shown; i++) {
-        const char *nm = A.m_names->pdata[i], *lf = leaf_of(nm);
-        char *      dir = g_markup_escape_text(nm, lf - nm), *lfe = g_markup_escape_text(lf, -1);
-        char*       mk = g_strdup_printf("%s<b>%s</b>", dir, lfe);
-        GtkWidget*  l  = gtk_label_new(NULL);
+        const char* nm  = A.m_names->pdata[i];
+        const char* lf  = leaf_of(nm);
+        char*       dir = g_markup_escape_text(nm, lf - nm);
+        char*       lfe = g_markup_escape_text(lf, -1);
+        char*       mk  = g_strdup_printf("%s<b>%s</b>", dir, lfe);
+        GtkWidget*  l   = gtk_label_new(NULL);
         gtk_label_set_markup(GTK_LABEL(l), mk);
         gtk_label_set_xalign(GTK_LABEL(l), 0);
         gtk_widget_set_margin_start(l, 4);
@@ -4231,13 +4386,15 @@ static char* common_fill(const char* seg) {
         n++;
     const char* first = A.m_names->pdata[0];
     char*       f0    = tag_fold(first);
-    glong       cl = g_utf8_strlen(first, -1), c0 = g_utf8_strlen(f0, -1);
+    glong       cl    = g_utf8_strlen(first, -1);
+    glong       c0    = g_utf8_strlen(f0, -1);
     if (c0 < cl)
         cl = c0;
     for (guint i = 1; i < n; i++) {
         char*       fk = tag_fold(A.m_names->pdata[i]);
-        const char *a = f0, *b = fk;
-        glong       k = 0;
+        const char* a  = f0;
+        const char* b  = fk;
+        glong       k  = 0;
         while (*a && *b && g_utf8_get_char(a) == g_utf8_get_char(b)) {
             a = g_utf8_next_char(a);
             b = g_utf8_next_char(b);
@@ -4259,7 +4416,8 @@ static gboolean complete_idle(gpointer d) {
     GtkEditable* e     = GTK_EDITABLE(A.pe);
     const char*  txt   = gtk_entry_get_text(GTK_ENTRY(e));
     int          len   = (int)g_utf8_strlen(txt, -1);
-    gint         s0, s1;
+    gint         s0;
+    gint         s1;
     if (gtk_editable_get_selection_bounds(e, &s0, &s1) || gtk_editable_get_position(e) != len)
         return G_SOURCE_REMOVE;
     const char* seg = entry_segment(txt);
@@ -4289,7 +4447,8 @@ static gboolean entry_accept(gboolean as_typed) {
     const char*  txt = gtk_entry_get_text(GTK_ENTRY(e));
     if (!*txt)
         return TRUE;
-    gint  s0, s1;
+    gint  s0;
+    gint  s1;
     char* base  = gtk_editable_get_selection_bounds(e, &s0, &s1)
                       ? g_strndup(txt, g_utf8_offset_to_pointer(txt, s0) - txt) /* drop the unaccepted inline fill */
                       : g_strdup(txt);
@@ -4354,12 +4513,15 @@ static gboolean entry_accept(gboolean as_typed) {
 static void entry_tab(void) {
     GtkEditable* e   = GTK_EDITABLE(A.pe);
     const char*  txt = gtk_entry_get_text(GTK_ENTRY(e));
-    gint         s0, s1;
+    gint         s0;
+    gint         s1;
     if (!gtk_editable_get_selection_bounds(e, &s0, &s1)) {
         if (A.m_names && A.m_sel >= 0) {
-            const char *cand = A.m_names->pdata[A.m_sel], *seg = entry_segment(txt);
+            const char* cand = A.m_names->pdata[A.m_sel];
+            const char* seg  = entry_segment(txt);
             if (!tag_same(seg, cand)) { /* show the full path in the box first */
-                char *head = g_strndup(txt, seg - txt), *full = g_strconcat(head, cand, NULL);
+                char* head    = g_strndup(txt, seg - txt);
+                char* full    = g_strconcat(head, cand, NULL);
                 A.entry_guard = TRUE;
                 gtk_entry_set_text(GTK_ENTRY(e), full);
                 gtk_editable_set_position(e, -1);
@@ -4502,7 +4664,8 @@ static void save_cache_ui(void) {
     g_mutex_unlock(&A.info_lock);
     if (!A.recurse && A.irows) {
         GHashTableIter it;
-        gpointer       k, v;
+        gpointer       k;
+        gpointer       v;
         g_hash_table_iter_init(&it, A.irows);
         while (g_hash_table_iter_next(&it, &k, &v))
             if (strchr(k, '/') && !g_hash_table_contains(seen, k))
@@ -4563,12 +4726,13 @@ static gpointer job_thread(gpointer p) {
         const char* path = j->paths->pdata[k];
         if (j->kind == JOB_RENAME) {
             g_mutex_lock(&write_lock);
-            rc = retag_file(path, j->old, j->new, err, sizeof err);
+            rc = retag_file(path, j->old, j->new_name, err, sizeof err);
             g_mutex_unlock(&write_lock);
         }
         else {
-            long       i  = photolist_find(A.pl, path); /* the list does not change while a job runs */
-            unsigned   am = 0, rm = 0;
+            long       i     = photolist_find(A.pl, path); /* the list does not change while a job runs */
+            unsigned   am    = 0;
+            unsigned   rm    = 0;
             GPtrArray* padds = g_ptr_array_new_with_free_func(g_free); /* rewrite rules use this photo's year */
             int        year  = (int)(date_key_of(path) / 10000000000LL);
             for (guint b = 0; b < j->adds->len; b++)
@@ -4615,7 +4779,7 @@ static gpointer job_thread(gpointer p) {
 /* Free a job. */
 static void job_free(Job* j) {
     g_free(j->old);
-    g_free(j->new);
+    g_free(j->new_name);
     g_free(j->desc);
     g_free(j->ok);
     g_free(j->first_err);
@@ -4663,10 +4827,10 @@ static void job_finish(void) {
         status("edit of \"%s\" stopped early: %d photos changed; run it again to finish", j->old, j->changed);
     }
     else if (j->failed) {
-        status("\"%s\" → \"%s\": %d photos changed, %d FAILED", j->old, j->new, j->changed, j->failed);
+        status("\"%s\" → \"%s\": %d photos changed, %d FAILED", j->old, j->new_name, j->changed, j->failed);
     }
     else {
-        status("\"%s\" → \"%s\": %d photos changed", j->old, j->new, j->changed);
+        status("\"%s\" → \"%s\": %d photos changed", j->old, j->new_name, j->changed);
         tagcache_clear();
     }
     if (j->kind == JOB_RENAME) { /* the files are final: show them as they are on disk */
@@ -4732,12 +4896,12 @@ static void start_rename(const char* oldname, const char* newname) {
     if (set_mode())
         selection_changed();
 
-    Job* j  = g_new0(Job, 1);
-    j->kind = JOB_RENAME;
-    j->gen  = rr.gen;
-    j->old  = g_strdup(oldname);
-    j->new  = g_strdup(newname);
-    j->desc = g_strdup_printf("rename tag \"%s\" → \"%s\" in all photos", oldname, newname);
+    Job* j      = g_new0(Job, 1);
+    j->kind     = JOB_RENAME;
+    j->gen      = rr.gen;
+    j->old      = g_strdup(oldname);
+    j->new_name = g_strdup(newname);
+    j->desc     = g_strdup_printf("rename tag \"%s\" → \"%s\" in all photos", oldname, newname);
     A.renames_pending++;
     queue_add(j);
 }
@@ -5039,7 +5203,8 @@ static void request_quit(void) {
 /* A click that nothing else took (the window's background, a label, an empty part of a bar): keyboard focus
  * leaves a text box and goes back to the photo or grid, so the single-key shortcuts work again. */
 static gboolean on_win_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
-    GtkWidget *f = gtk_window_get_focus(GTK_WINDOW(A.win)), *hit = gtk_get_event_widget((GdkEvent*)e);
+    GtkWidget* f       = gtk_window_get_focus(GTK_WINDOW(A.win));
+    GtkWidget* hit     = gtk_get_event_widget((GdkEvent*)e);
     GtkWidget* boxes[] = {A.comment_view, A.date_entry, A.entry, A.fentry};
     if (!f)
         return FALSE;
@@ -5062,7 +5227,8 @@ static gboolean on_delete(GtkWidget* w, GdkEvent* e, gpointer d) {
 
 /* UI timer: progress text, edit-job completion, suggestions once there is something to show. */
 static gboolean tick(gpointer d) {
-    static int built_early = 0, built_final = 0;
+    static int built_early = 0;
+    static int built_final = 0;
     char*      s;
 
     if (A.job && g_atomic_int_get(&A.job->finished))
@@ -5114,7 +5280,8 @@ static gboolean tick(gpointer d) {
             filter_count();
         }
     }
-    int pos = g_atomic_int_get(&A.scan_pos), nt = vocab_used();
+    int pos = g_atomic_int_get(&A.scan_pos);
+    int nt  = vocab_used();
     if (g_atomic_int_get(&A.scan_done)) {
         if (!built_final) {
             built_final = 1;
@@ -5305,7 +5472,8 @@ int ui_run(PhotoList*  pl,
     }
     if (A.irows) { /* tag names for completion at once; counts come from the scan */
         GHashTableIter it;
-        gpointer       k, v;
+        gpointer       k;
+        gpointer       v;
         g_hash_table_iter_init(&it, A.irows);
         while (g_hash_table_iter_next(&it, &k, &v))
             for (char** t = ((IndexRow*)v)->tags; *t; t++)

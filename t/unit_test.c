@@ -12,7 +12,8 @@
 #include "../src/tagname.h"
 #include "../src/vocab.h"
 
-static int fails = 0, tests = 0;
+static int fails = 0;
+static int tests = 0;
 
 /* TAP-style check. */
 static void ok(int cond, const char* name) {
@@ -151,7 +152,8 @@ int main(void) {
         ok(L.ord[4] == 4 && L.col[4] == 1 && L.row[4] == 1, "layout file order: photo 4 is row 1 col 1");
         ok(layout_vmove(&L, 4, 1) == 6 && layout_vmove(&L, 5, 1) == 6 && layout_vmove(&L, 1, -1) == 1,
            "vmove: short last row, top edge");
-        long lo, hi;
+        long lo;
+        long hi;
         layout_visible(&L, 100, 110, 150, &lo, &hi);
         ok(lo == 3 && hi == 5, "visible: only row 1");
         ok(layout_row_at(&L, 100, 250) == 2 && layout_row_at(&L, 100, 300) == -1, "row_at: inside and below");

@@ -29,7 +29,8 @@ static int by_str(gconstpointer a, gconstpointer b) {
 
 /* Spellings by count (most used first), then alphabetically. */
 static int by_count(gconstpointer a, gconstpointer b) {
-    const Spelling *x = *(Spelling* const*)a, *y = *(Spelling* const*)b;
+    const Spelling* x = *(Spelling* const*)a;
+    const Spelling* y = *(Spelling* const*)b;
     if (x->n != y->n)
         return x->n > y->n ? -1 : 1;
     return strcmp(x->spelling, y->spelling);
@@ -48,17 +49,19 @@ static void report(FILE* out, const char* rel, const char* tag, const char* fmt,
 
 /* Run the checks. */
 long check_run(const PhotoList* pl, const char* root, const Policy* policy, FILE* out) {
-    size_t      rl       = strlen(root);
-    long        problems = 0, bad_photos = 0;
-    GHashTable* spell = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
-    gboolean    tty   = isatty(fileno(stderr));
+    size_t      rl         = strlen(root);
+    long        problems   = 0;
+    long        bad_photos = 0;
+    GHashTable* spell      = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
+    gboolean    tty        = isatty(fileno(stderr));
     for (size_t i = 0; i < pl->n; i++) {
         const char* path = pl->paths[i];
         const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
         if (tty && i % 500 == 0)
             fprintf(stderr, "\rchecking %zu / %zu…", i, pl->n);
-        GPtrArray* raw  = g_ptr_array_new_with_free_func(g_free);
-        char *     date = NULL, *taken = NULL;
+        GPtrArray* raw   = g_ptr_array_new_with_free_func(g_free);
+        char*      date  = NULL;
+        char*      taken = NULL;
         if (xmp_read_index(path, raw, &date, &taken) != 0) {
             fprintf(out, "%s: cannot read the photo\n", rel);
             problems++;
@@ -139,7 +142,8 @@ long check_run(const PhotoList* pl, const char* root, const Policy* policy, FILE
     /* the same tag in different case: the photos disagree on its spelling */
     GPtrArray*     keys = g_ptr_array_new();
     GHashTableIter it;
-    gpointer       kk, vv;
+    gpointer       kk;
+    gpointer       vv;
     g_hash_table_iter_init(&it, spell);
     while (g_hash_table_iter_next(&it, &kk, &vv))
         if (((GPtrArray*)vv)->len > 1)

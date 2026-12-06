@@ -73,7 +73,8 @@ int main(int argc, char** argv) {
         return 2;
     if (!strcmp(argv[1], "make"))
         return make(argv[2]);
-    int            w, h;
+    int            w;
+    int            h;
     unsigned char* px = decode(argv[2], &w, &h);
     if (!px)
         return 1;

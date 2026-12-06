@@ -9,7 +9,8 @@ plan skip_all => 'clang-format missing' unless system('which clang-format >/dev/
 my $dir = tempdir(CLEANUP => 1);
 my $f   = "$dir/s.c";
 open my $fh, '>', "$dir/.clang-format" or die;
-print $fh "BasedOnStyle: Google\nColumnLimit: 120\nIndentWidth: 4\n";
+print $fh "BasedOnStyle: Google\nColumnLimit: 120\nIndentWidth: 4\nPointerAlignment: Left\n"
+    . "DerivePointerAlignment: false\nAlignConsecutiveAssignments: true\nAlignConsecutiveDeclarations: true\n";
 close $fh;
 open $fh, '>', $f or die;
 print $fh <<'C';
@@ -39,4 +40,41 @@ like($out, qr/"keep\\nas is"/,                          'clang-format off region
 my $again = do {system($tool, $f); local (@ARGV, $/) = $f; <>};
 is($again,                            $out, 'second run changes nothing');
 is(system($tool, '--check', $f) >> 8, 0,    '--check: clean');
+
+# multi-variable declarations and numeric alignment
+my $d = "$dir/d.c";
+open $fh, '>', $d or die;
+print $fh <<'C';
+struct App {
+    GtkWidget *a, *b; /* two widgets */
+    int *m_lev, m_sel;
+};
+
+static int f(int a, int b) {
+    int a1 = 0, b1 = 1, c1 = 333;
+    char *s = "x", *t = foo(1, 2);
+    for (int i = 0, n = 3; i < n; i++) g(a, b);
+    x = 1, y = 2;
+    return a, b;
+}
+C
+close $fh;
+is(system($tool, $d) >> 8, 0, 'tidy: declarations');
+$out = do {local (@ARGV, $/) = $d; <>};
+like(
+    $out,
+    qr{/\* two widgets \*/\n\s+GtkWidget\* a;\n\s+GtkWidget\* b;},
+    'one pointer per line, star on the type, comment above'
+);
+like($out, qr/int\*\s+m_lev;\n\s+int\s+m_sel;/,        'mixed pointer and plain variables');
+like($out, qr/a1\s+=   0;/,                            'numbers are right aligned');
+like($out, qr/b1\s+=   1;/,                            '... all of them');
+like($out, qr/c1\s+= 333;/,                            '... to the widest');
+like($out, qr/\bs\s+= "x";/,                           'strings stay left aligned');
+like($out, qr/\bt\s+= foo\(1, 2\);/,                   'a call with commas is one initializer');
+like($out, qr/for \(int i = 0, n = 3; i < n; i\+\+\)/, 'for header untouched');
+like($out, qr/x = 1, y = 2;/,                          'comma expression untouched');
+my $d1 = $out;
+system($tool, $d);
+is(do {local (@ARGV, $/) = $d; <>}, $d1, 'declarations: second run changes nothing');
 done_testing;

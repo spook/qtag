@@ -109,7 +109,8 @@ int vocab_count(const char* tag) {
 void vocab_rename(const char* oldname, const char* newname) {
     g_mutex_lock(&lock);
     init();
-    char *fo = tag_fold(oldname), *fn = tag_fold(newname);
+    char* fo = tag_fold(oldname);
+    char* fn = tag_fold(newname);
     if (strcmp(fo, fn) == 0) {
         V* v = g_hash_table_lookup(tbl, fn);
         if (v) {
@@ -144,7 +145,8 @@ int vocab_used(void) {
     init();
     int            n = 0;
     GHashTableIter it;
-    gpointer       k, v;
+    gpointer       k;
+    gpointer       v;
     g_hash_table_iter_init(&it, tbl);
     while (g_hash_table_iter_next(&it, &k, &v))
         if (((V*)v)->n > 0)
@@ -158,7 +160,8 @@ void vocab_prune_zero(void) {
     g_mutex_lock(&lock);
     init();
     GHashTableIter it;
-    gpointer       k, v;
+    gpointer       k;
+    gpointer       v;
     g_hash_table_iter_init(&it, tbl);
     while (g_hash_table_iter_next(&it, &k, &v))
         if (((V*)v)->n == 0)
@@ -174,7 +177,8 @@ typedef struct {
 
 /* Count desc, then name. */
 static int ent_cmp(gconstpointer a, gconstpointer b) {
-    const Ent *x = a, *y = b;
+    const Ent* x = a;
+    const Ent* y = b;
     if (x->n != y->n)
         return y->n - x->n;
     return g_utf8_collate(x->name, y->name);
@@ -186,7 +190,8 @@ GPtrArray* vocab_sorted(int max) {
     g_mutex_lock(&lock);
     init();
     GHashTableIter it;
-    gpointer       k, v;
+    gpointer       k;
+    gpointer       v;
     g_hash_table_iter_init(&it, tbl);
     while (g_hash_table_iter_next(&it, &k, &v)) {
         Ent e = {g_strdup(((V*)v)->display), ((V*)v)->n};

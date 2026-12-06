@@ -32,14 +32,22 @@ struct Thumbs {
     GHashTable*  pending; /* idx -> bucket */
     GSList*      done;
     gboolean     idle_queued;
-    gint         lo, hi;   /* on screen */
-    gint         plo, phi; /* read-ahead range: loads outside it are dropped */
-    gint         gen;
-    GMutex       omap;      /* guards ord/pos/on */
-    long *       ord, *pos; /* display order (position <-> photo index); NULL = file order */
-    long         on, pn;    /* entries in ord, pos */
-    guint64      stamp;
-    gsize        bytes;
+    /* on screen */
+    gint lo;
+    gint hi;
+    /* read-ahead range: loads outside it are dropped */
+    gint   plo;
+    gint   phi;
+    gint   gen;
+    GMutex omap; /* guards ord/pos/on */
+    /* display order (position <-> photo index); NULL = file order */
+    long* ord;
+    long* pos;
+    /* entries in ord, pos */
+    long    on;
+    long    pn;
+    guint64 stamp;
+    gsize   bytes;
     void (*ready)(gpointer);
     gpointer ud;
 };
@@ -78,7 +86,8 @@ static void ent_free(gpointer p) {
 
 /* Oldest-first order. */
 static int by_stamp(gconstpointer a, gconstpointer b) {
-    guint64 x = (*(Ent* const*)a)->stamp, y = (*(Ent* const*)b)->stamp;
+    guint64 x = (*(Ent* const*)a)->stamp;
+    guint64 y = (*(Ent* const*)b)->stamp;
     return x < y ? -1 : x > y;
 }
 
@@ -86,7 +95,8 @@ static int by_stamp(gconstpointer a, gconstpointer b) {
 static void evict(Thumbs* t) {
     GPtrArray*     all = g_ptr_array_new();
     GHashTableIter it;
-    gpointer       k, v;
+    gpointer       k;
+    gpointer       v;
     g_hash_table_iter_init(&it, t->tbl);
     while (g_hash_table_iter_next(&it, &k, &v))
         g_ptr_array_add(all, v);
@@ -138,8 +148,8 @@ static gboolean done_idle(gpointer d) {
 static gint sortfn(gconstpointer a, gconstpointer b, gpointer d) {
     Thumbs* t  = d;
     long    c  = ((long)g_atomic_int_get(&t->lo) + g_atomic_int_get(&t->hi)) / 2;
-    long    da = labs(pos_of(t, (long)GPOINTER_TO_SIZE(a) - 1) - c),
-         db    = labs(pos_of(t, (long)GPOINTER_TO_SIZE(b) - 1) - c);
+    long    da = labs(pos_of(t, (long)GPOINTER_TO_SIZE(a) - 1) - c);
+    long    db = labs(pos_of(t, (long)GPOINTER_TO_SIZE(b) - 1) - c);
     return da < db ? -1 : da > db;
 }
 
@@ -152,7 +162,8 @@ static void worker(gpointer data, gpointer d) {
     gboolean have   = g_hash_table_lookup_extended(t->pending, GSIZE_TO_POINTER(idx), NULL, &pv);
     int      bucket = GPOINTER_TO_INT(pv);
     gint     gen    = t->gen;
-    long     lo = g_atomic_int_get(&t->lo) - MARGIN, hi = g_atomic_int_get(&t->hi) + MARGIN;
+    long     lo     = g_atomic_int_get(&t->lo) - MARGIN;
+    long     hi     = g_atomic_int_get(&t->hi) + MARGIN;
     if (g_atomic_int_get(&t->plo) < lo)
         lo = g_atomic_int_get(&t->plo);
     if (g_atomic_int_get(&t->phi) > hi)
@@ -167,7 +178,8 @@ static void worker(gpointer data, gpointer d) {
 
     GdkPixbuf* pb = jpeg_load(t->pl->paths[idx], bucket, bucket, NULL, NULL);
     if (pb) {
-        int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
+        int w = gdk_pixbuf_get_width(pb);
+        int h = gdk_pixbuf_get_height(pb);
         if (w > bucket || h > bucket) {
             double     sc = (double)bucket / (w > h ? w : h);
             GdkPixbuf* s  = gdk_pixbuf_scale_simple(pb,
@@ -259,7 +271,8 @@ void thumbs_window(Thumbs* t, long lo, long hi) {
 
 /* Queue thumbnails around the on-screen window, so they are ready before they scroll into view. */
 void thumbs_prefetch(Thumbs* t, long n, long ahead, int size) {
-    long lo = g_atomic_int_get(&t->lo), hi = g_atomic_int_get(&t->hi);
+    long lo   = g_atomic_int_get(&t->lo);
+    long hi   = g_atomic_int_get(&t->hi);
     int  want = bucket_for(size);
     /* stay within half the cache budget (a decoded thumbnail is about 3 bytes per bucket pixel squared) */
     long cap  = (long)(MAX_BYTES / 2 / (3u * want * want));
@@ -269,7 +282,8 @@ void thumbs_prefetch(Thumbs* t, long n, long ahead, int size) {
         side = ahead;
     if (side < 0)
         side = 0;
-    long from = lo - side < 0 ? 0 : lo - side, to = hi + side >= n ? n - 1 : hi + side;
+    long from = lo - side < 0 ? 0 : lo - side;
+    long to   = hi + side >= n ? n - 1 : hi + side;
     g_atomic_int_set(&t->plo, (gint)from);
     g_atomic_int_set(&t->phi, (gint)to);
     g_mutex_lock(&t->lock);

@@ -25,7 +25,8 @@ char* tag_normalize(const char* raw) {
     }
     g_free(v);
 
-    size_t st = 0, len = g->len;
+    size_t st  = 0;
+    size_t len = g->len;
     while (len > st && strchr(JUNK, g->str[len - 1]))
         len--;
     while (st < len && strchr(JUNK, g->str[st]))
@@ -62,7 +63,8 @@ char* tag_fold(const char* s) {
 
 /* Equal ignoring case. */
 int tag_same(const char* a, const char* b) {
-    char *x = tag_fold(a), *y = tag_fold(b);
+    char* x = tag_fold(a);
+    char* y = tag_fold(b);
     int   r = strcmp(x, y) == 0;
     g_free(x);
     g_free(y);
@@ -125,7 +127,12 @@ char* date_normalize(const char* raw) {
     char*       t   = g_strstrip(g_strdup(raw));
     const char* p   = t;
     char*       out = NULL;
-    int         y, mo = 0, d = 0, hh = -1, mi = 0, ss = -1;
+    int         y;
+    int         mo =  0;
+    int         d  =  0;
+    int         hh = -1;
+    int         mi =  0;
+    int         ss = -1;
     if (num(&p, 4, &y) != 4 || y < 1000 || y > 2999)
         goto done;
     if (*p && strchr("-/:.", *p)) {

@@ -25,11 +25,13 @@ gboolean fix_levels_lut(const guint8* pix, int w, int h, int stride, int nch, gu
             for (int c = 0; c < 3; c++)
                 hist[c][p[c]]++;
     }
-    guint64  total = (guint64)w * h, cut = (guint64)(total * CLIP);
-    gboolean any = FALSE;
+    guint64  total = (guint64)w * h;
+    guint64  cut   = (guint64)(total * CLIP);
+    gboolean any   = FALSE;
     for (int c = 0; c < 3; c++) {
-        int     lo = 0, hi = 255;
-        guint64 s = 0;
+        int     lo =   0;
+        int     hi = 255;
+        guint64 s  =   0;
         while (lo < 255 && (s += hist[c][lo]) <= cut)
             lo++;
         s = 0;
@@ -71,7 +73,8 @@ static void ferr_exit(j_common_ptr c) {
 static int recode(const char* path, FILE* out, const guint8 lut[3][256], const char* note, char* err, size_t errlen) {
     struct jpeg_decompress_struct d;
     struct jpeg_compress_struct   c;
-    struct ferr                   de, ce;
+    struct ferr                   de;
+    struct ferr                   ce;
     FILE*                         in   = fopen(path, "rb");
     JSAMPROW*                     rowp = g_new0(JSAMPROW, 1); /* in memory: survives the longjmp */
     volatile int                  rc   = -1;

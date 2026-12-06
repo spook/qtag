@@ -36,7 +36,8 @@ int tagfile_load(const char* path) {
 
 /* Case-insensitive alphabetical order. */
 static int by_name(gconstpointer a, gconstpointer b) {
-    char *x = g_utf8_casefold(*(char* const*)a, -1), *y = g_utf8_casefold(*(char* const*)b, -1);
+    char* x = g_utf8_casefold(*(char* const*)a, -1);
+    char* y = g_utf8_casefold(*(char* const*)b, -1);
     int   r = g_utf8_collate(x, y);
     g_free(x);
     g_free(y);

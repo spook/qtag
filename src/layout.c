@@ -7,9 +7,11 @@
 
 /* qsort_r comparator: unknown dates last, then by date, then by photo index. */
 static int by_date(const void* a, const void* b, void* d) {
-    const long long* k = d;
-    long             x = *(const long*)a, y = *(const long*)b;
-    long long        kx = k[x], ky = k[y];
+    const long long* k  = d;
+    long             x  = *(const long*)a;
+    long             y  = *(const long*)b;
+    long long        kx = k[x];
+    long long        ky = k[y];
     if ((kx == 0) != (ky == 0))
         return kx == 0 ? 1 : -1;
     if (kx != ky)
@@ -50,7 +52,8 @@ void layout_build(Layout*          L,
         L->pos[L->ord[p]] = p;
 
     L->sec = dkey ? malloc((n + 1) * sizeof(LaySection)) : NULL;
-    long y = 0, p = 0;
+    long y = 0;
+    long p = 0;
     while (p < n) {
         long end = n; /* end of this block of photos, exclusive */
         if (dkey) {
@@ -97,7 +100,8 @@ void layout_free(Layout* L) {
 
 /* First row whose bottom is below y. */
 static long first_row_below(const Layout* L, int ch, double y) {
-    long lo = 0, hi = L->nrows;
+    long lo = 0;
+    long hi = L->nrows;
     while (lo < hi) {
         long mid = (lo + hi) / 2;
         if (L->ry[mid] + ch > y)
@@ -118,7 +122,8 @@ long layout_row_at(const Layout* L, int ch, double y) {
 
 /* Positions of the rows touching y0..y1. */
 void layout_visible(const Layout* L, int ch, double y0, double y1, long* lo, long* hi) {
-    long r0 = first_row_below(L, ch, y0), r1 = r0;
+    long r0 = first_row_below(L, ch, y0);
+    long r1 = r0;
     while (r1 < L->nrows && L->ry[r1] <= y1)
         r1++;
     r1--;

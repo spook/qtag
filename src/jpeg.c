@@ -65,7 +65,8 @@ static int exif_orientation(jpeg_saved_marker_ptr m) {
 
 /* Rotate / flip a pixbuf per EXIF orientation; consumes src. */
 static GdkPixbuf* orient(GdkPixbuf* src, int o) {
-    GdkPixbuf *a = NULL, *b = NULL;
+    GdkPixbuf* a = NULL;
+    GdkPixbuf* b = NULL;
     switch (o) {
         case 2:
             a = gdk_pixbuf_flip(src, TRUE);

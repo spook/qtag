@@ -124,16 +124,19 @@ static void parse_subject(const char* xml, size_t len, GPtrArray* out) {
 
 /* Text of the first rdf:li inside element `name` (e.g. "dc:description"), or the plain element text. */
 static char* parse_text(const char* xml, size_t len, const char* name) {
-    char *buf = g_strndup(xml, len), *res = NULL;
-    char *open = g_strdup_printf("<%s", name), *close = g_strdup_printf("</%s>", name);
-    char* st = strstr(buf, open);
-    char* gt = st ? strchr(st, '>') : NULL;
-    char* en = gt ? strstr(gt, close) : NULL;
+    char* buf   = g_strndup(xml, len);
+    char* res   = NULL;
+    char* open  = g_strdup_printf("<%s", name);
+    char* close = g_strdup_printf("</%s>", name);
+    char* st    = strstr(buf, open);
+    char* gt    = st ? strchr(st, '>') : NULL;
+    char* en    = gt ? strstr(gt, close) : NULL;
     if (st && gt && gt[-1] != '/' && en) {
         char* in = gt + 1;
         char* li = strstr(in, "<rdf:li");
         if (li && li < en) {
-            char *g2 = strchr(li, '>'), *c2 = g2 ? strstr(g2, "</rdf:li>") : NULL;
+            char* g2 = strchr(li, '>');
+            char* c2 = g2 ? strstr(g2, "</rdf:li>") : NULL;
             if (g2 && c2 && c2 <= en)
                 res = xml_unescape(g2 + 1, c2 - g2 - 1);
         }
@@ -181,8 +184,10 @@ static char* ifd_ascii(const unsigned char* t, size_t n, unsigned off, int le, u
     unsigned cnt = rd16(t + off, le);
     char*    res = NULL;
     for (unsigned i = 0; i < cnt && off + 2 + (i + 1) * 12 <= n; i++) {
-        const unsigned char* e   = t + off + 2 + i * 12;
-        unsigned             tag = rd16(e, le), type = rd16(e + 2, le), c = rd32(e + 4, le);
+        const unsigned char* e    = t + off + 2 + i * 12;
+        unsigned             tag  = rd16(e, le);
+        unsigned             type = rd16(e + 2, le);
+        unsigned             c    = rd32(e + 4, le);
         if (tag == 0x8769 && exif_off)
             *exif_off = rd32(e + 8, le);
         if (tag == want && type == 2 && c >= 19 && c < 64) {
@@ -359,8 +364,9 @@ static gboolean set_elem(GString* g, const char* open, const char* close, const 
         st = strstr(st + 1, open);
     if (st) {
         char*  en   = strstr(st, close);
-        size_t from = st - g->str, to;
-        char*  gt   = strchr(st, '>');
+        size_t from = st - g->str;
+        size_t to;
+        char*  gt = strchr(st, '>');
         if (gt && gt[-1] == '/' && (!en || gt < en)) {
             to = (gt - g->str) + 1;
         }
@@ -404,7 +410,8 @@ static void strip_attr(GString* g, const char* name) {
     if (p) {
         char* q = strchr(p + strlen(a), '"');
         if (q) {
-            size_t from = p - g->str, to = q - g->str + 1;
+            size_t from = p - g->str;
+            size_t to   = q - g->str + 1;
             while (from > 0 && g_ascii_isspace(g->str[from - 1]))
                 from--;
             g_string_erase(g, from, to - from);
@@ -499,9 +506,14 @@ int xmp_write_all(const char* path,
                   size_t      errlen) {
     size_t         size = 0;
     struct stat    st;
-    unsigned char* b    = slurp(path, &size, &st);
-    int            rc   = -1;
-    char *         elem = NULL, *packet = NULL, *tmp = NULL, *dir = NULL, *delem = NULL, *telem = NULL;
+    unsigned char* b      = slurp(path, &size, &st);
+    int            rc     = -1;
+    char*          elem   = NULL;
+    char*          packet = NULL;
+    char*          tmp    = NULL;
+    char*          dir    = NULL;
+    char*          delem  = NULL;
+    char*          telem  = NULL;
 #define FAIL(msg)                    \
     do {                             \
         g_strlcpy(err, msg, errlen); \
@@ -514,7 +526,10 @@ int xmp_write_all(const char* path,
     if (size < 4 || b[0] != 0xFF || b[1] != 0xD8)
         FAIL("not a JPEG");
 
-    size_t pos = 2, xs = 0, xe = 0, ins = 2;
+    size_t pos     = 2;
+    size_t xs      = 0;
+    size_t xe      = 0;
+    size_t ins     = 2;
     int    leading = 1;
     while (pos + 4 <= size && b[pos] == 0xFF) {
         unsigned m = b[pos + 1];
@@ -566,7 +581,8 @@ int xmp_write_all(const char* path,
     if (fd < 0)
         FAIL("cannot create temp file (directory not writable?)");
 
-    size_t cut_from = xe ? xs : ins, cut_to = xe ? xe : ins;
+    size_t cut_from = xe ? xs : ins;
+    size_t cut_to   = xe ? xe : ins;
     if (write_all(fd, b, cut_from) || write_all(fd, seghdr, sizeof seghdr) || write_all(fd, packet, strlen(packet)) ||
         write_all(fd, b + cut_to, size - cut_to) || fchmod(fd, st.st_mode & 07777) || fsync(fd)) {
         close(fd);

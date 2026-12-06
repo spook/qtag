@@ -10,7 +10,8 @@
 
 #include "../src/retag.h"
 
-static int fails = 0, tests = 0;
+static int fails = 0;
+static int tests = 0;
 
 /* TAP-style check. */
 static void ok(int cond, const char* name) {
@@ -126,7 +127,8 @@ int main(int argc, char** argv) {
     ok(retag_file(p, "Animals/Dogs", "Pets", err, sizeof err) == 1 &&
            tags_are(p, (char*[]){"Animals", "Pets/Tyler", "Animals/Cats", "barn", "Crittersville"}, 5),
        "sub-parent rename");
-    unsigned am, rm;
+    unsigned am;
+    unsigned rm;
     ok(retag_apply(p, (char*[]){"new", "BARN"}, 2, (char*[]){"ANIMALS", "nothere"}, 2, &am, &rm, err, sizeof err) ==
                1 &&
            am == 1u && rm == 1u,
