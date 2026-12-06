@@ -5389,9 +5389,11 @@ static gboolean first_show(gpointer start) {
     return G_SOURCE_REMOVE;
 }
 
-/* A thin line between sections of the tag panel. */
-static GtkWidget* divider(void) {
+/* A line between sections of the tag panel; thick makes it stand out more. */
+static GtkWidget* divider(gboolean thick) {
     GtkWidget* d = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    if (thick)
+        gtk_style_context_add_class(gtk_widget_get_style_context(d), "thick");
     gtk_widget_set_margin_top(d, 4);
     gtk_widget_set_margin_bottom(d, 4);
     return d;
@@ -5484,6 +5486,7 @@ static void load_css(void) {
         "button.tiny.zoomed { background: #f0d29a; }"
         ".danger { color: #c0392b; }"
         ".danger:disabled, .head:disabled, .dim:disabled { opacity: 0.45; }"
+        "separator.thick { min-height: 4px; background-color: rgba(128, 128, 128, 0.55); border: none; }"
         ".paneltab { min-height: 0; min-width: 0; padding: 14px 3px; margin: 0; border-radius: 6px 0 0 6px; "
         "background: #d6d6d6; }"
         ".paneltab-h { min-height: 0; min-width: 0; padding: 1px 16px; margin: 0; border-radius: 0 0 6px 6px; "
@@ -5837,7 +5840,7 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_start(GTK_BOX(panel), hrow, FALSE, FALSE, 0);
     A.cur_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_box_pack_start(GTK_BOX(panel), A.cur_box, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(panel), divider(), FALSE, FALSE, 0); /* what is on the photo ends here */
+    gtk_box_pack_start(GTK_BOX(panel), divider(TRUE), FALSE, FALSE, 0); /* what is on the photo ends here */
 
     GtkWidget* add_head = heading("ADD TAGS  ( / or t or Enter to focus; Tab completes one part )");
     ro_dim(add_head);
@@ -5855,7 +5858,7 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.entry, "changed", G_CALLBACK(on_entry_changed), NULL);
     g_signal_connect(A.entry, "activate", G_CALLBACK(on_entry_activate), NULL);
     gtk_box_pack_start(GTK_BOX(panel), A.entry, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(panel), divider(), FALSE, FALSE, 0); /* what you can add starts below */
+    gtk_box_pack_start(GTK_BOX(panel), divider(FALSE), FALSE, FALSE, 0); /* what you can add starts below */
     A.m_sel = -1;
     A.pop   = gtk_popover_new(A.entry);
     gtk_popover_set_modal(GTK_POPOVER(A.pop), FALSE);
