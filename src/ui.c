@@ -65,8 +65,10 @@ typedef struct {
 
     GtkWidget *win, *canvas, *lbl_file, *lbl_info, *lbl_status, *lbl_scan;
     GtkWidget *cur_box, *sug_box, *entry, *lbl_match, *pop, *pop_list;
-    GPtrArray *m_names;      /* tags matching the typed piece, best first */
-    int       *m_lev, m_sel; /* their match levels; highlighted row or -1 */
+    GtkWidget *pe, *pe_lbl; /* the entry the tag drop-down serves (Add Tags or the grid filter) and its hint line */
+    GtkWidget *fentry, *fchips, *fhint, *fcount, *btn_fany, *btn_funt; /* grid filter bar */
+    GPtrArray *m_names;                                                /* tags matching the typed piece, best first */
+    int       *m_lev, m_sel;                                           /* their match levels; highlighted row or -1 */
     GtkWidget *date_entry, *comment_view, *lbl_taken, *btn_cols, *btn_path;
     GtkWidget *panel, *stack, *grid_area, *grid_scale, *btn_grid, *btn_sort, *lbl_tags_head;
     GtkWidget *det_tab, *det_content, *restore_dlg;
@@ -86,17 +88,24 @@ typedef struct {
     int            gsize; /* thumbnail size in the grid */
 
     /* grid layout: file order, or grouped by photo date */
-    Layout         L;
-    gboolean       lay_ok, lay_dated;
-    long           lay_n;
-    int            lay_cols, lay_ch;
-    gboolean       date_sort; /* the user wants the grid by date */
-    GHashTable    *dates;     /* path -> boxed long long date key */
-    GMutex         dates_lock;
-    GThread       *date_thr;
-    gint           date_pos, date_done, date_cancel;
-    gboolean       date_applied; /* the layout has been rebuilt with the dates */
-    guint8        *sel;          /* selected photos */
+    Layout      L;
+    gboolean    lay_ok, lay_dated;
+    long        lay_n;
+    int         lay_cols, lay_ch, lay_fgen;
+    gboolean    date_sort; /* the user wants the grid by date */
+    GHashTable *info;      /* path -> Info, filled by the index scan */
+    GMutex      info_lock;
+    gboolean    index_applied; /* the grid has been regrouped / refiltered after the scan */
+
+    /* grid filter */
+    GPtrArray     *filt;          /* chips: tags (a parent also matches everything under it) */
+    gboolean       filt_any;      /* match any chip instead of all */
+    gboolean       filt_untagged; /* the "untagged" criterion */
+    long          *filt_set;      /* photos shown (ascending indexes), when filtering */
+    long           filt_m;
+    gboolean       filt_dirty; /* recompute filt_set at the next layout */
+    int            filt_gen;
+    guint8        *sel; /* selected photos */
     long           sel_n, anchor;
     guint          coll_timer; /* deferred "click on a member collapses the set" */
     gint           sel_gen;    /* bumps whenever the selection changes */
@@ -644,6 +653,7 @@ static char *comment_text(void) {
 
 /* Write pending tag, comment and date edits to disk. */
 static void date_refresh(const char *path);
+static void info_refresh(const char *path);
 static void flush(void) {
     if (A.cur < 0 || (!A.dirty && !A.meta_dirty))
         return;
@@ -676,6 +686,8 @@ static void flush(void) {
     if (rc == 0) {
         if (A.meta_dirty)
             date_refresh(A.pl->paths[A.cur]);
+        else
+            info_refresh(A.pl->paths[A.cur]);
         A.dirty      = FALSE;
         A.meta_dirty = FALSE;
         tagcache_drop(A.cur);
@@ -1621,10 +1633,13 @@ static void update_info_label(void) {
         return;
     }
     long shown = A.cur + 1;
-    if (A.grid_mode && A.lay_ok && A.lay_dated && A.cur >= 0 && A.cur < A.L.n)
+    long of    = (long)A.pl->n;
+    if (A.grid_mode && A.lay_ok && A.cur >= 0 && A.cur < A.L.total) {
         shown = A.L.pos[A.cur] + 1;
-    char *t = (A.grid_mode && A.sel_n > 1) ? g_strdup_printf("%ld / %zu  ·  %ld selected", shown, A.pl->n, A.sel_n)
-                                           : g_strdup_printf("%ld / %zu", shown, A.pl->n);
+        of    = A.L.n;
+    }
+    char *t = (A.grid_mode && A.sel_n > 1) ? g_strdup_printf("%ld / %ld  ·  %ld selected", shown, of, A.sel_n)
+                                           : g_strdup_printf("%ld / %ld", shown, of);
     gtk_label_set_text(GTK_LABEL(A.lbl_info), t);
     g_free(t);
     if (A.btn_prev) { /* nothing before the first photo or after the last */
@@ -1760,73 +1775,145 @@ static void rotate_photo(int dir) {
 #define GGAP 8
 #define DIVH 30 /* height of a date divider */
 
-/* Date key of a photo: the date set in qtag (XMP), else the EXIF date taken; 0 when it has none. */
-static long long date_key_read(const char *path) {
-    XmpMeta m;
-    memset(&m, 0, sizeof m);
-    long long k = 0;
-    if (xmp_read_meta(path, &m) == 0) {
-        k = layout_date_key(m.date);
-        if (!k)
-            k = layout_date_key(m.taken);
+/* What the index scan learned about a photo. */
+typedef struct {
+    long long dkey;  /* layout_date_key of its date, 0 if none */
+    char    **ftags; /* its tags, normalized and case-folded (NULL-terminated) */
+    int       nt;
+} Info;
+
+/* Free an Info. */
+static void info_free(gpointer p) {
+    Info *in = p;
+    if (in)
+        g_strfreev(in->ftags);
+    g_free(in);
+}
+
+/* Read a photo's tags and date in one pass; norm (may be NULL) also gets its normalized tags. */
+static Info *info_read(const char *path, GPtrArray *norm) {
+    GPtrArray *t    = g_ptr_array_new_with_free_func(g_free);
+    char      *date = NULL, *taken = NULL;
+    xmp_read_index(path, t, &date, &taken);
+    tags_split_commas(t);
+    Info *in = g_new0(Info, 1);
+    in->dkey = layout_date_key(date);
+    if (!in->dkey)
+        in->dkey = layout_date_key(taken);
+    GPtrArray *f = g_ptr_array_new();
+    for (guint j = 0; j < t->len; j++) {
+        char *c = tag_normalize(t->pdata[j]);
+        if (!c)
+            continue;
+        g_ptr_array_add(f, tag_fold(c));
+        if (norm)
+            g_ptr_array_add(norm, c);
+        else
+            g_free(c);
     }
-    xmp_meta_clear(&m);
-    return k;
+    in->nt = (int)f->len;
+    g_ptr_array_add(f, NULL);
+    in->ftags = (char **)g_ptr_array_free(f, FALSE);
+    g_ptr_array_free(t, TRUE);
+    g_free(date);
+    g_free(taken);
+    return in;
 }
 
-/* Remember a path's date key. */
-static void date_store(const char *path, long long k) {
-    long long *v = g_memdup2(&k, sizeof k);
-    g_mutex_lock(&A.dates_lock);
-    g_hash_table_replace(A.dates, g_strdup(path), v);
-    g_mutex_unlock(&A.dates_lock);
+/* Remember what we know about path (takes in). */
+static void info_store(const char *path, Info *in) {
+    g_mutex_lock(&A.info_lock);
+    g_hash_table_replace(A.info, g_strdup(path), in);
+    g_mutex_unlock(&A.info_lock);
 }
 
-/* Date key of a photo, reading the file when the background pass has not got to it (or it is new). */
+/* The file was written: read it again (any thread). */
+static void info_refresh(const char *path) {
+    info_store(path, info_read(path, NULL));
+}
+
+/* Make sure path is in the index once the scan is done (photos restored from the Trash are not). */
+static void info_need(const char *path) {
+    if (!g_atomic_int_get(&A.scan_done))
+        return;
+    g_mutex_lock(&A.info_lock);
+    gboolean have = g_hash_table_contains(A.info, path);
+    g_mutex_unlock(&A.info_lock);
+    if (!have)
+        info_refresh(path);
+}
+
+/* Date key of a photo; 0 when unknown or not read yet. */
 static long long date_key_of(const char *path) {
-    g_mutex_lock(&A.dates_lock);
-    long long *v = g_hash_table_lookup(A.dates, path);
-    long long  k = v ? *v : -1;
-    g_mutex_unlock(&A.dates_lock);
-    if (k < 0) {
-        k = date_key_read(path);
-        date_store(path, k);
-    }
+    info_need(path);
+    g_mutex_lock(&A.info_lock);
+    Info     *in = g_hash_table_lookup(A.info, path);
+    long long k  = in ? in->dkey : 0;
+    g_mutex_unlock(&A.info_lock);
     return k;
 }
 
-/* Background thread: read every photo's date, lowest CPU and I/O priority. */
-static gpointer date_thread(gpointer d) {
-    lowprio_thread(1);
-    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
-    for (size_t i = 0; i < A.pl->n; i++)
-        g_ptr_array_add(paths, g_strdup(A.pl->paths[i]));
-    gboolean complete = TRUE;
-    for (guint i = 0; i < paths->len; i++) {
-        if (g_atomic_int_get(&A.date_cancel)) {
-            complete = FALSE;
-            break;
+/* Is the grid filter on? */
+static gboolean filter_on(void) {
+    return (A.filt && A.filt->len) || A.filt_untagged;
+}
+
+/* Does photo `path` pass the filter? Photos not indexed yet do not. ff: the chips, case-folded. */
+static gboolean filter_match(const char *path, char **ff, int nf) {
+    info_need(path);
+    g_mutex_lock(&A.info_lock);
+    Info    *in = g_hash_table_lookup(A.info, path);
+    gboolean r  = FALSE;
+    if (in) {
+        int want = nf + (A.filt_untagged ? 1 : 0), hits = 0;
+        for (int c = 0; c < nf; c++) {
+            size_t l = strlen(ff[c]);
+            for (int t = 0; t < in->nt; t++) {
+                const char *x = in->ftags[t];
+                if (!strncmp(x, ff[c], l) && (x[l] == 0 || x[l] == '/')) {
+                    hits++;
+                    break;
+                }
+            }
         }
-        date_store(paths->pdata[i], date_key_read(paths->pdata[i]));
-        g_atomic_int_set(&A.date_pos, (gint)i + 1);
+        if (A.filt_untagged && in->nt == 0)
+            hits++;
+        r = A.filt_any ? hits > 0 : hits == want;
     }
-    g_ptr_array_free(paths, TRUE);
-    if (complete)
-        g_atomic_int_set(&A.date_done, TRUE);
-    return NULL;
+    g_mutex_unlock(&A.info_lock);
+    return r;
 }
 
-/* A photo's date was edited: update its key and regroup next time the grid is drawn. */
+/* Work out which photos the filter shows. */
+static void filter_compute(void) {
+    A.filt_dirty = FALSE;
+    A.filt_gen++;
+    g_free(A.filt_set);
+    A.filt_set = NULL;
+    A.filt_m   = 0;
+    if (!filter_on())
+        return;
+    int    nf = (int)A.filt->len;
+    char **ff = g_new0(char *, nf + 1);
+    for (int c = 0; c < nf; c++)
+        ff[c] = tag_fold(A.filt->pdata[c]);
+    A.filt_set = g_new(long, A.pl->n + 1);
+    for (size_t i = 0; i < A.pl->n; i++)
+        if (filter_match(A.pl->paths[i], ff, nf))
+            A.filt_set[A.filt_m++] = (long)i;
+    g_strfreev(ff);
+}
+
+/* A photo's date or tags were saved: re-index it; a date change regroups the grid next time it is drawn. */
 static void date_refresh(const char *path) {
-    if (!g_atomic_int_get(&A.date_done))
-        return; /* the background pass will read the new value */
-    date_store(path, date_key_read(path));
+    info_refresh(path);
     A.lay_ok = FALSE;
 }
 
-/* The layout must be rebuilt (photos added or removed). */
+/* The layout must be rebuilt (photos added or removed): the filter is worked out again too. */
 static void lay_invalidate(void) {
-    A.lay_ok = FALSE;
+    A.lay_ok     = FALSE;
+    A.filt_dirty = filter_on();
 }
 
 static void grid_geom(int *cols, int *cw, int *ch, int *lab);
@@ -1835,8 +1922,11 @@ static void grid_geom(int *cols, int *cw, int *ch, int *lab);
 static void lay_ensure(void) {
     int cols, cw, ch, lab;
     grid_geom(&cols, &cw, &ch, &lab);
-    gboolean dated = A.date_sort && g_atomic_int_get(&A.date_done);
-    if (A.lay_ok && A.lay_cols == cols && A.lay_ch == ch && A.lay_n == (long)A.pl->n && A.lay_dated == dated)
+    gboolean dated = A.date_sort && g_atomic_int_get(&A.scan_done);
+    if (A.filt_dirty)
+        filter_compute();
+    if (A.lay_ok && A.lay_cols == cols && A.lay_ch == ch && A.lay_n == (long)A.pl->n && A.lay_dated == dated &&
+        A.lay_fgen == A.filt_gen)
         return;
     long long *dk = NULL;
     if (dated) {
@@ -1845,19 +1935,26 @@ static void lay_ensure(void) {
             dk[i] = date_key_of(A.pl->paths[i]);
     }
     layout_free(&A.L);
-    layout_build(&A.L, (long)A.pl->n, cols, ch, DIVH, dk);
+    gboolean f = filter_on() && A.filt_set;
+    layout_build(&A.L, (long)A.pl->n, f ? A.filt_set : NULL, f ? A.filt_m : 0, cols, ch, DIVH, dk);
     g_free(dk);
-    A.lay_ok    = TRUE;
-    A.lay_cols  = cols;
-    A.lay_ch    = ch;
-    A.lay_n     = (long)A.pl->n;
-    A.lay_dated = dated;
-    thumbs_set_order(A.thumbs, dated ? A.L.ord : NULL, dated ? A.L.pos : NULL, A.L.n);
+    A.lay_ok         = TRUE;
+    A.lay_cols       = cols;
+    A.lay_ch         = ch;
+    A.lay_n          = (long)A.pl->n;
+    A.lay_dated      = dated;
+    A.lay_fgen       = A.filt_gen;
+    gboolean ordered = dated || f;
+    thumbs_set_order(A.thumbs, ordered ? A.L.ord : NULL, A.L.n, ordered ? A.L.pos : NULL, A.L.total);
 }
 
 /* The photo `d` places after (or before) idx in the order shown, or idx itself at the ends. */
 static long neigh(long idx, long d) {
     lay_ensure();
+    if (!A.L.n)
+        return idx;
+    if (A.L.pos[idx] < 0)
+        return A.L.ord[0];
     long p = A.L.pos[idx] + d;
     if (p < 0)
         p = 0;
@@ -1869,7 +1966,15 @@ static long neigh(long idx, long d) {
 /* The photo `rows` rows below idx (above if negative), in the same column where possible. */
 static long vneigh(long idx, long rows) {
     lay_ensure();
+    if (!A.L.n)
+        return idx;
     return A.L.ord[layout_vmove(&A.L, A.L.pos[idx], rows)];
+}
+
+/* idx if the grid shows it, else the first photo shown (or idx when none is). */
+static long shown_or_first(long idx) {
+    lay_ensure();
+    return A.L.pos[idx] >= 0 || !A.L.n ? idx : A.L.ord[0];
 }
 
 /* Cell geometry for the current thumbnail size and width. */
@@ -1913,6 +2018,8 @@ static void grid_ensure_visible(long idx) {
     grid_geom(&cols, &cw, &ch, &lab);
     double v = gtk_adjustment_get_value(A.gadj), page = gtk_widget_get_allocated_height(A.grid_area);
     lay_ensure();
+    if (idx < 0 || A.L.pos[idx] < 0)
+        return;
     long   r  = A.L.row[A.L.pos[idx]];
     double y0 = (double)A.L.ry[r];
     if (r == 0 ? A.L.nsec > 0 : A.L.ry[r] - A.L.ry[r - 1] > ch)
@@ -1929,6 +2036,8 @@ static void grid_center(long idx) {
     grid_geom(&cols, &cw, &ch, &lab);
     double page = gtk_widget_get_allocated_height(A.grid_area);
     lay_ensure();
+    if (idx < 0 || A.L.pos[idx] < 0)
+        return;
     gtk_adjustment_set_value(A.gadj, (double)A.L.ry[A.L.row[A.L.pos[idx]]] + ch / 2.0 - page / 2);
 }
 
@@ -2018,8 +2127,18 @@ static gboolean on_grid_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
     long lo, hi;
     grid_range(&lo, &hi);
     thumbs_window(A.thumbs, lo, hi);
-    thumbs_prefetch(A.thumbs, (long)A.pl->n, 6 * (hi - lo + 1), A.gsize);
+    thumbs_prefetch(A.thumbs, A.L.n, 6 * (hi - lo + 1), A.gsize);
     draw_dividers(cr, vw, vh, cw);
+    if (!A.L.n) {
+        PangoLayout *el = gtk_widget_create_pango_layout(w,
+                                                         g_atomic_int_get(&A.scan_done)
+                                                             ? "No photos match the filter"
+                                                             : "No photos match the filter yet (still indexing)");
+        cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
+        cairo_move_to(cr, 20, 20);
+        pango_cairo_show_layout(cr, el);
+        g_object_unref(el);
+    }
     double val = gtk_adjustment_get_value(A.gadj);
     int    pad = (vw - cols * cw) / 2, S = A.gsize;
     if (pad < 0)
@@ -2120,6 +2239,10 @@ static void sel_range(long a, long b, long cursor) {
     lay_ensure();
     a = A.L.pos[a];
     b = A.L.pos[b];
+    if (b < 0)
+        return;
+    if (a < 0)
+        a = b;
     if (a > b) {
         long t = a;
         a      = b;
@@ -2234,6 +2357,9 @@ static void set_grid_mode(gboolean on) {
     gtk_widget_set_visible(A.rot_box, !on);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_grid), on);
     if (on) {
+        long sc = shown_or_first(A.cur);
+        if (sc != A.cur)
+            focus_photo(sc);
         sel_clear();
         A.sel[A.cur] = 1;
         A.sel_n      = 1;
@@ -2264,7 +2390,7 @@ static void regroup(void) {
 
 static gboolean sort_guard; /* the button is being set from code */
 
-/* Group the grid by photo date, or back to file order. The dates are read in the background the first time. */
+/* Group the grid by photo date, or back to file order (dates come from the index scan). */
 static void set_date_sort(gboolean on) {
     if (on == A.date_sort)
         return;
@@ -2272,17 +2398,148 @@ static void set_date_sort(gboolean on) {
     sort_guard  = TRUE;
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_sort), on);
     sort_guard = FALSE;
-    if (on && !A.date_thr && !g_atomic_int_get(&A.date_done)) {
-        A.date_thr = g_thread_new("dates", date_thread, NULL);
-        status("reading photo dates in the background; the grid regroups when done");
-    }
-    else if (on && A.date_thr) {
-        status("still reading photo dates; the grid regroups when done");
+    regroup();
+    if (on && !g_atomic_int_get(&A.scan_done))
+        status("the grid groups by date when indexing finishes");
+    else
+        status(on ? "grid grouped by photo date" : "grid in file order");
+}
+
+/* After the shown set changed: keep the cursor on a shown photo, the selection within what is shown. */
+static void grid_fix_cursor(void) {
+    lay_ensure();
+    if (!A.L.n) {
+        sel_clear();
+        selection_changed();
     }
     else {
-        regroup();
-        status(on ? "grid grouped by photo date" : "grid in file order");
+        long c = A.cur >= 0 ? shown_or_first(A.cur) : A.L.ord[0];
+        sel_only(c);
+        grid_adjust();
+        grid_center(c);
     }
+    gtk_widget_queue_draw(A.grid_area);
+}
+
+/* "212 of 100000 shown" beside the filter. */
+static void filter_count(void) {
+    if (!A.fcount)
+        return;
+    if (!filter_on()) {
+        gtk_label_set_text(GTK_LABEL(A.fcount), "");
+        return;
+    }
+    lay_ensure();
+    char *t = g_strdup_printf("%ld of %zu shown%s",
+                              A.L.n,
+                              A.pl->n,
+                              g_atomic_int_get(&A.scan_done) ? "" : "  (indexing: more may match)");
+    gtk_label_set_text(GTK_LABEL(A.fcount), t);
+    g_free(t);
+}
+
+static void render_fchips(void);
+
+/* The filter changed: work out what is shown and redraw. */
+static void filter_changed(void) {
+    A.filt_dirty = TRUE;
+    if (!filter_on()) {
+        A.filt_dirty = FALSE;
+        A.filt_gen++;
+    }
+    render_fchips();
+    regroup();
+    grid_fix_cursor();
+    filter_count();
+}
+
+/* Drop every filter criterion. */
+static void filter_clear(void) {
+    g_ptr_array_set_size(A.filt, 0);
+    A.filt_untagged = FALSE;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_funt), FALSE); /* its handler refilters */
+    filter_changed();
+}
+
+/* Apply the filter again (photos whose tags were changed may drop out or come in). */
+static void filter_refresh(void) {
+    if (filter_on())
+        filter_changed();
+}
+
+/* Add the comma-separated tags in txt as filter chips. */
+static void filter_add_list(const char *txt) {
+    char   **bits = g_strsplit(txt, ",", -1);
+    gboolean any  = FALSE;
+    for (char **b = bits; *b; b++) {
+        char *t = tag_normalize(*b);
+        if (!t)
+            continue;
+        char *c = vocab_canon(t);
+        if (c) {
+            g_free(t);
+            t = c;
+        }
+        gboolean dup = FALSE;
+        for (guint i = 0; i < A.filt->len; i++)
+            dup |= tag_same(A.filt->pdata[i], t);
+        if (dup)
+            g_free(t);
+        else {
+            g_ptr_array_add(A.filt, t);
+            any = TRUE;
+        }
+    }
+    g_strfreev(bits);
+    if (any)
+        filter_changed();
+}
+
+/* A filter chip was clicked: remove it. */
+static void on_fchip(GtkButton *b, gpointer d) {
+    const char *t = g_object_get_data(G_OBJECT(b), "tag");
+    for (guint i = 0; i < A.filt->len; i++)
+        if (!strcmp(A.filt->pdata[i], t)) {
+            g_ptr_array_remove_index(A.filt, i);
+            break;
+        }
+    filter_changed();
+}
+
+/* Show the chips. */
+static void render_fchips(void) {
+    GList *l = gtk_container_get_children(GTK_CONTAINER(A.fchips));
+    for (GList *i = l; i; i = i->next)
+        gtk_widget_destroy(i->data);
+    g_list_free(l);
+    for (guint i = 0; i < A.filt->len; i++) {
+        char      *lab = g_strdup_printf("%s  \u00D7", (char *)A.filt->pdata[i]);
+        GtkWidget *b   = nofocus(gtk_button_new_with_label(lab));
+        g_free(lab);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "chip");
+        gtk_widget_set_tooltip_text(b, "Remove from the filter  (Backspace in the empty filter box removes the last)");
+        g_object_set_data_full(G_OBJECT(b), "tag", g_strdup(A.filt->pdata[i]), g_free);
+        g_signal_connect(b, "clicked", G_CALLBACK(on_fchip), NULL);
+        gtk_box_pack_start(GTK_BOX(A.fchips), b, FALSE, FALSE, 0);
+    }
+    gtk_widget_show_all(A.fchips);
+}
+
+/* match all / match any. */
+static void on_fany(GtkToggleButton *b, gpointer d) {
+    A.filt_any = gtk_toggle_button_get_active(b);
+    gtk_button_set_label(GTK_BUTTON(b), A.filt_any ? "match any  (a)" : "match all  (a)");
+    if (A.filt && A.filt->len + (A.filt_untagged ? 1 : 0) > 1)
+        filter_changed();
+}
+
+/* The "untagged" criterion. */
+static void on_funt(GtkToggleButton *b, gpointer d) {
+    gboolean on = gtk_toggle_button_get_active(b);
+    if (on == A.filt_untagged)
+        return;
+    A.filt_untagged = on;
+    filter_changed();
 }
 
 /* "by date" button. */
@@ -2380,7 +2637,7 @@ static void on_gsize(GtkRange *r, gpointer d) {
     long lo, hi;
     grid_range(&lo, &hi);
     long target;
-    if (A.cur >= 0 && A.L.pos[A.cur] >= lo && A.L.pos[A.cur] <= hi) {
+    if (A.cur >= 0 && A.L.pos[A.cur] >= 0 && A.L.pos[A.cur] >= lo && A.L.pos[A.cur] <= hi) {
         target = A.cur;
     }
     else {
@@ -2389,7 +2646,7 @@ static void on_gsize(GtkRange *r, gpointer d) {
         double mid = gtk_adjustment_get_value(A.gadj) + gtk_widget_get_allocated_height(A.grid_area) / 2.0;
         long   l2, h2;
         layout_visible(&A.L, ch, mid, mid + ch, &l2, &h2);
-        target = A.L.ord[l2 <= h2 ? l2 : (lo <= hi ? lo : 0)];
+        target = A.L.n ? A.L.ord[l2 <= h2 ? l2 : (lo <= hi ? lo : 0)] : A.cur;
     }
     A.gsize = ns;
     grid_adjust();
@@ -2406,11 +2663,41 @@ static gboolean grid_key(guint k, GdkModifierType m) {
     if (page < 1)
         page = 1;
     lay_ensure();
+    switch (k) { /* filter keys work even when nothing is shown */
+        case GDK_KEY_f:
+            if (!(m & GDK_CONTROL_MASK)) {
+                gtk_widget_grab_focus(A.fentry);
+                return TRUE;
+            }
+            break;
+        case GDK_KEY_a:
+            if (!(m & GDK_CONTROL_MASK)) {
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_fany), !A.filt_any);
+                return TRUE;
+            }
+            break;
+        case GDK_KEY_u:
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_funt), !A.filt_untagged);
+            return TRUE;
+        case GDK_KEY_x:
+            filter_clear();
+            return TRUE;
+        case GDK_KEY_r:
+            filter_refresh();
+            return TRUE;
+        case GDK_KEY_s:
+            set_date_sort(!A.date_sort);
+            return TRUE;
+    }
+    if (!A.L.n && !(m & GDK_CONTROL_MASK) && k != GDK_KEY_Return && k != GDK_KEY_KP_Enter && k != GDK_KEY_Escape)
+        return k != GDK_KEY_q && k != GDK_KEY_g && k != GDK_KEY_e && k != GDK_KEY_c; /* nothing to move over */
     if (m & GDK_CONTROL_MASK) {
         if (k == GDK_KEY_a) {
+            lay_ensure();
             sel_clear();
-            memset(A.sel, 1, A.pl->n);
-            A.sel_n = (long)A.pl->n;
+            for (long p = 0; p < A.L.n; p++)
+                A.sel[A.L.ord[p]] = 1;
+            A.sel_n = A.L.n;
             selection_changed();
             return TRUE;
         }
@@ -2441,9 +2728,6 @@ static gboolean grid_key(guint k, GdkModifierType m) {
         case GDK_KEY_End:
             grid_move(A.L.ord[A.L.n - 1], sh);
             return TRUE;
-        case GDK_KEY_s:
-            set_date_sort(!A.date_sort);
-            return TRUE;
         case GDK_KEY_space:
             sel_toggle(A.cur);
             return TRUE;
@@ -2469,9 +2753,7 @@ static gboolean grid_key(guint k, GdkModifierType m) {
         case GDK_KEY_KP_Subtract:
             gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize - 24);
             return TRUE;
-        case GDK_KEY_u:
         case GDK_KEY_p:
-        case GDK_KEY_f:
         case GDK_KEY_z:
         case GDK_KEY_BackSpace:
         case GDK_KEY_n:
@@ -2621,6 +2903,7 @@ static void delete_photos(void) {
         long nc = first < (long)w ? first : (long)w - 1;
         if (A.grid_mode) {
             grid_adjust();
+            nc = shown_or_first(nc);
             sel_only(nc);
             grid_ensure_visible(nc);
         }
@@ -2852,7 +3135,7 @@ static gboolean restore_done(gpointer p) {
         if (A.cur < 0) { /* the list was empty: go to the first photo */
             if (A.grid_mode) {
                 grid_adjust();
-                sel_only(0);
+                sel_only(shown_or_first(0));
             }
             else
                 show_photo(0);
@@ -2984,7 +3267,12 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
         }
         return nav_key(k, m);
     }
-    if (focus == A.entry) {
+    if (focus == A.entry || (focus && focus == A.fentry)) {
+        if (focus == A.fentry && k == GDK_KEY_BackSpace && !*gtk_entry_get_text(GTK_ENTRY(A.fentry)) && A.filt->len) {
+            g_ptr_array_remove_index(A.filt, A.filt->len - 1);
+            filter_changed();
+            return TRUE;
+        }
         if (k == GDK_KEY_Tab && !(m & GDK_SHIFT_MASK)) {
             entry_tab();
             return TRUE;
@@ -3005,7 +3293,7 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
             GDK_KEY_Escape) { /* first Esc closes the list (Enter then adds what is typed), the next leaves the box */
             if (A.m_names) {
                 pop_close();
-                gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
+                gtk_label_set_text(GTK_LABEL(A.pe_lbl), "");
                 return TRUE;
             }
             focus_main();
@@ -3165,6 +3453,29 @@ static void pop_close(void) {
     A.m_sel = -1;
 }
 
+/* Add the parent groups of the tags in names (People for People/Jane Doe) that are not tags themselves, at the
+ * end: the filter can pick a whole group. */
+static void add_parents(GPtrArray *names) {
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (guint i = 0; i < names->len; i++)
+        g_hash_table_add(seen, tag_fold(names->pdata[i]));
+    guint n = names->len;
+    for (guint i = 0; i < n; i++) {
+        const char *t = names->pdata[i];
+        for (const char *sl = strchr(t, '/'); sl; sl = strchr(sl + 1, '/')) {
+            char *par = g_strndup(t, sl - t), *f = tag_fold(par);
+            if (g_hash_table_contains(seen, f)) {
+                g_free(par);
+                g_free(f);
+                continue;
+            }
+            g_hash_table_add(seen, f);
+            g_ptr_array_add(names, par);
+        }
+    }
+    g_hash_table_destroy(seen);
+}
+
 /* Known tags matching seg, best level first; within a level, most used first (so the order is repeatable).
  * *lev gets each one's level (g_free); dups collects other-path tags sharing the typed leaf. */
 static GPtrArray *match_tags(const char *seg, int **lev, GString *dups) {
@@ -3172,7 +3483,9 @@ static GPtrArray *match_tags(const char *seg, int **lev, GString *dups) {
     size_t     fl        = strlen(fseg);
     gboolean   has_slash = strchr(fseg, '/') != NULL, exact_seen = FALSE;
     GPtrArray *names = vocab_sorted(-1);
-    int       *lv    = g_new(int, names->len + 1);
+    if (A.pe && A.pe == A.fentry)
+        add_parents(names);
+    int *lv = g_new(int, names->len + 1);
     for (guint i = 0; i < names->len; i++) {
         char       *fn   = tag_fold(names->pdata[i]);
         const char *leaf = leaf_of(fn);
@@ -3242,7 +3555,7 @@ static void update_matches(const char *txt) {
     pop_close();
     const char *seg = entry_segment(txt);
     if (!*seg) {
-        gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
+        gtk_label_set_text(GTK_LABEL(A.pe_lbl), "");
         return;
     }
     GString *dups = g_string_new(NULL);
@@ -3255,7 +3568,7 @@ static void update_matches(const char *txt) {
         A.m_names = NULL;
         g_free(A.m_lev);
         A.m_lev = NULL;
-        gtk_label_set_text(GTK_LABEL(A.lbl_match), hint);
+        gtk_label_set_text(GTK_LABEL(A.pe_lbl), hint);
         g_free(hint);
         g_string_free(dups, TRUE);
         return;
@@ -3282,7 +3595,7 @@ static void update_matches(const char *txt) {
         g_free(lfe);
         g_free(mk);
     }
-    int ew = gtk_widget_get_allocated_width(A.entry);
+    int ew = gtk_widget_get_allocated_width(A.pe);
     gtk_widget_set_size_request(A.pop_list, ew > 40 ? ew - 20 : -1, -1);
     gtk_widget_show_all(A.pop_list);
     gtk_widget_show(A.pop);
@@ -3301,7 +3614,7 @@ static void update_matches(const char *txt) {
         g_free(hint);
         hint = h2;
     }
-    gtk_label_set_text(GTK_LABEL(A.lbl_match), hint);
+    gtk_label_set_text(GTK_LABEL(A.pe_lbl), hint);
     g_free(hint);
     g_string_free(dups, TRUE);
 }
@@ -3309,7 +3622,7 @@ static void update_matches(const char *txt) {
 /* Up / Down in the entry: move the highlight (opening the list if it was closed). */
 static void pop_move(int d) {
     if (!A.m_names)
-        update_matches(gtk_entry_get_text(GTK_ENTRY(A.entry)));
+        update_matches(gtk_entry_get_text(GTK_ENTRY(A.pe)));
     if (!A.m_names)
         return;
     int shown = (int)(A.m_names->len < POP_ROWS ? A.m_names->len : POP_ROWS);
@@ -3356,7 +3669,7 @@ static char *common_fill(const char *seg) {
 /* After the keystroke has settled (cursor at the end): fill in the rest with the suffix selected. */
 static gboolean complete_idle(gpointer d) {
     A.complete_pending = FALSE;
-    GtkEditable *e     = GTK_EDITABLE(A.entry);
+    GtkEditable *e     = GTK_EDITABLE(A.pe);
     const char  *txt   = gtk_entry_get_text(GTK_ENTRY(e));
     int          len   = (int)g_utf8_strlen(txt, -1);
     gint         s0, s1;
@@ -3385,7 +3698,7 @@ static gboolean complete_idle(gpointer d) {
 /* Add what is in the box. The highlighted match replaces the typed piece; with several matches and none
  * highlighted nothing is added (the hint says so); as_typed skips matching. FALSE if nothing was added. */
 static gboolean entry_accept(gboolean as_typed) {
-    GtkEditable *e   = GTK_EDITABLE(A.entry);
+    GtkEditable *e   = GTK_EDITABLE(A.pe);
     const char  *txt = gtk_entry_get_text(GTK_ENTRY(e));
     if (!*txt)
         return TRUE;
@@ -3396,7 +3709,7 @@ static gboolean entry_accept(gboolean as_typed) {
     char *final = NULL;
     if (!as_typed && A.m_names && A.m_names->len) {
         if (A.m_sel < 0) {
-            gtk_label_set_text(GTK_LABEL(A.lbl_match),
+            gtk_label_set_text(GTK_LABEL(A.pe_lbl),
                                "several tags match: pick one with ↓ or a click, or Shift+Enter to add as typed");
             g_free(base);
             return FALSE;
@@ -3412,8 +3725,11 @@ static gboolean entry_accept(gboolean as_typed) {
     A.entry_guard    = FALSE;
     A.entry_prev_len = 0;
     pop_close();
-    gtk_label_set_text(GTK_LABEL(A.lbl_match), "");
-    tags_add_list(final);
+    gtk_label_set_text(GTK_LABEL(A.pe_lbl), "");
+    if (A.pe == A.fentry)
+        filter_add_list(final);
+    else
+        tags_add_list(final);
     g_free(final);
     g_free(base);
     return TRUE;
@@ -3422,7 +3738,7 @@ static gboolean entry_accept(gboolean as_typed) {
 /* Tab in the entry: accept an inline fill one hierarchy part at a time; else expand the highlighted match to its
  * full path; else add the tag and move focus on. */
 static void entry_tab(void) {
-    GtkEditable *e   = GTK_EDITABLE(A.entry);
+    GtkEditable *e   = GTK_EDITABLE(A.pe);
     const char  *txt = gtk_entry_get_text(GTK_ENTRY(e));
     gint         s0, s1;
     if (!gtk_editable_get_selection_bounds(e, &s0, &s1)) {
@@ -3443,7 +3759,10 @@ static void entry_tab(void) {
         }
         if (*txt && !entry_accept(FALSE))
             return;
-        gtk_widget_child_focus(A.win, GTK_DIR_TAB_FORWARD);
+        if (A.pe == A.fentry)
+            focus_main();
+        else
+            gtk_widget_child_focus(A.win, GTK_DIR_TAB_FORWARD);
         return;
     }
     glong       off   = s0;
@@ -3464,9 +3783,21 @@ static void entry_tab(void) {
     }
 }
 
+/* An entry with the tag drop-down got focus: the drop-down now serves it. */
+static gboolean on_entry_focus_in(GtkWidget *w, GdkEvent *ev, gpointer d) {
+    if (A.pe != w) {
+        pop_close();
+        A.pe     = w;
+        A.pe_lbl = d;
+        gtk_popover_set_relative_to(GTK_POPOVER(A.pop), w);
+    }
+    A.entry_prev_len = (int)g_utf8_strlen(gtk_entry_get_text(GTK_ENTRY(w)), -1);
+    return FALSE;
+}
+
 /* Typing: match the piece being typed; when text was added, schedule the inline fill. */
 static void on_entry_changed(GtkEditable *e, gpointer d) {
-    if (A.entry_guard)
+    if (A.entry_guard || GTK_WIDGET(e) != A.pe)
         return;
     const char *txt  = gtk_entry_get_text(GTK_ENTRY(e));
     int         len  = (int)g_utf8_strlen(txt, -1);
@@ -3496,19 +3827,19 @@ static void on_pop_row(GtkListBox *l, GtkListBoxRow *row, gpointer d) {
         return;
     A.m_sel = gtk_list_box_row_get_index(row);
     entry_accept(FALSE);
-    gtk_widget_grab_focus(A.entry);
+    gtk_widget_grab_focus(A.pe);
 }
 
 /* Prev / Next buttons. */
 static void on_prev(GtkButton *b, gpointer d) {
     if (A.grid_mode)
-        grid_move(A.cur - 1, FALSE);
+        grid_move(neigh(A.cur, -1), FALSE);
     else
         show_photo(A.cur - 1);
 }
 static void on_next(GtkButton *b, gpointer d) {
     if (A.grid_mode)
-        grid_move(A.cur + 1, FALSE);
+        grid_move(neigh(A.cur, 1), FALSE);
     else
         show_photo(A.cur + 1);
 }
@@ -3520,7 +3851,7 @@ static void save_cache_ui(void) {
         status("tag cache: %s", err);
 }
 
-/* Background thread: read every photo's tags into the vocabulary, lowest CPU and I/O priority. */
+/* Background thread: read every photo's tags and date (vocabulary, filter, date grouping); lowest priority. */
 static gpointer scan_thread(gpointer d) {
     lowprio_thread(1);
     GPtrArray *t        = g_ptr_array_new_with_free_func(g_free);
@@ -3531,15 +3862,17 @@ static gpointer scan_thread(gpointer d) {
             break;
         }
         g_ptr_array_set_size(t, 0);
-        xmp_read_tags(A.pl->paths[i], t);
-        tags_split_commas(t);
-        for (guint j = 0; j < t->len; j++) {
-            char *c = tag_normalize(t->pdata[j]);
-            if (c) {
-                vocab_add(c);
-                g_free(c);
-            }
-        }
+        const char *path = A.pl->paths[i];
+        Info       *in   = info_read(path, t);
+        g_mutex_lock(&A.info_lock);
+        gboolean newer = g_hash_table_contains(A.info, path); /* saved meanwhile: that entry is fresher */
+        if (!newer)
+            g_hash_table_replace(A.info, g_strdup(path), in);
+        g_mutex_unlock(&A.info_lock);
+        if (newer)
+            info_free(in);
+        for (guint j = 0; j < t->len; j++)
+            vocab_add(t->pdata[j]);
         g_atomic_int_set(&A.scan_pos, (gint)i + 1);
     }
     g_ptr_array_free(t, TRUE);
@@ -3596,8 +3929,10 @@ static gpointer job_thread(gpointer p) {
                         vocab_remove(j->removes->pdata[b]);
             }
         }
-        if (rc > 0)
+        if (rc > 0) {
             g_atomic_int_inc(&j->changed);
+            info_refresh(A.pl->paths[j->kind == 0 ? k : g_array_index(j->idx, long, k)]);
+        }
         if (rc < 0)
             g_atomic_int_inc(&j->failed);
         g_atomic_int_set(&j->done, (gint)k + 1);
@@ -3730,14 +4065,9 @@ static void start_rename(const char *oldname, const char *newname) {
 static void do_quit(void) {
     flush();
     g_atomic_int_set(&A.scan_cancel, 1);
-    g_atomic_int_set(&A.date_cancel, 1);
     if (A.scan_thr) {
         g_thread_join(A.scan_thr);
         A.scan_thr = NULL;
-    }
-    if (A.date_thr) {
-        g_thread_join(A.date_thr);
-        A.date_thr = NULL;
     }
     save_cache_ui();
     gtk_main_quit();
@@ -3822,13 +4152,14 @@ static gboolean tick(gpointer d) {
         }
     }
 
-    if (A.date_thr && g_atomic_int_get(&A.date_done) && !A.date_applied) {
-        A.date_applied = TRUE;
-        g_thread_join(A.date_thr);
-        A.date_thr = NULL;
-        if (A.date_sort) {
+    if (g_atomic_int_get(&A.scan_done) && !A.index_applied) {
+        A.index_applied = TRUE;
+        if (A.date_sort || filter_on()) {
+            A.filt_dirty = filter_on();
             regroup();
-            status("photo dates read; grid grouped by date");
+            if (A.grid_mode && filter_on())
+                grid_fix_cursor();
+            filter_count();
         }
     }
     int pos = g_atomic_int_get(&A.scan_pos), nt = vocab_used();
@@ -3846,8 +4177,8 @@ static gboolean tick(gpointer d) {
             build_suggestions();
         }
     }
-    if (A.date_thr && A.date_sort) {
-        char *t = g_strdup_printf("reading dates %d / %zu  \u00B7  %s", g_atomic_int_get(&A.date_pos), A.pl->n, s);
+    if (A.date_sort && A.grid_mode && !g_atomic_int_get(&A.scan_done)) {
+        char *t = g_strdup_printf("grid groups by date when indexing is done  \u00B7  %s", s);
         g_free(s);
         s = t;
     }
@@ -3936,8 +4267,10 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     A.gsize      = 140;
     A.anchor     = -1;
     A.sel        = g_malloc0(pl->n);
-    A.dates      = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-    g_mutex_init(&A.dates_lock);
+    A.info       = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, info_free);
+    g_mutex_init(&A.info_lock);
+    A.filt      = g_ptr_array_new_with_free_func(g_free);
+    A.date_sort = TRUE;
     tagcache    = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
     A.collapsed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     A.cache     = cache_new(pl);
@@ -4012,7 +4345,57 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     g_signal_connect_swapped(A.gadj, "value-changed", G_CALLBACK(gtk_widget_queue_draw), A.grid_area);
     gtk_box_pack_start(GTK_BOX(gbox), A.grid_area, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(gbox), gtk_scrollbar_new(GTK_ORIENTATION_VERTICAL, A.gadj), FALSE, FALSE, 0);
-    gtk_stack_add_named(GTK_STACK(A.stack), gbox, "grid");
+    GtkWidget *gv = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *fb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_container_set_border_width(GTK_CONTAINER(fb), 3);
+    GtkWidget *fl = gtk_label_new("Filter");
+    gtk_style_context_add_class(gtk_widget_get_style_context(fl), "head");
+    gtk_box_pack_start(GTK_BOX(fb), fl, FALSE, FALSE, 0);
+    A.fentry = gtk_entry_new();
+    gtk_entry_set_width_chars(GTK_ENTRY(A.fentry), 24);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(A.fentry), "show photos tagged…  (f)");
+    gtk_widget_set_tooltip_text(
+        A.fentry,
+        "Type a tag and press Enter to filter the grid by it; a parent such as People also "
+        "matches People/anything. Backspace in the empty box removes the last chip, Esc leaves.");
+    gtk_box_pack_start(GTK_BOX(fb), A.fentry, FALSE, FALSE, 0);
+    A.fchips = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_box_pack_start(GTK_BOX(fb), A.fchips, FALSE, FALSE, 0);
+    GtkWidget *fclr = nofocus(gtk_button_new_with_label("Clear  (x)"));
+    gtk_widget_set_tooltip_text(fclr, "Show all photos again");
+    g_signal_connect_swapped(fclr, "clicked", G_CALLBACK(filter_clear), NULL);
+    GtkWidget *fref = nofocus(gtk_button_new_with_label("\u21BB  (r)"));
+    gtk_widget_set_tooltip_text(fref,
+                                "Apply the filter again: photos whose tags you changed since may drop out or come in");
+    g_signal_connect_swapped(fref, "clicked", G_CALLBACK(filter_refresh), NULL);
+    A.btn_fany = nofocus(gtk_toggle_button_new_with_label("match all  (a)"));
+    gtk_widget_set_tooltip_text(A.btn_fany, "Show photos with all of the filter tags, or with any of them");
+    g_signal_connect(A.btn_fany, "toggled", G_CALLBACK(on_fany), NULL);
+    A.btn_funt = nofocus(gtk_toggle_button_new_with_label("untagged  (u)"));
+    gtk_widget_set_tooltip_text(A.btn_funt, "Photos with no tags at all");
+    g_signal_connect(A.btn_funt, "toggled", G_CALLBACK(on_funt), NULL);
+    A.fcount = gtk_label_new("");
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.fcount), "dim");
+    for (GtkWidget **w = (GtkWidget *[]){fclr, fref, A.btn_fany, A.btn_funt, NULL}; *w; w++)
+        gtk_style_context_add_class(gtk_widget_get_style_context(*w), "tiny");
+    gtk_box_pack_end(GTK_BOX(fb), fclr, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(fb), fref, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(fb), A.btn_fany, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(fb), A.btn_funt, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(fb), A.fcount, FALSE, FALSE, 0);
+    A.fhint = gtk_label_new(" ");
+    gtk_label_set_xalign(GTK_LABEL(A.fhint), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(A.fhint), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_margin_start(A.fhint, 6);
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.fhint), "dim");
+    g_signal_connect(A.fentry, "changed", G_CALLBACK(on_entry_changed), NULL);
+    g_signal_connect(A.fentry, "activate", G_CALLBACK(on_entry_activate), NULL);
+    g_signal_connect(A.fentry, "focus-out-event", G_CALLBACK(on_entry_focus_out), NULL);
+    g_signal_connect(A.fentry, "focus-in-event", G_CALLBACK(on_entry_focus_in), A.fhint);
+    gtk_box_pack_start(GTK_BOX(gv), fb, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(gv), A.fhint, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(gv), gbox, TRUE, TRUE, 0);
+    gtk_stack_add_named(GTK_STACK(A.stack), gv, "grid");
     A.thumbs = thumbs_new(pl, grid_ready, NULL);
     gtk_box_pack_start(GTK_BOX(left), A.stack, TRUE, TRUE, 0);
 
@@ -4050,6 +4433,7 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     gtk_widget_set_no_show_all(A.grid_scale, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.grid_scale, FALSE, FALSE, 0);
     A.btn_sort = nofocus(gtk_toggle_button_new_with_label("by date"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_sort), TRUE);
     gtk_widget_set_tooltip_text(A.btn_sort, "Group the grid by photo date, with a divider per day  (s)");
     g_signal_connect(A.btn_sort, "toggled", G_CALLBACK(on_btn_sort), NULL);
     gtk_widget_set_no_show_all(A.btn_sort, TRUE);
@@ -4156,6 +4540,9 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     g_signal_connect(A.pop_list, "row-activated", G_CALLBACK(on_pop_row), NULL);
     gtk_container_add(GTK_CONTAINER(A.pop), A.pop_list);
     g_signal_connect(A.entry, "focus-out-event", G_CALLBACK(on_entry_focus_out), NULL);
+    g_signal_connect(A.entry, "focus-in-event", G_CALLBACK(on_entry_focus_in), A.lbl_match);
+    A.pe     = A.entry;
+    A.pe_lbl = A.lbl_match;
 
     GtkWidget *sh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_box_pack_start(GTK_BOX(sh), heading("SUGGESTED  (keys 1-9, 0)"), FALSE, FALSE, 0);
@@ -4220,7 +4607,8 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
 
     GtkWidget *help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
-        "g grid   s sort grid by date   e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
+        "g grid   in the grid: s by date, f filter, a all/any, u untagged, x clear, r refilter\n"
+        "e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
         "[ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);
     gtk_style_context_add_class(gtk_widget_get_style_context(help), "dim");

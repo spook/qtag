@@ -7,6 +7,10 @@
 /* Read tags into out (g_malloc'd strings, g_free_func set by caller). 0 ok, -1 error. */
 int xmp_read_tags(const char *path, GPtrArray *out);
 
+/* Like xmp_read_tags, also reading photoshop:DateCreated into *date and the EXIF date taken (as in XmpMeta) into
+ * *taken in the same pass (either may be NULL; results are g_malloc'd or stay NULL). 0 ok, -1 error. */
+int xmp_read_index(const char *path, GPtrArray *out, char **date, char **taken);
+
 /* Rewrite the file with exactly these tags (n may be 0). Atomic. 0 ok, -1 error. */
 int xmp_write_tags(const char *path, char **tags, int n, char *err, size_t errlen);
 

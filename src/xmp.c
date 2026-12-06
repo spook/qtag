@@ -273,8 +273,8 @@ void xmp_meta_clear(XmpMeta *m) {
     memset(m, 0, sizeof *m);
 }
 
-/* Read tags from the header segments only; stops at start of scan. */
-int xmp_read_tags(const char *path, GPtrArray *out) {
+/* Read tags (and, when asked, the XMP and EXIF dates) from the header segments in one pass. */
+int xmp_read_index(const char *path, GPtrArray *out, char **date, char **taken) {
     FILE *fp = fopen(path, "rb");
     if (!fp)
         return -1;
@@ -292,14 +292,20 @@ int xmp_read_tags(const char *path, GPtrArray *out) {
         if (len < 2)
             break;
         len -= 2;
-        if (h[1] == 0xE1 && len >= XMP_HDR_LEN) {
+        if (h[1] == 0xE1 && len >= 6 && (date || taken || len >= XMP_HDR_LEN)) {
             unsigned char *d = g_malloc(len);
             if (fread(d, 1, len, fp) != len) {
                 g_free(d);
                 break;
             }
-            if (is_xmp(d, len))
+            if (len >= XMP_HDR_LEN && is_xmp(d, len)) {
                 parse_subject((char *)d + XMP_HDR_LEN, len - XMP_HDR_LEN, out);
+                if (date && !*date)
+                    *date = parse_text((char *)d + XMP_HDR_LEN, len - XMP_HDR_LEN, "photoshop:DateCreated");
+            }
+            else if (taken && !*taken) {
+                *taken = exif_date(d, len);
+            }
             g_free(d);
         }
         else if (fseek(fp, (long)len, SEEK_CUR) != 0) {
@@ -309,6 +315,11 @@ int xmp_read_tags(const char *path, GPtrArray *out) {
 done:
     fclose(fp);
     return rc;
+}
+
+/* Read tags from the header segments only; stops at start of scan. */
+int xmp_read_tags(const char *path, GPtrArray *out) {
+    return xmp_read_index(path, out, NULL, NULL);
 }
 
 /* Build the dc:subject element for these tags (empty string if n == 0). */

@@ -37,7 +37,7 @@ struct Thumbs {
     gint         gen;
     GMutex       omap;      /* guards ord/pos/on */
     long        *ord, *pos; /* display order (position <-> photo index); NULL = file order */
-    long         on;
+    long         on, pn;    /* entries in ord, pos */
     guint64      stamp;
     gsize        bytes;
     void (*ready)(gpointer);
@@ -47,7 +47,7 @@ struct Thumbs {
 /* Display position of photo idx. */
 static long pos_of(Thumbs *t, long idx) {
     g_mutex_lock(&t->omap);
-    long p = t->pos && idx < t->on ? t->pos[idx] : idx;
+    long p = t->pos ? (idx < t->pn ? t->pos[idx] : -1) : idx;
     g_mutex_unlock(&t->omap);
     return p;
 }
@@ -55,7 +55,7 @@ static long pos_of(Thumbs *t, long idx) {
 /* Photo shown at display position p. */
 static long idx_at(Thumbs *t, long p) {
     g_mutex_lock(&t->omap);
-    long i = t->ord && p < t->on ? t->ord[p] : p;
+    long i = t->ord ? (p < t->on ? t->ord[p] : -1) : p;
     g_mutex_unlock(&t->omap);
     return i;
 }
@@ -240,13 +240,14 @@ GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size) {
 }
 
 /* Show the photos in this order from now on: window and read-ahead are then display positions. NULL: file order. */
-void thumbs_set_order(Thumbs *t, const long *ord, const long *pos, long n) {
+void thumbs_set_order(Thumbs *t, const long *ord, long nord, const long *pos, long npos) {
     g_mutex_lock(&t->omap);
     g_free(t->ord);
     g_free(t->pos);
-    t->ord = ord ? g_memdup2(ord, n * sizeof(long)) : NULL;
-    t->pos = pos ? g_memdup2(pos, n * sizeof(long)) : NULL;
-    t->on  = n;
+    t->ord = ord ? g_memdup2(ord, (nord + 1) * sizeof(long)) : NULL;
+    t->pos = pos ? g_memdup2(pos, (npos + 1) * sizeof(long)) : NULL;
+    t->on  = nord;
+    t->pn  = npos;
     g_mutex_unlock(&t->omap);
 }
 
@@ -274,6 +275,8 @@ void thumbs_prefetch(Thumbs *t, long n, long ahead, int size) {
     g_mutex_lock(&t->lock);
     for (long p = from; p <= to; p++) {
         long i = idx_at(t, p);
+        if (i < 0)
+            continue;
         Ent *e = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(i));
         if (e && e->bucket >= want)
             continue;

@@ -19,11 +19,11 @@ Thumbs *thumbs_new(PhotoList *pl, void (*ready)(gpointer), gpointer ud);
 GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size);
 
 /*
- * Photos are shown in the given order (ord: display position -> photo index; pos: the inverse; n entries,
- * copied). thumbs_window and thumbs_prefetch then take display positions; thumbs_get still takes a photo index.
- * NULL for file order.
+ * Photos are shown in the given order (ord: display position -> photo index, nord entries; pos: the inverse,
+ * -1 for photos not shown, npos entries; both copied). thumbs_window and thumbs_prefetch then take display positions;
+ * thumbs_get still takes a photo index. NULL for file order.
  */
-void thumbs_set_order(Thumbs *t, const long *ord, const long *pos, long n);
+void thumbs_set_order(Thumbs *t, const long *ord, long nord, const long *pos, long npos);
 
 /* Photos in lo..hi are the ones on screen: loads for others are dropped, nearest first. */
 void thumbs_window(Thumbs *t, long lo, long hi);

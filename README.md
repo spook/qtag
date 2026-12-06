@@ -166,3 +166,21 @@ divider of their own, "1985" or "1985-06"), else the camera's EXIF date taken. T
 background the first time you switch it on (status bar: "reading dates N / M"; the grid regroups when
 done), then kept until qtag quits. Arrow keys, Home/End, Page Up/Down and Shift-selection follow the
 order shown; the single-photo view and Prev/Next stay in file order. Switch it off again to get file order.
+
+## v0.12: grid filter by tag; by date is the default
+
+The grid now opens grouped by date (the **by date** button or `s` switches to file order). Until the first
+index scan is done the grid is in file order; it regroups when indexing finishes.
+
+The index scan now reads each photo's tags and date in the same pass and keeps them in memory, so the grid
+can be filtered without reading files. The **Filter** bar above the grid:
+
+- Type a tag in the filter box (`f` in the grid) and press Enter; it becomes a chip. It uses the same drop-down
+  as Add Tags, plus whole groups: `People` matches `People` and every `People/...` tag. Case is ignored.
+- Several chips: **match all** (default) or **match any** (`a`). **untagged** (`u`) matches photos with no tags.
+- Click a chip's × (or Backspace in the empty box) to remove it; **Clear** (`x`) shows everything again.
+- "212 of 100000 shown" beside it. Arrow keys, Ctrl+A and set editing work on the photos shown.
+- The filter is worked out when you change it, not after every edit, so photos do not vanish while you tag
+  them; **↻** (`r`) applies it again. Photos not indexed yet do not match; the filter is reapplied when
+  indexing finishes.
+- The single-photo view and its Prev/Next still go through all photos in file order.

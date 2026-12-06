@@ -18,20 +18,32 @@ static int by_date(const void *a, const void *b, void *d) {
 }
 
 /* Build the layout. */
-void layout_build(Layout *L, long n, int cols, int ch, int divh, const long long *dkey) {
+void layout_build(Layout          *L,
+                  long             total,
+                  const long      *subset,
+                  long             n,
+                  int              cols,
+                  int              ch,
+                  int              divh,
+                  const long long *dkey) {
     memset(L, 0, sizeof *L);
     if (cols < 1)
         cols = 1;
+    if (!subset)
+        n = total;
     L->n      = n;
+    L->total  = total;
     L->ord    = malloc((n + 1) * sizeof(long));
-    L->pos    = malloc((n + 1) * sizeof(long));
+    L->pos    = malloc((total + 1) * sizeof(long));
     L->col    = malloc((n + 1) * sizeof(int));
     L->row    = malloc((n + 1) * sizeof(long));
     L->rstart = malloc((n + 1) * sizeof(long));
     L->rcount = malloc((n + 1) * sizeof(long));
     L->ry     = malloc((n + 1) * sizeof(long));
     for (long i = 0; i < n; i++)
-        L->ord[i] = i;
+        L->ord[i] = subset ? subset[i] : i;
+    for (long i = 0; i < total; i++)
+        L->pos[i] = -1;
     if (dkey)
         qsort_r(L->ord, n, sizeof(long), by_date, (void *)dkey);
     for (long p = 0; p < n; p++)
@@ -123,6 +135,8 @@ void layout_visible(const Layout *L, int ch, double y0, double y1, long *lo, lon
 long layout_vmove(const Layout *L, long p, long rows) {
     if (L->n == 0)
         return p;
+    if (p < 0)
+        return L->n ? 0 : p;
     long r = L->row[p] + rows;
     if (r < 0)
         r = 0;
