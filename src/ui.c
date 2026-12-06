@@ -5389,6 +5389,14 @@ static gboolean first_show(gpointer start) {
     return G_SOURCE_REMOVE;
 }
 
+/* A thin line between sections of the tag panel. */
+static GtkWidget* divider(void) {
+    GtkWidget* d = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_widget_set_margin_top(d, 4);
+    gtk_widget_set_margin_bottom(d, 4);
+    return d;
+}
+
 /* Section heading label. */
 static GtkWidget* heading(const char* t) {
     GtkWidget* l = gtk_label_new(t);
@@ -5829,6 +5837,7 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_start(GTK_BOX(panel), hrow, FALSE, FALSE, 0);
     A.cur_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_box_pack_start(GTK_BOX(panel), A.cur_box, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(panel), divider(), FALSE, FALSE, 0); /* what is on the photo ends here */
 
     GtkWidget* add_head = heading("ADD TAGS  ( / or t or Enter to focus; Tab completes one part )");
     ro_dim(add_head);
@@ -5846,6 +5855,7 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.entry, "changed", G_CALLBACK(on_entry_changed), NULL);
     g_signal_connect(A.entry, "activate", G_CALLBACK(on_entry_activate), NULL);
     gtk_box_pack_start(GTK_BOX(panel), A.entry, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(panel), divider(), FALSE, FALSE, 0); /* what you can add starts below */
     A.m_sel = -1;
     A.pop   = gtk_popover_new(A.entry);
     gtk_popover_set_modal(GTK_POPOVER(A.pop), FALSE);

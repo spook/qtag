@@ -340,3 +340,5 @@ dimmed: Add Tags, RECENT, SUGGESTED, Clear all / Undo / Reset, rotate, Fix, Dele
 tags show as plain labels (no ✕), the date and comment boxes can be read and selected but not edited, the
 title says "(read-only)", and keys that would change something say so in the status bar instead. Every write
 path also refuses in the code, not just in the controls. `-r` cannot be combined with `--split-commas`.
+- 0.17.1: thin divider lines in the tag panel, under the photo's own tags and under the Add Tags box, so what is on
+  the photo now is clearly separate from what you can add.
