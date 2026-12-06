@@ -23,9 +23,9 @@ static void usage(void) {
         "\n"
         "Mandatory arguments to long options are mandatory for short options too.\n"
         "  -n, --no-recurse      browse only the photos in DIR itself, not its subdirectories\n"
-        "      --cache=FILE      keep the photo index in FILE instead of DIR/qtag-index.csv\n"
+        "  -k, --cache=FILE      keep the photo index in FILE instead of DIR/qtag-index.csv\n"
         "      --no-cache        do not read or write a photo index\n"
-        "      --config=FILE     read the tagging policy from FILE\n"
+        "  -c, --config=FILE     read the tagging policy from FILE\n"
         "      --no-policy       do not enforce the tagging policy this session\n"
         "      --check           report tags that break the tagging policy or are untidy,\n"
         "                          then exit (nothing is changed)\n"
@@ -46,11 +46,13 @@ static void usage(void) {
         stdout);
 }
 
-/* Value of --opt=VALUE or --opt VALUE (advancing *i); NULL if argv[*i] is not that option. */
+/* Value of --opt=VALUE, --opt VALUE, -o VALUE or -oVALUE (advancing *i); NULL if argv[*i] is not that option. */
 static const char *opt_value(int argc, char **argv, int *i, const char *opt) {
     size_t n = strlen(opt);
     if (strncmp(argv[*i], opt, n))
         return NULL;
+    if (opt[1] != '-' && argv[*i][n]) /* short option with the value attached: -kFILE */
+        return argv[*i] + n;
     if (argv[*i][n] == '=')
         return argv[*i] + n + 1;
     if (argv[*i][n] == 0 && *i + 1 < argc)
@@ -78,9 +80,9 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(a, "--"))
             only_args = 1;
-        else if ((v = opt_value(argc, argv, &i, "--cache")))
+        else if ((v = opt_value(argc, argv, &i, "--cache")) || (v = opt_value(argc, argv, &i, "-k")))
             cache_opt = v;
-        else if ((v = opt_value(argc, argv, &i, "--config")))
+        else if ((v = opt_value(argc, argv, &i, "--config")) || (v = opt_value(argc, argv, &i, "-c")))
             config_opt = v;
         else if (!strcmp(a, "--no-policy"))
             no_policy = 1;

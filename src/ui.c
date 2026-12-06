@@ -28,7 +28,7 @@
 
 #define NSUG     60  /* suggestion buttons */
 #define NREC     16  /* recently used tags shown */
-#define MINCOLS  3   /* tag columns at the least */
+#define MINCOLS  2   /* tag columns at the least (3 from about 510 px of panel) */
 #define COLW     170 /* about this many px per tag column */
 #define PREFETCH 3   /* photos prefetched ahead */
 #define ZOOM_MAX 16.0
@@ -2987,7 +2987,7 @@ static void render_fchips(void) {
 /* match all / match any. */
 static void on_fany(GtkToggleButton *b, gpointer d) {
     A.filt_any = gtk_toggle_button_get_active(b);
-    gtk_button_set_label(GTK_BUTTON(b), A.filt_any ? "match any  (a)" : "match all  (a)");
+    gtk_button_set_label(GTK_BUTTON(b), A.filt_any ? "any" : "all");
     if (A.filt && A.filt->len + (A.filt_untagged ? 1 : 0) > 1)
         filter_changed();
 }
@@ -5020,6 +5020,15 @@ static void request_quit(void) {
     do_quit();
 }
 
+/* A click that nothing else took (the window's background, a label, an empty part of a bar): keyboard focus
+ * leaves a text box and goes back to the photo or grid, so the single-key shortcuts work again. */
+static gboolean on_win_press(GtkWidget *w, GdkEventButton *e, gpointer d) {
+    GtkWidget *f = gtk_window_get_focus(GTK_WINDOW(A.win));
+    if (f && (f == A.comment_view || f == A.date_entry || f == A.entry || f == A.fentry))
+        focus_main();
+    return FALSE;
+}
+
 /* Window close button. */
 static gboolean on_delete(GtkWidget *w, GdkEvent *e, gpointer d) {
     request_quit();
@@ -5125,6 +5134,29 @@ static GtkWidget *heading(const char *t) {
     gtk_widget_set_halign(l, GTK_ALIGN_START);
     gtk_style_context_add_class(gtk_widget_get_style_context(l), "head");
     return l;
+}
+
+/* A bar of button groups that wraps onto more rows when the window is narrow. */
+static GtkWidget *wrap_bar(void) {
+    GtkWidget *f = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(f), GTK_SELECTION_NONE);
+    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(f), FALSE);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(f), 1);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(f), 3);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(f), 8);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(f), 2);
+    gtk_widget_set_can_focus(f, FALSE);
+    return f;
+}
+
+/* Add a group to a wrap_bar, aligned within its share of the row (it takes spare room when expand). */
+static void wrap_add(GtkWidget *bar, GtkWidget *group, GtkAlign align, gboolean expand) {
+    gtk_container_add(GTK_CONTAINER(bar), group);
+    GtkWidget *c = gtk_widget_get_parent(group);
+    gtk_widget_set_can_focus(c, FALSE);
+    gtk_widget_set_halign(c, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(c, expand);
+    gtk_widget_set_halign(group, align);
 }
 
 /* A flow box for chips or suggestion buttons. */
@@ -5260,6 +5292,9 @@ int ui_run(PhotoList  *pl,
     g_signal_connect(A.win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
     g_signal_connect(A.win, "delete-event", G_CALLBACK(on_delete), NULL);
     g_signal_connect(A.win, "key-press-event", G_CALLBACK(on_key), NULL);
+    gtk_widget_add_events(A.win, GDK_BUTTON_PRESS_MASK);
+    g_signal_connect(A.win, "button-press-event", G_CALLBACK(on_win_press), NULL);
+    gtk_widget_set_size_request(A.win, 640, -1); /* the narrowest window; the panels wrap to fit */
 
     GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     A.paned          = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
@@ -5321,44 +5356,56 @@ int ui_run(PhotoList  *pl,
     g_signal_connect_swapped(A.gadj, "value-changed", G_CALLBACK(gtk_widget_queue_draw), A.grid_area);
     gtk_box_pack_start(GTK_BOX(gbox), A.grid_area, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(gbox), gtk_scrollbar_new(GTK_ORIENTATION_VERTICAL, A.gadj), FALSE, FALSE, 0);
-    GtkWidget *gv = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    GtkWidget *fb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *gv  = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *fb  = wrap_bar();
+    GtkWidget *fb1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6); /* label, box, chips */
+    GtkWidget *fb2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6); /* count and buttons */
     gtk_container_set_border_width(GTK_CONTAINER(fb), 3);
     GtkWidget *fl = gtk_label_new("Filter");
     gtk_style_context_add_class(gtk_widget_get_style_context(fl), "head");
-    gtk_box_pack_start(GTK_BOX(fb), fl, FALSE, FALSE, 0);
+    g_object_ref_sink(fl); /* not shown: the box says what it is */
+    g_object_unref(fl);
     A.fentry = gtk_entry_new();
-    gtk_entry_set_width_chars(GTK_ENTRY(A.fentry), 24);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(A.fentry), "show photos tagged…  (f)");
+    gtk_entry_set_width_chars(GTK_ENTRY(A.fentry), 10);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(A.fentry), "filter by tag  (f)");
     gtk_widget_set_tooltip_text(
         A.fentry,
         "Type a tag and press Enter to filter the grid by it; a parent such as People also "
         "matches People/anything. Backspace in the empty box removes the last chip, Esc leaves.");
-    gtk_box_pack_start(GTK_BOX(fb), A.fentry, FALSE, FALSE, 0);
-    A.fchips = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    gtk_box_pack_start(GTK_BOX(fb), A.fchips, FALSE, FALSE, 0);
-    GtkWidget *fclr = nofocus(gtk_button_new_with_label("Clear  (x)"));
-    gtk_widget_set_tooltip_text(fclr, "Show all photos again");
+    gtk_box_pack_start(GTK_BOX(fb1), A.fentry, FALSE, FALSE, 0);
+    A.fchips        = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *fcsc = gtk_scrolled_window_new(NULL, NULL); /* many chips scroll instead of widening the window */
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(fcsc), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(fcsc), TRUE);
+    gtk_widget_set_can_focus(fcsc, FALSE);
+    gtk_container_add(GTK_CONTAINER(fcsc), A.fchips);
+    gtk_box_pack_start(GTK_BOX(fb1), fcsc, TRUE, TRUE, 0);
+    GtkWidget *fclr = nofocus(gtk_button_new_with_label("Clear"));
+    gtk_widget_set_tooltip_text(fclr, "Show all photos again  (x)");
     g_signal_connect_swapped(fclr, "clicked", G_CALLBACK(filter_clear), NULL);
-    GtkWidget *fref = nofocus(gtk_button_new_with_label("\u21BB  (r)"));
-    gtk_widget_set_tooltip_text(fref,
-                                "Apply the filter again: photos whose tags you changed since may drop out or come in");
+    GtkWidget *fref = nofocus(gtk_button_new_with_label("\u21BB"));
+    gtk_widget_set_tooltip_text(
+        fref,
+        "Apply the filter again: photos whose tags you changed since may drop out or come in  (r)");
     g_signal_connect_swapped(fref, "clicked", G_CALLBACK(filter_refresh), NULL);
-    A.btn_fany = nofocus(gtk_toggle_button_new_with_label("match all  (a)"));
-    gtk_widget_set_tooltip_text(A.btn_fany, "Show photos with all of the filter tags, or with any of them");
+    A.btn_fany = nofocus(gtk_toggle_button_new_with_label("all"));
+    gtk_widget_set_tooltip_text(A.btn_fany, "Show photos with all of the filter tags, or with any of them  (a)");
     g_signal_connect(A.btn_fany, "toggled", G_CALLBACK(on_fany), NULL);
-    A.btn_funt = nofocus(gtk_toggle_button_new_with_label("untagged  (u)"));
-    gtk_widget_set_tooltip_text(A.btn_funt, "Photos with no tags at all");
+    A.btn_funt = nofocus(gtk_toggle_button_new_with_label("untagged"));
+    gtk_widget_set_tooltip_text(A.btn_funt, "Photos with no tags at all  (u)");
     g_signal_connect(A.btn_funt, "toggled", G_CALLBACK(on_funt), NULL);
     A.fcount = gtk_label_new("");
     gtk_style_context_add_class(gtk_widget_get_style_context(A.fcount), "dim");
     for (GtkWidget **w = (GtkWidget *[]){fclr, fref, A.btn_fany, A.btn_funt, NULL}; *w; w++)
         gtk_style_context_add_class(gtk_widget_get_style_context(*w), "tiny");
-    gtk_box_pack_end(GTK_BOX(fb), fclr, FALSE, FALSE, 0);
-    gtk_box_pack_end(GTK_BOX(fb), fref, FALSE, FALSE, 0);
-    gtk_box_pack_end(GTK_BOX(fb), A.btn_fany, FALSE, FALSE, 0);
-    gtk_box_pack_end(GTK_BOX(fb), A.btn_funt, FALSE, FALSE, 0);
-    gtk_box_pack_end(GTK_BOX(fb), A.fcount, FALSE, FALSE, 0);
+    gtk_label_set_ellipsize(GTK_LABEL(A.fcount), PANGO_ELLIPSIZE_END);
+    gtk_box_pack_start(GTK_BOX(fb2), A.fcount, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(fb2), A.btn_funt, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(fb2), A.btn_fany, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(fb2), fref, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(fb2), fclr, FALSE, FALSE, 0);
+    wrap_add(fb, fb1, GTK_ALIGN_FILL, TRUE);
+    wrap_add(fb, fb2, GTK_ALIGN_END, FALSE);
     A.fhint = gtk_label_new(" ");
     gtk_label_set_xalign(GTK_LABEL(A.fhint), 0);
     gtk_label_set_ellipsize(GTK_LABEL(A.fhint), PANGO_ELLIPSIZE_END);
@@ -5376,7 +5423,7 @@ int ui_run(PhotoList  *pl,
     gtk_box_pack_start(GTK_BOX(left), A.stack, TRUE, TRUE, 0);
 
     /* bottom row: position + size slider | Prev Next centred | Restore, Delete */
-    GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *nav = wrap_bar();
     gtk_container_set_border_width(GTK_CONTAINER(nav), 3);
     GtkWidget *navl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     A.lbl_info      = gtk_label_new("");
@@ -5423,7 +5470,7 @@ int ui_run(PhotoList  *pl,
     A.grid_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 64, 512, 8);
     gtk_scale_set_draw_value(GTK_SCALE(A.grid_scale), FALSE);
     gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize);
-    gtk_widget_set_size_request(A.grid_scale, 180, -1);
+    gtk_widget_set_size_request(A.grid_scale, 110, -1);
     gtk_widget_set_can_focus(A.grid_scale, FALSE);
     gtk_widget_set_tooltip_text(A.grid_scale, "Thumbnail size  (Ctrl+wheel, + -)");
     g_signal_connect(A.grid_scale, "value-changed", G_CALLBACK(on_gsize), NULL);
@@ -5435,7 +5482,7 @@ int ui_run(PhotoList  *pl,
     g_signal_connect(A.btn_sort, "toggled", G_CALLBACK(on_btn_sort), NULL);
     gtk_widget_set_no_show_all(A.btn_sort, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.btn_sort, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(nav), navl, FALSE, FALSE, 0);
+    wrap_add(nav, navl, GTK_ALIGN_START, TRUE);
     GtkWidget *navc = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget *bp = A.btn_prev = nofocus(gtk_button_new_with_label("◀ Prev"));
     GtkWidget *bn = A.btn_next = nofocus(gtk_button_new_with_label("Next ▶"));
@@ -5443,7 +5490,7 @@ int ui_run(PhotoList  *pl,
     g_signal_connect(bn, "clicked", G_CALLBACK(on_next), NULL);
     gtk_box_pack_start(GTK_BOX(navc), bp, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(navc), bn, FALSE, FALSE, 0);
-    gtk_box_set_center_widget(GTK_BOX(nav), navc);
+    wrap_add(nav, navc, GTK_ALIGN_CENTER, TRUE);
     GtkWidget *navr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     A.btn_restore   = nofocus(gtk_button_new_with_label("Restore (0)"));
     gtk_widget_set_tooltip_text(A.btn_restore, "Put back every photo deleted during this run");
@@ -5455,7 +5502,7 @@ int ui_run(PhotoList  *pl,
     g_signal_connect_swapped(A.btn_delete, "clicked", G_CALLBACK(delete_photos), NULL);
     gtk_box_pack_start(GTK_BOX(navr), A.btn_restore, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(navr), A.btn_delete, FALSE, FALSE, 0);
-    gtk_box_pack_end(GTK_BOX(nav), navr, FALSE, FALSE, 0);
+    wrap_add(nav, navr, GTK_ALIGN_END, TRUE);
     gtk_box_pack_start(GTK_BOX(left), nav, FALSE, FALSE, 0);
 
     /* right: collapse tab on the divider, then tags pane over details pane */
@@ -5522,6 +5569,7 @@ int ui_run(PhotoList  *pl,
     gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_match), "dim");
     gtk_box_pack_start(GTK_BOX(panel), A.lbl_match, FALSE, FALSE, 0);
     A.entry = gtk_entry_new();
+    gtk_entry_set_width_chars(GTK_ENTRY(A.entry), 8); /* grows with the panel; small minimum */
     gtk_entry_set_placeholder_text(GTK_ENTRY(A.entry), "tag, Group/Sub/Tag, or several separated by commas");
     g_signal_connect(A.entry, "changed", G_CALLBACK(on_entry_changed), NULL);
     g_signal_connect(A.entry, "activate", G_CALLBACK(on_entry_activate), NULL);
@@ -5582,12 +5630,14 @@ int ui_run(PhotoList  *pl,
     gtk_paned_set_position(GTK_PANED(vp), 560);
     gtk_box_pack_start(GTK_BOX(det), heading("DETAILS  (d: date, m: comment)"), FALSE, FALSE, 0);
     A.lbl_taken = gtk_label_new("");
+    gtk_label_set_line_wrap(GTK_LABEL(A.lbl_taken), TRUE);
     gtk_label_set_xalign(GTK_LABEL(A.lbl_taken), 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_taken), "dim");
     gtk_box_pack_start(GTK_BOX(det), A.lbl_taken, FALSE, FALSE, 0);
     GtkWidget *drow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_pack_start(GTK_BOX(drow), gtk_label_new("Date"), FALSE, FALSE, 0);
     A.date_entry = gtk_entry_new();
+    gtk_entry_set_width_chars(GTK_ENTRY(A.date_entry), 8);
     gtk_entry_set_placeholder_text(GTK_ENTRY(A.date_entry), "YYYY, YYYY-MM or YYYY-MM-DD");
     g_signal_connect(A.date_entry, "changed", G_CALLBACK(on_meta_changed), NULL);
     g_signal_connect(A.date_entry, "activate", G_CALLBACK(on_date_activate), NULL);

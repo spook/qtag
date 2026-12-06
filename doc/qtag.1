@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.16.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.16.1" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view JPEG photos and tag them, with the tags stored in the photos
 .SH SYNOPSIS
@@ -39,7 +39,7 @@ Browse only the photos in
 .I DIR
 itself, not its subdirectories.
 .TP
-.BR \-\-cache =\fIFILE\fR
+.BR \-k ", " \-\-cache =\fIFILE\fR
 Keep the photo index in
 .I FILE
 instead of
@@ -48,7 +48,7 @@ instead of
 .B \-\-no\-cache
 Do not read or write a photo index; every photo is read at startup.
 .TP
-.BR \-\-config =\fIFILE\fR
+.BR \-c ", " \-\-config =\fIFILE\fR
 Read the tagging policy from
 .IR FILE ;
 see

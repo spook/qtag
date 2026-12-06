@@ -4,15 +4,29 @@ Quick photo tagger for Linux: view a photo, toggle or type tags, move on.
 Built for tagging 100k photos fast, with mouse and keyboard together.
 Tags are stored inside the photos (embedded XMP `dc:subject`); there is no database.
 
-Status: first usable version (JPEG only).
+Status: in daily use (JPEG only). The version history is below.
 
 ## Build and run
-Needs `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev`.
 
+Debian / Ubuntu package names:
+
+| Needed for | Packages |
+|---|---|
+| building | `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev` |
+| running | `libgtk-3-0 libjpeg-turbo8` (pulled in by the above), and `libjpeg-turbo-progs` (`jpegtran`, used by the rotate buttons and keys) |
+| `make test` | `perl` (`prove`, in a default install), `libimage-exiftool-perl` (`exiftool`), `groff-base` (the man page checks); tests skip what is missing |
+| working on the source | `clang-format` (the source is formatted with it), `xvfb` if you want to try the window without a display |
+
+    sudo apt install build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libjpeg-turbo-progs
+    sudo apt install libimage-exiftool-perl groff-base      # only for make test
     make
+    make test
+
     ./qtag [DIR | photo.jpg]     # recursive; a photo starts on that photo
     ./qtag --no-recurse [DIR]    # only the JPEGs in DIR itself (-n)
-    make test
+    ./qtag --help                # all options; man -l doc/qtag.1 for everything
+
+Deleting moves photos to the desktop Trash through GIO, so it needs no extra package on a normal desktop.
 
 ## Keys and mouse
 | Action | Keys / mouse |
@@ -300,3 +314,12 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
   names are shortened with "…" when space is tight (the tooltip has the whole name). The key help and the
   comment box wrap, and long status messages are cut short (hover for the whole message). The **columns**
   button and the `c` key are gone.
+
+## v0.16.1: narrower window, focus, short options
+
+- The window can be as narrow as 640 px in both the photo and the grid view: the bottom bar and the grid's filter
+  bar wrap onto more rows, the thumbnail slider is shorter, the filter box and buttons have shorter labels, and
+  suggestions drop to 2 columns (3 from about 510 px of panel). The old fixed 3-column minimum is gone.
+- A click on the window's background (or any label or empty part of a bar) takes keyboard focus out of the date,
+  comment and tag boxes and back to the photo or grid, so the single-key shortcuts work again.
+- `-k FILE` is short for `--cache=FILE`, `-c FILE` for `--config=FILE` (`-kFILE` works too).
