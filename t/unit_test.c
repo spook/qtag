@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../src/index.h"
 #include "../src/layout.h"
 #include "../src/tagfile.h"
 #include "../src/tagname.h"
@@ -186,6 +187,61 @@ int main(void) {
         layout_build(&L, 0, NULL, 0, 3, 100, 30, NULL);
         ok(L.nrows == 0 && layout_vmove(&L, 0, 1) == 0, "empty layout");
         layout_free(&L);
+    }
+
+    /* index file */
+    {
+        GString *g = g_string_new(NULL);
+        index_csv_put(g, "a b/c.jpg");
+        g_string_append_c(g, ',');
+        index_csv_put(g, "x,\"y\".jpg");
+        g_string_append_c(g, ',');
+        index_csv_put(g, " lead");
+        ok(!strcmp(g->str, "a b/c.jpg,\"x,\"\"y\"\".jpg\",\" lead\""), "csv quoting only when needed");
+        GPtrArray *f = index_csv_split(g->str);
+        ok(f && f->len == 3 && !strcmp(f->pdata[1], "x,\"y\".jpg") && !strcmp(f->pdata[2], " lead"),
+           "csv split round trip");
+        g_ptr_array_free(f, TRUE);
+        ok(index_csv_split("\"open,") == NULL && index_csv_split("\"a\"b") == NULL, "csv rejects bad quoting");
+        g_string_free(g, TRUE);
+
+        char ipath[] = "/tmp/qtag-index-XXXXXX";
+        int  ifd     = g_mkstemp(ipath);
+        close(ifd);
+        GPtrArray *rows = g_ptr_array_new_with_free_func(index_row_free);
+        IndexRow  *r    = g_new0(IndexRow, 1);
+        r->path         = g_strdup("sub dir/a, b.jpg");
+        r->size         = 123;
+        r->stamp        = g_strdup("1733420000.000000001");
+        r->date         = g_strdup("1985-06");
+        char *tg[]      = {"People/Jane Doe", "barn", NULL};
+        r->tags         = g_strdupv(tg);
+        g_ptr_array_add(rows, r);
+        char ierr[100] = "";
+        ok(index_save(ipath, rows, ierr, sizeof ierr) == 0, "index save");
+        char *itxt = NULL;
+        g_file_get_contents(ipath, &itxt, NULL, NULL);
+        ok(strstr(itxt, "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n") != NULL,
+           "index line is plain CSV");
+        g_free(itxt);
+        g_file_set_contents(
+            ipath,
+            "# comment\n\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n"
+            "nofields\nb.jpg,-5,1,\nc.jpg,7,1.2,\n",
+            -1,
+            NULL);
+        int         bad = 0;
+        GHashTable *t   = index_load(ipath, &bad);
+        IndexRow   *a   = t ? g_hash_table_lookup(t, "sub dir/a, b.jpg") : NULL;
+        IndexRow   *cr  = t ? g_hash_table_lookup(t, "c.jpg") : NULL;
+        ok(a && a->size == 123 && !strcmp(a->date, "1985-06") && g_strv_length(a->tags) == 2 &&
+               !strcmp(a->tags[1], "barn"),
+           "index load");
+        ok(cr && !*cr->date && g_strv_length(cr->tags) == 0 && bad == 2, "index load: no tags, bad lines skipped");
+        g_hash_table_destroy(t);
+        g_ptr_array_free(rows, TRUE);
+        unlink(ipath);
+        ok(index_load("/nonexistent/qtag-index.csv", NULL) == NULL, "missing index file");
     }
 
     printf("1..%d\n", tests);

@@ -2,21 +2,24 @@
 #define _GNU_SOURCE
 #include "ui.h"
 
+#include <glib-unix.h>
 #include <glib/gstdio.h>
 #include <gtk/gtk.h>
 #include <math.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
 #include "cache.h"
+#include "fix.h"
+#include "index.h"
 #include "jpeg.h"
 #include "layout.h"
 #include "lowprio.h"
 #include "orient.h"
 #include "retag.h"
-#include "tagfile.h"
 #include "tagname.h"
 #include "thumbs.h"
 #include "version.h"
@@ -35,12 +38,17 @@ typedef struct {
     int   gen;
 } RenameRec;
 
+/* A queued operation. */
+enum { JOB_RENAME, JOB_SET, JOB_DELETE };
 typedef struct Job {
-    int        kind;      /* 0: rename everywhere, 1: add/remove tags on the selected photos */
+    int        kind;
     char      *old, *new; /* rename */
-    char      *desc;      /* progress text */
-    GArray    *idx;       /* kind 1: photos (long) */
+    int        gen;       /* rename: its RenameRec generation */
+    char      *desc;      /* what it does, for the status bar and the queue window */
+    GPtrArray *paths;     /* the photos it works on (copies; a rename takes all photos when it starts) */
     GPtrArray *adds, *removes;
+    guint8    *ok; /* delete: which files went to the Trash */
+    char      *first_err;
     long       total;
     GThread   *th;
     gint       done, changed, failed, cancel, finished;
@@ -62,7 +70,12 @@ typedef struct {
     PhotoList  *pl;
     long        cur;
     Cache      *cache;
-    const char *cache_path;
+    const char *cache_path; /* index file, or NULL */
+    const char *root;       /* the browsed directory */
+    size_t      rootlen;
+    gboolean    recurse;
+    GHashTable *irows;     /* rows loaded from the index file (read only after startup) */
+    gint        scan_read; /* photos the scan had to read (index line missing or out of date) */
 
     GtkWidget *win, *canvas, *lbl_file, *lbl_info, *lbl_status, *lbl_scan;
     GtkWidget *cur_box, *sug_box, *entry, *lbl_match, *pop, *pop_list;
@@ -130,6 +143,12 @@ typedef struct {
     double     ox, oy;  /* top-left of the image in canvas coords */
     gboolean   fit_mode;
 
+    /* fix preview: the photo as it is and as it would be */
+    GdkPixbuf  *fix_orig, *fix_new;
+    guint8      fix_lut[3][256];
+    GtkWidget  *fix_box, *btn_fix;
+    GHashTable *fixed; /* paths fixed this run (original in the Trash; Restore swaps it back) */
+
     /* tags of the photo on screen */
     GPtrArray *tags;
     GPtrArray *prev_tags;
@@ -157,12 +176,18 @@ typedef struct {
     gint     scan_cancel;
     GThread *scan_thr;
 
-    /* background tag edit (rename in all photos) */
-    Job       *job;
-    int        rename_gen;
-    GArray    *renames; /* RenameRec */
-    gboolean   quit_pending;
-    GtkWidget *quit_dlg, *quit_lbl;
+    /* operations queue: A.job runs, A.queue waits (first in, first out) */
+    GQueue     *queue;
+    int         queue_gen, queue_dlg_gen;
+    GHashTable *pending_del; /* paths queued for the Trash */
+    int         renames_pending, rename_done_gen, set_jobs;
+    int         sigs;
+    GtkWidget  *btn_queue, *queue_dlg, *queue_box, *queue_prog;
+    Job        *job;
+    int         rename_gen;
+    GArray     *renames; /* RenameRec */
+    gboolean    quit_pending;
+    GtkWidget  *quit_dlg, *quit_lbl;
 } App;
 
 static App         A;
@@ -425,34 +450,30 @@ static void selection_changed(void) {
         A.info_timer = g_timeout_add(120, info_timer_cb, NULL);
 }
 
-/* A set edit job is running: tag edits would race with it. */
+/* A set edit is queued or running: tag edits would race with it. */
 static gboolean busy_set_job(void) {
-    return A.job && !g_atomic_int_get(&A.job->finished) && A.job->kind == 1;
+    return A.set_jobs > 0;
 }
 
-static gboolean job_running(void);
+static void queue_add(Job *j);
+static void queue_dialog(void);
+static void update_trash_buttons(void);
 
 static void recent_note(const char *name);
 /* Add and remove tags on every selected photo, in the background. */
 static void set_apply(GPtrArray *adds, GPtrArray *removes) {
     if ((!adds || !adds->len) && (!removes || !removes->len))
         return;
-    if (job_running()) {
-        status("another tag edit is still running");
-        return;
-    }
     for (guint i = 0; adds && i < adds->len; i++)
         recent_note(adds->pdata[i]);
-    if (A.job)
-        job_finish();
     flush();
-    Job *j  = g_new0(Job, 1);
-    j->kind = 1;
-    j->idx  = g_array_new(FALSE, FALSE, sizeof(long));
+    Job *j   = g_new0(Job, 1);
+    j->kind  = JOB_SET;
+    j->paths = g_ptr_array_new_with_free_func(g_free);
     for (long i = 0; i < (long)A.pl->n; i++)
         if (A.sel[i])
-            g_array_append_val(j->idx, i);
-    j->total   = j->idx->len;
+            g_ptr_array_add(j->paths, g_strdup(A.pl->paths[i]));
+    j->total   = j->paths->len;
     j->adds    = g_ptr_array_new_with_free_func(g_free);
     j->removes = g_ptr_array_new_with_free_func(g_free);
     if (adds)
@@ -461,10 +482,15 @@ static void set_apply(GPtrArray *adds, GPtrArray *removes) {
     if (removes)
         for (guint i = 0; i < removes->len; i++)
             g_ptr_array_add(j->removes, g_strdup(removes->pdata[i]));
-    j->desc = g_strdup_printf("updating %ld selected photos", j->total);
-    A.job   = j;
-    j->th   = g_thread_new("setedit", job_thread, j);
-    status("%s…", j->desc);
+    GString *d = g_string_new(NULL);
+    for (guint i = 0; i < j->adds->len; i++)
+        g_string_append_printf(d, "%s+%s", d->len ? ", " : "", (char *)j->adds->pdata[i]);
+    for (guint i = 0; i < j->removes->len; i++)
+        g_string_append_printf(d, "%s\u2212%s", d->len ? ", " : "", (char *)j->removes->pdata[i]);
+    j->desc = g_strdup_printf("tags %s on %ld photos", d->str, j->total);
+    g_string_free(d, TRUE);
+    A.set_jobs++;
+    queue_add(j);
 }
 
 /* Add (or remove) one tag on the whole set. */
@@ -1471,7 +1497,7 @@ static void refit(void) {
 
 /* Swap in the full-resolution decode when the zoom needs more pixels than the preview has. */
 static void ensure_resolution(void) {
-    if (!A.pb || A.pb_full)
+    if (!A.pb || A.pb_full || A.fix_orig)
         return;
     double have = (double)gdk_pixbuf_get_width(A.pb) / A.ow;
     if (have + 1e-9 >= fmin(A.z, 1.0))
@@ -1609,7 +1635,12 @@ static void update_name_label(void) {
     }
     else {
         char *base = g_path_get_basename(A.pl->paths[A.cur]);
-        gtk_label_set_text(GTK_LABEL(A.lbl_file), A.show_path ? A.pl->paths[A.cur] : base);
+        char *t    = g_strdup_printf(
+            "%s%s",
+            A.show_path ? A.pl->paths[A.cur] : base,
+            g_hash_table_contains(A.pending_del, A.pl->paths[A.cur]) ? "   (queued for the Trash)" : "");
+        gtk_label_set_text(GTK_LABEL(A.lbl_file), t);
+        g_free(t);
         g_free(base);
     }
     gtk_widget_set_tooltip_text(A.lbl_file, sm ? NULL : A.pl->paths[A.cur]);
@@ -1698,11 +1729,6 @@ static void on_date_activate(GtkEntry *e, gpointer d) {
     g_free(n);
 }
 
-/* Is a background edit still running? */
-static gboolean job_running(void) {
-    return A.job && !g_atomic_int_get(&A.job->finished);
-}
-
 /* Photo idx's position text; in the grid also how many are selected. */
 static void update_info_label(void) {
     if (!A.pl->n) {
@@ -1741,8 +1767,8 @@ static void load_photo_data(long idx) {
         status("split comma tags into separate tags");
     }
     /* an edit job may not have reached this file yet: show and later save the new spelling */
-    if (job_running() && A.job->kind == 0) {
-        A.loaded_gen = A.rename_gen - 1;
+    if (A.renames_pending > 0) {
+        A.loaded_gen = A.rename_done_gen;
         apply_renames(A.loaded_gen);
     }
     else {
@@ -1794,10 +1820,12 @@ static void prefetch_around(long idx, int bw, int bh) {
     cache_prefetch(A.cache, idx - 2, bw, bh);
 }
 
+static void fix_reject(void);
 /* Show the photo at idx, saving edits to the one we leave. */
 static void show_photo(long idx) {
     if (idx < 0 || idx >= (long)A.pl->n)
         return;
+    fix_reject();
     int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
     if (bw < 2 || bh < 2)
         return;
@@ -1839,6 +1867,7 @@ static void rotate_photo(int dir) {
         status("ROTATE FAILED: %s", err);
         return;
     }
+    info_refresh(A.pl->paths[A.cur]);
     cache_clear(A.cache);
     if (A.thumbs)
         thumbs_reset(A.thumbs);
@@ -1851,6 +1880,121 @@ static void rotate_photo(int dir) {
     prefetch_around(A.cur, bw, bh);
 }
 
+/* ---- fix: levels + white balance ---- */
+
+/* Normal buttons again after a preview. */
+static void fix_ui(gboolean previewing) {
+    gtk_widget_set_visible(A.fix_box, previewing);
+    gtk_widget_set_visible(A.rot_box, !previewing && !A.grid_mode);
+}
+
+/* Drop the preview, showing the photo as it is. */
+static void fix_reject(void) {
+    if (!A.fix_orig)
+        return;
+    if (A.pb)
+        g_object_unref(A.pb);
+    A.pb = A.fix_orig;
+    g_object_unref(A.fix_new);
+    A.fix_orig = A.fix_new = NULL;
+    fix_ui(FALSE);
+    gtk_widget_queue_draw(A.canvas);
+    status("fix rejected: the photo is unchanged");
+}
+
+/* Show the photo with levels + white balance applied, for Accept / Reject. */
+static void fix_start(void) {
+    if (A.cur < 0 || A.grid_mode || !A.pb || A.fix_orig || no_target())
+        return;
+    if (g_hash_table_contains(A.pending_del, A.pl->paths[A.cur])) {
+        status("this photo is queued for the Trash");
+        return;
+    }
+    GdkPixbuf *pb = A.pb;
+    if (!fix_levels_lut(gdk_pixbuf_read_pixels(pb),
+                        gdk_pixbuf_get_width(pb),
+                        gdk_pixbuf_get_height(pb),
+                        gdk_pixbuf_get_rowstride(pb),
+                        gdk_pixbuf_get_n_channels(pb),
+                        A.fix_lut)) {
+        status("levels are already full range: nothing to fix");
+        return;
+    }
+    GdkPixbuf *nw = gdk_pixbuf_copy(pb);
+    fix_apply(gdk_pixbuf_get_pixels(nw),
+              gdk_pixbuf_get_width(nw),
+              gdk_pixbuf_get_height(nw),
+              gdk_pixbuf_get_rowstride(nw),
+              gdk_pixbuf_get_n_channels(nw),
+              A.fix_lut);
+    A.fix_orig = pb; /* keeps A.pb's reference */
+    A.fix_new  = nw;
+    A.pb       = g_object_ref(nw);
+    fix_ui(TRUE);
+    gtk_widget_queue_draw(A.canvas);
+    status(
+        "FIX PREVIEW (levels + white balance): Enter accept (the original goes to the Trash), Esc reject, "
+        "l compare");
+}
+
+/* Preview: switch between before and after. */
+static void fix_compare(void) {
+    if (!A.fix_orig)
+        return;
+    gboolean showing_new = A.pb == A.fix_new;
+    g_object_unref(A.pb);
+    A.pb = g_object_ref(showing_new ? A.fix_orig : A.fix_new);
+    gtk_widget_queue_draw(A.canvas);
+    status(showing_new ? "showing the ORIGINAL  (l: the fixed version)"
+                       : "showing the FIXED version  (l: the original)");
+}
+
+/* Write the fixed photo; the original goes to the Trash. */
+static void fix_accept(void) {
+    if (!A.fix_orig)
+        return;
+    flush();
+    const char *path = A.pl->paths[A.cur];
+    GDateTime  *now  = g_date_time_new_now_local();
+    char       *when = g_date_time_format(now, "%Y-%m-%d %H:%M");
+    g_date_time_unref(now);
+    char *note = g_strdup_printf("qtag %s: levels + white balance applied %s; the original went to the Trash",
+                                 QTAG_VERSION,
+                                 when);
+    g_free(when);
+    char err[300] = "";
+    g_mutex_lock(&write_lock);
+    int rc = fix_file(path, (const guint8(*)[256])A.fix_lut, note, TRUE, err, sizeof err);
+    g_mutex_unlock(&write_lock);
+    g_free(note);
+    if (rc != 0) {
+        fix_reject();
+        status("FIX FAILED: %s", err);
+        return;
+    }
+    g_object_unref(A.pb);
+    A.pb = A.fix_new; /* shown until the reload below */
+    g_object_unref(A.fix_orig);
+    A.fix_orig = A.fix_new = NULL;
+    fix_ui(FALSE);
+    g_hash_table_add(A.fixed, g_strdup(path));
+    g_ptr_array_add(A.trashed, g_strdup(path));
+    update_trash_buttons();
+    info_refresh(path);
+    cache_clear(A.cache);
+    if (A.thumbs)
+        thumbs_reset(A.thumbs);
+    int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
+    int fw = 0, fh = 0;
+    load_image(A.cur, bw, bh, &fw, &fh);
+    status("fixed: levels + white balance; the original is in the Trash (Restore puts it back)");
+}
+
+/* Fix button. */
+static void on_fix_btn(GtkButton *b, gpointer d) {
+    fix_start();
+}
+
 /* ---- grid view ---- */
 
 #define GGAP 8
@@ -1859,46 +2003,94 @@ static void rotate_photo(int dir) {
 /* What the index scan learned about a photo. */
 typedef struct {
     long long dkey;  /* layout_date_key of its date, 0 if none */
-    char    **ftags; /* its tags, normalized and case-folded (NULL-terminated) */
+    char    **tags;  /* its tags, normalized (NULL-terminated) */
+    char    **ftags; /* the same, case-folded */
     int       nt;
+    gint64    size;  /* for the index file */
+    char     *stamp; /* change time when read */
+    char     *date;  /* the date used ("" none) */
 } Info;
 
 /* Free an Info. */
 static void info_free(gpointer p) {
     Info *in = p;
-    if (in)
-        g_strfreev(in->ftags);
+    if (!in)
+        return;
+    g_strfreev(in->tags);
+    g_strfreev(in->ftags);
+    g_free(in->stamp);
+    g_free(in->date);
     g_free(in);
+}
+
+/* An Info from normalized tags (taken) and a date. */
+static Info *info_make(GPtrArray *tags, const char *date, gint64 size, char *stamp) {
+    Info *in  = g_new0(Info, 1);
+    in->dkey  = layout_date_key(date);
+    in->date  = g_strdup(in->dkey ? date : "");
+    in->size  = size;
+    in->stamp = stamp;
+    in->nt    = (int)tags->len;
+    in->ftags = g_new0(char *, tags->len + 1);
+    for (guint j = 0; j < tags->len; j++)
+        in->ftags[j] = tag_fold(tags->pdata[j]);
+    g_ptr_array_add(tags, NULL);
+    in->tags = (char **)g_ptr_array_free(tags, FALSE);
+    return in;
 }
 
 /* Read a photo's tags and date in one pass; norm (may be NULL) also gets its normalized tags. */
 static Info *info_read(const char *path, GPtrArray *norm) {
-    GPtrArray *t    = g_ptr_array_new_with_free_func(g_free);
-    char      *date = NULL, *taken = NULL;
+    struct stat st;
+    gboolean    have_st = stat(path, &st) == 0;
+    GPtrArray  *t       = g_ptr_array_new_with_free_func(g_free);
+    char       *date = NULL, *taken = NULL;
     xmp_read_index(path, t, &date, &taken);
     tags_split_commas(t);
-    Info *in = g_new0(Info, 1);
-    in->dkey = layout_date_key(date);
-    if (!in->dkey)
-        in->dkey = layout_date_key(taken);
-    GPtrArray *f = g_ptr_array_new();
+    GPtrArray *nt = g_ptr_array_new();
     for (guint j = 0; j < t->len; j++) {
         char *c = tag_normalize(t->pdata[j]);
         if (!c)
             continue;
-        g_ptr_array_add(f, tag_fold(c));
+        g_ptr_array_add(nt, c);
         if (norm)
-            g_ptr_array_add(norm, c);
-        else
-            g_free(c);
+            g_ptr_array_add(norm, g_strdup(c));
     }
-    in->nt = (int)f->len;
-    g_ptr_array_add(f, NULL);
-    in->ftags = (char **)g_ptr_array_free(f, FALSE);
+    Info *in = info_make(nt,
+                         layout_date_key(date) ? date : taken,
+                         have_st ? (gint64)st.st_size : -1,
+                         have_st ? index_stamp(&st) : g_strdup(""));
     g_ptr_array_free(t, TRUE);
     g_free(date);
     g_free(taken);
     return in;
+}
+
+/* path relative to the browsed directory. */
+static const char *relpath(const char *path) {
+    if (!strncmp(path, A.root, A.rootlen) && path[A.rootlen] == '/')
+        return path + A.rootlen + 1;
+    return path;
+}
+
+/* The index file's line for path, if it still matches the file (same size and change time); NULL otherwise. */
+static Info *info_from_index(const char *path, GPtrArray *norm) {
+    IndexRow   *r = A.irows ? g_hash_table_lookup(A.irows, relpath(path)) : NULL;
+    struct stat st;
+    if (!r || stat(path, &st) != 0 || st.st_size != r->size)
+        return NULL;
+    char *sp = index_stamp(&st);
+    if (strcmp(sp, r->stamp)) {
+        g_free(sp);
+        return NULL;
+    }
+    GPtrArray *nt = g_ptr_array_new();
+    for (char **t = r->tags; *t; t++) {
+        g_ptr_array_add(nt, g_strdup(*t));
+        if (norm)
+            g_ptr_array_add(norm, g_strdup(*t));
+    }
+    return info_make(nt, r->date, r->size, sp);
 }
 
 /* Remember what we know about path (takes in). */
@@ -2259,6 +2451,15 @@ static gboolean on_grid_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
             cairo_rectangle(cr, x, y, S, S);
             cairo_fill(cr);
         }
+        if (g_hash_table_contains(A.pending_del, A.pl->paths[i])) { /* queued for the Trash: a red cross */
+            cairo_set_source_rgba(cr, 0.85, 0.15, 0.1, 0.85);
+            cairo_set_line_width(cr, 4);
+            cairo_move_to(cr, x + 6, y + 6);
+            cairo_line_to(cr, x + S - 6, y + S - 6);
+            cairo_move_to(cr, x + S - 6, y + 6);
+            cairo_line_to(cr, x + 6, y + S - 6);
+            cairo_stroke(cr);
+        }
         if (i == A.cur) {
             cairo_set_source_rgb(cr, 0.96, 0.65, 0.14);
             cairo_set_line_width(cr, 2.5);
@@ -2425,6 +2626,7 @@ static long grid_pending = -1; /* photo to centre once the grid has its size */
 static void set_grid_mode(gboolean on) {
     if (on == A.grid_mode || A.cur < 0)
         return;
+    fix_reject();
     flush();
     A.grid_mode = on;
     if (A.coll_timer) {
@@ -2436,6 +2638,7 @@ static void set_grid_mode(gboolean on) {
     gtk_widget_set_visible(A.btn_sort, on);
     gtk_widget_set_visible(A.btn_zoom, !on);
     gtk_widget_set_visible(A.rot_box, !on);
+    gtk_widget_set_visible(A.fix_box, FALSE);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_grid), on);
     if (on) {
         long sc = shown_or_first(A.cur);
@@ -2857,14 +3060,6 @@ static void delete_photos(void) {
         status("wait for the restore to finish");
         return;
     }
-    if (!g_atomic_int_get(&A.scan_done)) {
-        status("wait for indexing to finish before deleting");
-        return;
-    }
-    if (job_running()) {
-        status("wait for the running tag edit to finish before deleting");
-        return;
-    }
     GArray *tg = g_array_new(FALSE, FALSE, sizeof(long));
     if (A.grid_mode && A.sel_n >= 1) {
         for (long i = 0; i < (long)A.pl->n; i++)
@@ -2894,60 +3089,108 @@ static void delete_photos(void) {
         return;
     }
 
-    /* edits to a photo that is going away are moot; edits to others are saved first */
-    long     cur_path_idx = A.cur;
-    gboolean cur_goes     = FALSE;
-    for (guint k = 0; k < tg->len; k++)
-        cur_goes |= g_array_index(tg, long, k) == cur_path_idx;
-    if (cur_goes) {
-        A.dirty      = FALSE;
-        A.meta_dirty = FALSE;
-    }
-    else
-        flush();
-
-    size_t  n    = A.pl->n;
-    guint8 *gone = g_malloc0(n);
-    int     ok = 0, bad = 0;
-    char   *first_err = NULL;
-    long    first     = -1;
+    flush();
+    Job *j   = g_new0(Job, 1);
+    j->kind  = JOB_DELETE;
+    j->paths = g_ptr_array_new_with_free_func(g_free);
     for (guint k = 0; k < tg->len; k++) {
-        long       i    = g_array_index(tg, long, k);
-        GPtrArray *tags = tagcache_copy(i);
-        GFile     *f    = g_file_new_for_path(A.pl->paths[i]);
-        GError    *err  = NULL;
-        if (g_file_trash(f, NULL, &err)) {
-            gone[i] = 1;
-            ok++;
-            if (first < 0 || i < first)
-                first = i;
-            for (guint t = 0; t < tags->len; t++)
-                vocab_remove(tags->pdata[t]);
-            g_ptr_array_add(A.trashed, A.pl->paths[i]); /* the string stays alive */
+        const char *p = A.pl->paths[g_array_index(tg, long, k)];
+        if (g_hash_table_contains(A.pending_del, p))
+            continue;
+        g_ptr_array_add(j->paths, g_strdup(p));
+        g_hash_table_add(A.pending_del, g_strdup(p));
+    }
+    g_array_free(tg, TRUE);
+    j->total = j->paths->len;
+    if (!j->total) {
+        g_ptr_array_free(j->paths, TRUE);
+        g_free(j);
+        status("already queued for the Trash");
+        return;
+    }
+    char *b0 = g_path_get_basename(j->paths->pdata[0]);
+    j->desc  = j->total == 1 ? g_strdup_printf("move \"%s\" to the Trash", b0)
+                             : g_strdup_printf("move %ld photos to the Trash", j->total);
+    g_free(b0);
+    j->ok = g_malloc0(j->total);
+    update_name_label();
+    gtk_widget_queue_draw(A.grid_area);
+    queue_add(j);
+}
+
+/* Background: move each file of a delete job to the Trash. No UI or photo-list access here. */
+static gpointer delete_thread(gpointer p) {
+    Job *j = p;
+    for (guint k = 0; k < j->paths->len; k++) {
+        GFile  *f   = g_file_new_for_path(j->paths->pdata[k]);
+        GError *err = NULL;
+        g_mutex_lock(&write_lock);
+        gboolean ok = g_file_trash(f, NULL, &err);
+        g_mutex_unlock(&write_lock);
+        if (ok) {
+            j->ok[k] = 1;
+            g_atomic_int_inc(&j->changed);
         }
         else {
-            bad++;
-            if (!first_err)
-                first_err = g_strdup(err->message);
+            g_atomic_int_inc(&j->failed);
+            if (!j->first_err)
+                j->first_err = g_strdup(err->message);
             g_error_free(err);
         }
         g_object_unref(f);
-        g_ptr_array_free(tags, TRUE);
+        g_atomic_int_set(&j->done, (gint)k + 1);
     }
-    g_array_free(tg, TRUE);
+    g_atomic_int_set(&j->finished, TRUE);
+    return NULL;
+}
+
+/* Main loop, after a delete job: take the trashed photos out of the list. */
+static void delete_finish(Job *j) {
+    GHashTable *gone_set = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint k = 0; k < j->paths->len; k++) {
+        g_hash_table_remove(A.pending_del, j->paths->pdata[k]);
+        if (j->ok[k])
+            g_hash_table_add(gone_set, j->paths->pdata[k]);
+    }
+    int    ok = j->changed, bad = j->failed;
+    size_t n     = A.pl->n;
+    char  *curp  = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
+    long   first = -1;
+    if (curp && g_hash_table_contains(gone_set, curp)) { /* its edits are moot */
+        A.dirty      = FALSE;
+        A.meta_dirty = FALSE;
+    }
+    size_t w = 0;
+    for (size_t r = 0; r < n; r++) {
+        char *p = A.pl->paths[r];
+        if (!g_hash_table_contains(gone_set, p)) {
+            A.pl->paths[w++] = p;
+            continue;
+        }
+        if (first < 0)
+            first = (long)w;
+        g_mutex_lock(&A.info_lock);
+        Info *in = g_hash_table_lookup(A.info, p);
+        for (int t = 0; in && t < in->nt; t++)
+            vocab_remove(in->tags[t]);
+        g_hash_table_remove(A.info, p);
+        g_mutex_unlock(&A.info_lock);
+        g_ptr_array_add(A.trashed, p); /* the string stays alive */
+    }
+    g_hash_table_destroy(gone_set);
     if (ok) {
-        size_t w = 0;
-        for (size_t r = 0; r < n; r++)
-            if (!gone[r])
-                A.pl->paths[w++] = A.pl->paths[r];
         A.pl->n = w;
         lay_invalidate();
         cache_clear(A.cache);
         thumbs_reset(A.thumbs);
         tagcache_clear();
         sel_clear();
-        A.anchor = -1;
-        A.cur    = -1;
+        A.anchor  = -1;
+        long keep = -1;
+        for (size_t i = 0; curp && i < w; i++)
+            if (A.pl->paths[i] == curp)
+                keep = (long)i;
+        A.cur = -1;
         if (w == 0) { /* nothing left: an empty black window */
             if (A.pb) {
                 g_object_unref(A.pb);
@@ -2977,11 +3220,10 @@ static void delete_photos(void) {
             update_name_label();
             update_info_label();
             update_trash_buttons();
-            g_free(gone);
             status("no photos left");
             return;
         }
-        long nc = first < (long)w ? first : (long)w - 1;
+        long nc = keep >= 0 ? keep : (first < (long)w ? first : (long)w - 1);
         if (A.grid_mode) {
             grid_adjust();
             nc = shown_or_first(nc);
@@ -2993,23 +3235,25 @@ static void delete_photos(void) {
         }
         selection_changed();
     }
-    g_free(gone);
+    else {
+        update_name_label();
+        gtk_widget_queue_draw(A.grid_area);
+    }
     if (bad) {
-        status("%d moved to the Trash, %d FAILED: %s", ok, bad, first_err);
+        status("%d moved to the Trash, %d FAILED: %s", ok, bad, j->first_err);
         GtkWidget *m = gtk_message_dialog_new(GTK_WINDOW(A.win),
                                               GTK_DIALOG_MODAL,
                                               GTK_MESSAGE_ERROR,
                                               GTK_BUTTONS_CLOSE,
                                               "%d photo(s) could not be moved to the Trash.",
                                               bad);
-        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(m), "%s", first_err);
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(m), "%s", j->first_err);
         gtk_dialog_run(GTK_DIALOG(m));
         gtk_widget_destroy(m);
     }
     else {
         status("%d moved to the Trash", ok);
     }
-    g_free(first_err);
     update_trash_buttons();
 }
 
@@ -3024,7 +3268,8 @@ static void update_trash_buttons(void) {
 }
 
 typedef struct {
-    GPtrArray *paths; /* what to restore (strings are never freed) */
+    GPtrArray *paths; /* what to restore (strings are never freed, except fixed ones) */
+    guint8    *fixed; /* this one was fixed, not deleted: the fixed version goes to the Trash first */
     guint8    *ok;
     char      *first_err;
 } RestoreJob;
@@ -3120,6 +3365,21 @@ static gpointer restore_thread(gpointer p) {
         char       *info = NULL, *file = trash_find_home(path, &info);
         GError     *err  = NULL;
         gboolean    done = FALSE;
+        if (j->fixed[k] && g_file_test(path, G_FILE_TEST_EXISTS)) { /* undo a fix: swap the versions */
+            GFile *cur = file ? g_file_new_for_path(path) : NULL;   /* file: the original, found before this */
+            if (!cur || !g_file_trash(cur, NULL, &err)) {
+                if (!j->first_err)
+                    j->first_err = g_strdup_printf("cannot swap the fixed version for the original: %s",
+                                                   err ? err->message : "original not found in the home Trash");
+                g_clear_error(&err);
+                if (cur)
+                    g_object_unref(cur);
+                g_free(file);
+                g_free(info);
+                continue;
+            }
+            g_object_unref(cur);
+        }
         if (g_file_test(path, G_FILE_TEST_EXISTS)) {
             if (!j->first_err)
                 j->first_err = g_strdup("a file with that name already exists there");
@@ -3180,13 +3440,22 @@ static gboolean restore_done(gpointer p) {
         gtk_widget_destroy(A.restore_dlg);
         A.restore_dlg = NULL;
     }
-    A.restoring = FALSE;
-    char *curp  = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
-    int   ok = 0, bad = 0;
+    A.restoring   = FALSE;
+    char    *curp = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
+    int      ok = 0, bad = 0;
+    gboolean unfixed = FALSE;
     for (guint k = 0; k < j->paths->len; k++) {
         char *path = j->paths->pdata[k];
         if (!j->ok[k]) {
             bad++;
+            continue;
+        }
+        if (j->fixed[k]) { /* still in the list: only its pixels changed back */
+            g_ptr_array_remove(A.trashed, path);
+            g_hash_table_remove(A.fixed, path);
+            info_refresh(path);
+            unfixed = TRUE;
+            ok++;
             continue;
         }
         size_t lo = 0, hi = A.pl->n; /* back in natural order */
@@ -3234,10 +3503,24 @@ static gboolean restore_done(gpointer p) {
         }
         selection_changed();
     }
+    if (unfixed) {
+        cache_clear(A.cache);
+        thumbs_reset(A.thumbs);
+        if (!A.grid_mode && A.cur >= 0) {
+            int bw = gtk_widget_get_allocated_width(A.canvas), bh = gtk_widget_get_allocated_height(A.canvas);
+            int fw = 0, fh = 0;
+            load_image(A.cur, bw, bh, &fw, &fh);
+        }
+        gtk_widget_queue_draw(A.grid_area);
+    }
     if (bad)
         status("%d restored, %d FAILED: %s", ok, bad, j->first_err ? j->first_err : "unknown error");
     else
         status("%d photos restored", ok);
+    for (guint k = 0; k < j->paths->len; k++)
+        if (j->fixed[k] && j->ok[k])
+            g_free(j->paths->pdata[k]);
+    g_free(j->fixed);
     g_ptr_array_free(j->paths, TRUE);
     g_free(j->ok);
     g_free(j->first_err);
@@ -3272,8 +3555,8 @@ static gboolean restore_dlg_cb(gpointer d) {
 static void restore_photos(void) {
     if (!A.trashed->len || A.restoring)
         return;
-    if (job_running()) {
-        status("wait for the running tag edit to finish before restoring");
+    if (A.job || !g_queue_is_empty(A.queue)) {
+        status("wait for the queued operations to finish before restoring");
         return;
     }
     flush();
@@ -3281,7 +3564,10 @@ static void restore_photos(void) {
     j->paths      = g_ptr_array_new();
     for (guint k = A.trashed->len; k-- > 0;)
         g_ptr_array_add(j->paths, A.trashed->pdata[k]); /* newest first */
-    j->ok       = g_malloc0(j->paths->len);
+    j->ok    = g_malloc0(j->paths->len);
+    j->fixed = g_malloc0(j->paths->len);
+    for (guint k = 0; k < j->paths->len; k++)
+        j->fixed[k] = g_hash_table_contains(A.fixed, j->paths->pdata[k]);
     A.restoring = TRUE;
     status("restoring %u photos…", j->paths->len);
     A.restore_timer = g_timeout_add(500, restore_dlg_cb, NULL);
@@ -3340,6 +3626,23 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
     GtkWidget      *focus = gtk_window_get_focus(GTK_WINDOW(A.win));
     guint           k     = e->keyval;
     GdkModifierType m     = e->state & gtk_accelerator_get_default_mod_mask();
+
+    if (A.fix_orig) { /* fix preview: Enter accepts, Esc rejects, l compares; anything else rejects first */
+        if (k == GDK_KEY_Return || k == GDK_KEY_KP_Enter) {
+            fix_accept();
+            return TRUE;
+        }
+        if (k == GDK_KEY_l) {
+            fix_compare();
+            return TRUE;
+        }
+        if (k == GDK_KEY_Shift_L || k == GDK_KEY_Shift_R || k == GDK_KEY_Control_L || k == GDK_KEY_Control_R ||
+            k == GDK_KEY_Alt_L || k == GDK_KEY_Alt_R)
+            return FALSE;
+        fix_reject();
+        if (k == GDK_KEY_Escape)
+            return TRUE;
+    }
 
     if (focus == A.date_entry || focus == A.comment_view) {
         if (k == GDK_KEY_Escape) {
@@ -3452,6 +3755,9 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
         case GDK_KEY_bracketleft:
             rotate_photo(-1);
             return TRUE;
+        case GDK_KEY_l:
+            fix_start();
+            return TRUE;
         case GDK_KEY_bracketright:
             rotate_photo(1);
             return TRUE;
@@ -3490,6 +3796,9 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
             return TRUE;
         case GDK_KEY_q:
             request_quit();
+            return TRUE;
+        case GDK_KEY_o:
+            queue_dialog();
             return TRUE;
     }
     if (k >= GDK_KEY_0 && k <= GDK_KEY_9 && (m & GDK_MOD1_MASK)) {
@@ -3931,11 +4240,61 @@ static void on_next(GtkButton *b, gpointer d) {
         show_photo(A.cur + 1);
 }
 
-/* Save the tag cache file, reporting trouble in the status bar (main thread only). */
+/* A row for the index file (a copy). */
+static IndexRow *row_of(const char *rel, const Info *in) {
+    IndexRow *r = g_new0(IndexRow, 1);
+    r->path     = g_strdup(rel);
+    r->size     = in->size;
+    r->stamp    = g_strdup(in->stamp);
+    r->date     = g_strdup(in->date);
+    r->tags     = g_strdupv(in->tags);
+    return r;
+}
+
+/* Copy of a loaded row. */
+static IndexRow *row_copy(const IndexRow *s) {
+    IndexRow *r = g_new0(IndexRow, 1);
+    r->path     = g_strdup(s->path);
+    r->size     = s->size;
+    r->stamp    = g_strdup(s->stamp);
+    r->date     = g_strdup(s->date);
+    r->tags     = g_strdupv(s->tags);
+    return r;
+}
+
+/* Write the index file: every photo we know (lines not re-checked yet are kept as loaded). Browsing with
+ * --no-recurse keeps the lines for photos in subdirectories, so the next full run does not have to read them.
+ * Main thread only. */
 static void save_cache_ui(void) {
-    char err[120] = "";
-    if (A.cache_path && tagfile_save(A.cache_path, err, sizeof err) != 0)
-        status("tag cache: %s", err);
+    if (!A.cache_path)
+        return;
+    GPtrArray  *rows = g_ptr_array_new_with_free_func(index_row_free);
+    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+    g_mutex_lock(&A.info_lock);
+    for (size_t i = 0; i < A.pl->n; i++) {
+        const char *rel = relpath(A.pl->paths[i]);
+        Info       *in  = g_hash_table_lookup(A.info, A.pl->paths[i]);
+        IndexRow   *lr  = A.irows ? g_hash_table_lookup(A.irows, rel) : NULL;
+        if (in && in->size >= 0)
+            g_ptr_array_add(rows, row_of(rel, in));
+        else if (lr)
+            g_ptr_array_add(rows, row_copy(lr));
+        g_hash_table_add(seen, (gpointer)rel);
+    }
+    g_mutex_unlock(&A.info_lock);
+    if (!A.recurse && A.irows) {
+        GHashTableIter it;
+        gpointer       k, v;
+        g_hash_table_iter_init(&it, A.irows);
+        while (g_hash_table_iter_next(&it, &k, &v))
+            if (strchr(k, '/') && !g_hash_table_contains(seen, k))
+                g_ptr_array_add(rows, row_copy(v));
+    }
+    char err[160] = "";
+    if (index_save(A.cache_path, rows, err, sizeof err) != 0)
+        status("index file %s: %s", A.cache_path, err);
+    g_hash_table_destroy(seen);
+    g_ptr_array_free(rows, TRUE);
 }
 
 /* Background thread: read every photo's tags and date (vocabulary, filter, date grouping); lowest priority. */
@@ -3950,7 +4309,11 @@ static gpointer scan_thread(gpointer d) {
         }
         g_ptr_array_set_size(t, 0);
         const char *path = A.pl->paths[i];
-        Info       *in   = info_read(path, t);
+        Info       *in   = info_from_index(path, t);
+        if (!in) {
+            in = info_read(path, t);
+            g_atomic_int_inc(&A.scan_read);
+        }
         g_mutex_lock(&A.info_lock);
         gboolean newer = g_hash_table_contains(A.info, path); /* saved meanwhile: that entry is fresher */
         if (!newer)
@@ -3965,10 +4328,7 @@ static gpointer scan_thread(gpointer d) {
     g_ptr_array_free(t, TRUE);
     if (complete) {
         vocab_prune_zero();
-        char err[120];
-        if (A.cache_path)
-            tagfile_save(A.cache_path, err, sizeof err);
-        g_atomic_int_set(&A.scan_done, TRUE);
+        g_atomic_int_set(&A.scan_done, TRUE); /* the main loop saves the index file */
     }
     return NULL;
 }
@@ -3980,18 +4340,19 @@ static gpointer job_thread(gpointer p) {
     for (long k = 0; k < j->total; k++) {
         if (g_atomic_int_get(&j->cancel))
             break;
-        char err[100] = "";
-        int  rc;
-        if (j->kind == 0) {
+        char        err[100] = "";
+        int         rc;
+        const char *path = j->paths->pdata[k];
+        if (j->kind == JOB_RENAME) {
             g_mutex_lock(&write_lock);
-            rc = retag_file(A.pl->paths[k], j->old, j->new, err, sizeof err);
+            rc = retag_file(path, j->old, j->new, err, sizeof err);
             g_mutex_unlock(&write_lock);
         }
         else {
-            long     i  = g_array_index(j->idx, long, k);
+            long     i  = photolist_find(A.pl, path); /* the list does not change while a job runs */
             unsigned am = 0, rm = 0;
             g_mutex_lock(&write_lock);
-            rc = retag_apply(A.pl->paths[i],
+            rc = retag_apply(path,
                              (char **)j->adds->pdata,
                              j->adds->len,
                              (char **)j->removes->pdata,
@@ -4001,7 +4362,7 @@ static gpointer job_thread(gpointer p) {
                              err,
                              sizeof err);
             g_mutex_unlock(&write_lock);
-            if (rc >= 0) {
+            if (rc >= 0 && i >= 0) {
                 tagcache_drop(i);
                 gboolean cnt = g_atomic_int_get(&A.scan_done) || i < g_atomic_int_get(&A.scan_pos);
                 for (guint b = 0; b < j->adds->len && b < 32; b++)
@@ -4018,7 +4379,7 @@ static gpointer job_thread(gpointer p) {
         }
         if (rc > 0) {
             g_atomic_int_inc(&j->changed);
-            info_refresh(A.pl->paths[j->kind == 0 ? k : g_array_index(j->idx, long, k)]);
+            info_refresh(path);
         }
         if (rc < 0)
             g_atomic_int_inc(&j->failed);
@@ -4028,6 +4389,22 @@ static gpointer job_thread(gpointer p) {
     return NULL;
 }
 
+/* Free a job. */
+static void job_free(Job *j) {
+    g_free(j->old);
+    g_free(j->new);
+    g_free(j->desc);
+    g_free(j->ok);
+    g_free(j->first_err);
+    if (j->paths)
+        g_ptr_array_free(j->paths, TRUE);
+    if (j->adds)
+        g_ptr_array_free(j->adds, TRUE);
+    if (j->removes)
+        g_ptr_array_free(j->removes, TRUE);
+    g_free(j);
+}
+
 /* Collect the job thread and drop the job. */
 static void job_finish(void) {
     Job *j = A.job;
@@ -4035,7 +4412,16 @@ static void job_finish(void) {
         return;
     g_thread_join(j->th);
     A.job = NULL;
-    if (j->kind == 1) {
+    A.queue_gen++;
+    if (j->kind == JOB_RENAME) {
+        A.renames_pending--;
+        A.rename_done_gen = j->gen;
+    }
+    if (j->kind == JOB_DELETE) {
+        delete_finish(j);
+    }
+    else if (j->kind == JOB_SET) {
+        A.set_jobs--;
         if (g_atomic_int_get(&j->cancel))
             status("stopped early: %d of %ld photos changed", j->changed, j->total);
         else if (j->failed)
@@ -4045,7 +4431,7 @@ static void job_finish(void) {
         for (guint i = 0; i < j->adds->len; i++)
             suggest_new(j->adds->pdata[i]);
         tagcache_clear();
-        if (A.cur >= 0)
+        if (A.cur >= 0 && !A.dirty && !A.meta_dirty)
             load_photo_data(A.cur);
         refresh_tag_ui();
         selection_changed();
@@ -4060,23 +4446,14 @@ static void job_finish(void) {
         status("\"%s\" → \"%s\": %d photos changed", j->old, j->new, j->changed);
         tagcache_clear();
     }
-    if (j->kind == 0) { /* the files are final: show them as they are on disk */
+    if (j->kind == JOB_RENAME) { /* the files are final: show them as they are on disk */
         if (A.cur >= 0 && !A.dirty && !A.meta_dirty)
             load_photo_data(A.cur);
         refresh_tag_ui();
         if (set_mode())
             selection_changed();
     }
-    g_free(j->old);
-    g_free(j->new);
-    g_free(j->desc);
-    if (j->idx)
-        g_array_free(j->idx, TRUE);
-    if (j->adds)
-        g_ptr_array_free(j->adds, TRUE);
-    if (j->removes)
-        g_ptr_array_free(j->removes, TRUE);
-    g_free(j);
+    job_free(j);
 }
 
 /* Rename inside a plain tag array (orig/undo snapshots), carrying descendants, deduping. */
@@ -4102,12 +4479,6 @@ static void remap_array(GPtrArray *a, const char *oldname, const char *newname) 
 
 /* Rename \"oldname\" to \"newname\" in every photo, in the background. */
 static void start_rename(const char *oldname, const char *newname) {
-    if (job_running()) {
-        status("another tag edit is still running");
-        return;
-    }
-    if (A.job)
-        job_finish();
     flush();
 
     tagcache_clear();
@@ -4138,14 +4509,212 @@ static void start_rename(const char *oldname, const char *newname) {
     if (set_mode())
         selection_changed();
 
-    Job *j   = g_new0(Job, 1);
-    j->old   = g_strdup(oldname);
-    j->new   = g_strdup(newname);
-    j->desc  = g_strdup_printf("changing \"%s\" → \"%s\"", oldname, newname);
-    j->total = (long)A.pl->n;
-    A.job    = j;
-    j->th    = g_thread_new("retag", job_thread, j);
-    status("changing \"%s\" (and everything under it) → \"%s\" in all photos…", oldname, newname);
+    Job *j  = g_new0(Job, 1);
+    j->kind = JOB_RENAME;
+    j->gen  = rr.gen;
+    j->old  = g_strdup(oldname);
+    j->new  = g_strdup(newname);
+    j->desc = g_strdup_printf("rename tag \"%s\" → \"%s\" in all photos", oldname, newname);
+    A.renames_pending++;
+    queue_add(j);
+}
+
+/* ---- operations queue ---- */
+
+/* Is anything running or waiting? */
+static gboolean queue_busy(void) {
+    return A.job || !g_queue_is_empty(A.queue);
+}
+
+/* Why the first waiting job has not started, or NULL. */
+static const char *queue_blocked(void) {
+    Job *h = g_queue_peek_head(A.queue);
+    if (!h || A.job)
+        return NULL;
+    if (A.restoring)
+        return "waits for the restore to finish";
+    if (h->kind == JOB_DELETE && !g_atomic_int_get(&A.scan_done))
+        return "waits for indexing to finish";
+    return NULL;
+}
+
+/* Start the next job if nothing runs. */
+static void queue_pump(void) {
+    if (A.job || g_queue_is_empty(A.queue) || queue_blocked())
+        return;
+    Job *j = g_queue_pop_head(A.queue);
+    A.queue_gen++;
+    if (j->kind == JOB_RENAME) { /* every photo, as the list is now */
+        j->paths = g_ptr_array_new_with_free_func(g_free);
+        for (size_t i = 0; i < A.pl->n; i++)
+            g_ptr_array_add(j->paths, g_strdup(A.pl->paths[i]));
+        j->total = j->paths->len;
+    }
+    A.job = j;
+    j->th = g_thread_new("job", j->kind == JOB_DELETE ? delete_thread : job_thread, j);
+    status("%s…", j->desc);
+}
+
+/* Queue an operation; it starts at once when nothing else is running. */
+static void queue_add(Job *j) {
+    g_queue_push_tail(A.queue, j);
+    A.queue_gen++;
+    queue_pump();
+    if (A.job != j)
+        status("queued: %s  (%u waiting)", j->desc, g_queue_get_length(A.queue));
+}
+
+/* Take a waiting job off the queue (not renames: the new name is already in use on screen). */
+static gboolean queue_cancel(Job *j) {
+    if (j->kind == JOB_RENAME || !g_queue_remove(A.queue, j))
+        return FALSE;
+    if (j->kind == JOB_DELETE) {
+        for (guint k = 0; k < j->paths->len; k++)
+            g_hash_table_remove(A.pending_del, j->paths->pdata[k]);
+        update_name_label();
+        gtk_widget_queue_draw(A.grid_area);
+    }
+    else if (j->kind == JOB_SET)
+        A.set_jobs--;
+    status("cancelled: %s", j->desc);
+    job_free(j);
+    A.queue_gen++;
+    return TRUE;
+}
+
+/* Drop everything still waiting (quit now). Returns how many were dropped. */
+static guint queue_drop_all(void) {
+    guint n = 0;
+    Job  *j;
+    while ((j = g_queue_pop_head(A.queue))) {
+        if (j->kind == JOB_DELETE)
+            for (guint k = 0; k < j->paths->len; k++)
+                g_hash_table_remove(A.pending_del, j->paths->pdata[k]);
+        else if (j->kind == JOB_SET)
+            A.set_jobs--;
+        else
+            A.renames_pending--;
+        job_free(j);
+        n++;
+    }
+    A.queue_gen++;
+    return n;
+}
+
+/* Progress text of the running job. */
+static char *job_progress(void) {
+    if (!A.job)
+        return g_strdup("");
+    return g_strdup_printf("%s: %d / %ld", A.job->desc, g_atomic_int_get(&A.job->done), A.job->total);
+}
+
+/* A Cancel button in the queue window. */
+static void on_queue_cancel(GtkButton *b, gpointer j) {
+    queue_cancel(j);
+}
+
+/* Fill the queue window. */
+static void queue_dlg_fill(void) {
+    if (!A.queue_dlg)
+        return;
+    A.queue_dlg_gen = A.queue_gen;
+    GList *l        = gtk_container_get_children(GTK_CONTAINER(A.queue_box));
+    for (GList *i = l; i; i = i->next)
+        gtk_widget_destroy(i->data);
+    g_list_free(l);
+    A.queue_prog = NULL;
+    if (!queue_busy()) {
+        GtkWidget *e = gtk_label_new("Nothing queued.");
+        gtk_widget_set_halign(e, GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(A.queue_box), e, FALSE, FALSE, 0);
+    }
+    if (A.job) {
+        GtkWidget *h = gtk_label_new("Running");
+        gtk_style_context_add_class(gtk_widget_get_style_context(h), "head");
+        gtk_widget_set_halign(h, GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(A.queue_box), h, FALSE, FALSE, 0);
+        char *t      = job_progress();
+        A.queue_prog = gtk_label_new(t);
+        g_free(t);
+        gtk_widget_set_halign(A.queue_prog, GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(A.queue_box), A.queue_prog, FALSE, FALSE, 0);
+    }
+    if (!g_queue_is_empty(A.queue)) {
+        GtkWidget *h = gtk_label_new("Waiting, in order");
+        gtk_style_context_add_class(gtk_widget_get_style_context(h), "head");
+        gtk_widget_set_halign(h, GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(A.queue_box), h, FALSE, FALSE, 0);
+        int k = 0;
+        for (GList *i = A.queue->head; i; i = i->next, k++) {
+            Job        *j   = i->data;
+            GtkWidget  *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+            const char *why = k == 0 ? queue_blocked() : NULL;
+            char       *t   = g_strdup_printf("%d.  %s%s%s", k + 1, j->desc, why ? "  \u2014 " : "", why ? why : "");
+            GtkWidget  *lab = gtk_label_new(t);
+            g_free(t);
+            gtk_label_set_xalign(GTK_LABEL(lab), 0);
+            gtk_label_set_line_wrap(GTK_LABEL(lab), TRUE);
+            gtk_box_pack_start(GTK_BOX(row), lab, TRUE, TRUE, 0);
+            if (j->kind != JOB_RENAME) {
+                GtkWidget *c = gtk_button_new_with_label("Cancel");
+                gtk_style_context_add_class(gtk_widget_get_style_context(c), "tiny");
+                g_signal_connect(c, "clicked", G_CALLBACK(on_queue_cancel), j);
+                gtk_box_pack_end(GTK_BOX(row), c, FALSE, FALSE, 0);
+            }
+            else
+                gtk_widget_set_tooltip_text(lab,
+                                            "A queued tag rename cannot be cancelled: the new name is already in use");
+            gtk_box_pack_start(GTK_BOX(A.queue_box), row, FALSE, FALSE, 0);
+        }
+    }
+    gtk_widget_show_all(A.queue_box);
+}
+
+/* The queue window was closed. */
+static void on_queue_dlg_destroy(GtkWidget *w, gpointer d) {
+    A.queue_dlg  = NULL;
+    A.queue_prog = NULL;
+}
+
+/* Open (or raise) the queue window: what runs and what waits. */
+static void queue_dialog(void) {
+    if (A.queue_dlg) {
+        gtk_window_present(GTK_WINDOW(A.queue_dlg));
+        return;
+    }
+    A.queue_dlg =
+        gtk_dialog_new_with_buttons("qtag: operations queue", GTK_WINDOW(A.win), 0, "Close", GTK_RESPONSE_CLOSE, NULL);
+    gtk_window_set_default_size(GTK_WINDOW(A.queue_dlg), 520, 220);
+    GtkWidget *ca = gtk_dialog_get_content_area(GTK_DIALOG(A.queue_dlg));
+    gtk_container_set_border_width(GTK_CONTAINER(ca), 10);
+    GtkWidget *sc = gtk_scrolled_window_new(NULL, NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(sc), 160);
+    A.queue_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_container_add(GTK_CONTAINER(sc), A.queue_box);
+    gtk_box_pack_start(GTK_BOX(ca), sc, TRUE, TRUE, 0);
+    g_signal_connect(A.queue_dlg, "response", G_CALLBACK(gtk_widget_destroy), NULL);
+    g_signal_connect(A.queue_dlg, "destroy", G_CALLBACK(on_queue_dlg_destroy), NULL);
+    queue_dlg_fill();
+    gtk_widget_show_all(A.queue_dlg);
+}
+
+/* Status bar: queue depth, and the window kept current. */
+static void queue_ui(void) {
+    guint n = (A.job ? 1 : 0) + g_queue_get_length(A.queue);
+    if (A.btn_queue) {
+        char *t = g_strdup_printf("queue: %u", n);
+        gtk_button_set_label(GTK_BUTTON(A.btn_queue), t);
+        g_free(t);
+        gtk_widget_set_visible(A.btn_queue, n > 0);
+    }
+    if (A.queue_dlg && A.queue_dlg_gen != A.queue_gen)
+        queue_dlg_fill();
+    else if (A.queue_prog) {
+        char *t = job_progress();
+        gtk_label_set_text(GTK_LABEL(A.queue_prog), t);
+        g_free(t);
+    }
 }
 
 /* Stop background work, save the cache, leave. */
@@ -4160,42 +4729,80 @@ static void do_quit(void) {
     gtk_main_quit();
 }
 
-/* Quit dialog buttons. */
-static void on_quit_response(GtkDialog *dlg, int resp, gpointer d) {
-    if (resp == 1) {
-        A.quit_pending = TRUE;
-        gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(dlg, 1), FALSE);
-    }
-    else if (resp == 2) {
-        if (A.job) {
-            g_atomic_int_set(&A.job->cancel, 1);
-            job_finish();
-        }
+/* Quit now: the running operation finishes, the waiting ones are dropped. Returns how many were dropped. */
+static guint quit_now(void) {
+    guint n        = queue_drop_all();
+    A.quit_pending = TRUE;
+    if (!A.job)
         do_quit();
-    }
+    return n;
 }
 
-/* Leave, unless an edit is running: then ask. */
+/* Quit dialog buttons: 1 don't quit, 2 quit now. Closing the window means don't quit. */
+static void on_quit_response(GtkDialog *dlg, int resp, gpointer d) {
+    if (resp == 2) {
+        gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(dlg, 2), FALSE);
+        quit_now();
+        return;
+    }
+    A.quit_pending = FALSE;
+    gtk_widget_destroy(A.quit_dlg);
+    A.quit_dlg = NULL;
+    status("not quitting");
+}
+
+/* SIGHUP, SIGINT, SIGTERM: quit now (the running operation finishes first). A second one exits at once. */
+static gboolean on_signal(gpointer d) {
+    int         sig  = GPOINTER_TO_INT(d);
+    const char *name = sig == SIGHUP ? "SIGHUP" : sig == SIGINT ? "SIGINT" : "SIGTERM";
+    if (A.sigs++) {
+        printf("qtag: %s again: exiting now\n", name);
+        fflush(stdout);
+        _exit(128 + sig);
+    }
+    guint waiting = g_queue_get_length(A.queue);
+    if (A.job) {
+        char *p = job_progress();
+        printf("qtag: caught %s: finishing the current operation (%s); %u queued operation%s will not be processed\n",
+               name,
+               p,
+               waiting,
+               waiting == 1 ? "" : "s");
+        g_free(p);
+    }
+    else
+        printf("qtag: caught %s: no operation running; %u queued operation%s will not be processed; quitting\n",
+               name,
+               waiting,
+               waiting == 1 ? "" : "s");
+    fflush(stdout);
+    flush();
+    quit_now();
+    return G_SOURCE_CONTINUE;
+}
+
+/* Leave; with operations queued, wait for them in a dialog (Don't quit / Quit now). */
 static void request_quit(void) {
     if (A.restoring) {
         status("wait for the restore to finish");
         return;
     }
     flush();
-    if (job_running()) {
+    if (queue_busy()) {
         if (A.quit_dlg) {
             gtk_window_present(GTK_WINDOW(A.quit_dlg));
             return;
         }
-        A.quit_dlg = gtk_dialog_new_with_buttons("Tag edit still running",
+        A.quit_pending = TRUE; /* waiting is the default: qtag quits as soon as the queue is empty */
+        A.quit_dlg     = gtk_dialog_new_with_buttons("qtag: operations still queued",
                                                  GTK_WINDOW(A.win),
                                                  GTK_DIALOG_MODAL,
-                                                 "Wait for finish",
+                                                 "Don't quit",
                                                  1,
-                                                 "Close now",
+                                                 "Quit now",
                                                  2,
                                                  NULL);
-        A.quit_lbl = gtk_label_new("");
+        A.quit_lbl     = gtk_label_new("");
         gtk_container_set_border_width(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(A.quit_dlg))), 12);
         gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(A.quit_dlg))), A.quit_lbl);
         g_signal_connect(A.quit_dlg, "response", G_CALLBACK(on_quit_response), NULL);
@@ -4216,31 +4823,45 @@ static gboolean tick(gpointer d) {
     static int built_early = 0, built_final = 0;
     char      *s;
 
+    if (A.job && g_atomic_int_get(&A.job->finished))
+        job_finish();
+    queue_pump();
+    queue_ui();
+    if (A.quit_pending && !queue_busy()) {
+        do_quit();
+        return G_SOURCE_REMOVE;
+    }
+    if (A.quit_dlg) {
+        char       *p   = job_progress();
+        guint       w   = g_queue_get_length(A.queue);
+        const char *why = queue_blocked();
+        char       *t   = g_strdup_printf("%s%s%u more waiting%s%s%s.\nqtag quits as soon as the queue is empty.",
+                                  p,
+                                  *p ? "\n" : "",
+                                  w,
+                                  why ? " (" : "",
+                                  why ? why : "",
+                                  why ? ")" : "");
+        gtk_label_set_text(GTK_LABEL(A.quit_lbl), t);
+        g_free(t);
+        g_free(p);
+    }
     if (A.job) {
-        if (g_atomic_int_get(&A.job->finished)) {
-            job_finish();
-            save_cache_ui();
-            if (A.quit_pending) {
-                do_quit();
-                return G_SOURCE_REMOVE;
-            }
-            if (A.quit_dlg) {
-                gtk_widget_destroy(A.quit_dlg);
-                A.quit_dlg = NULL;
-            }
-        }
-        else {
-            s = g_strdup_printf("%s: %d / %ld", A.job->desc, g_atomic_int_get(&A.job->done), A.job->total);
-            gtk_label_set_text(GTK_LABEL(A.lbl_scan), s);
-            if (A.quit_dlg)
-                gtk_label_set_text(GTK_LABEL(A.quit_lbl), s);
-            g_free(s);
-            return G_SOURCE_CONTINUE;
-        }
+        char *p = job_progress();
+        guint w = g_queue_get_length(A.queue);
+        s       = w ? g_strdup_printf("%s  \u00B7  %u waiting", p, w) : g_strdup(p);
+        g_free(p);
+        gtk_label_set_text(GTK_LABEL(A.lbl_scan), s);
+        g_free(s);
+        return G_SOURCE_CONTINUE;
     }
 
     if (g_atomic_int_get(&A.scan_done) && !A.index_applied) {
         A.index_applied = TRUE;
+        save_cache_ui();
+        status("indexed %zu photos: %d read from the files, the rest from the index file",
+               A.pl->n,
+               g_atomic_int_get(&A.scan_read));
         if (A.date_sort || filter_on()) {
             A.filt_dirty = filter_on();
             regroup();
@@ -4258,7 +4879,12 @@ static gboolean tick(gpointer d) {
         s = g_strdup_printf("%zu photos indexed  \u00B7  %d tag%s cached", A.pl->n, nt, nt == 1 ? "" : "s");
     }
     else {
-        s = g_strdup_printf("indexing %d / %zu  \u00B7  %d tag%s so far\u2026", pos, A.pl->n, nt, nt == 1 ? "" : "s");
+        s = g_strdup_printf("indexing %d / %zu (%d read from files)  \u00B7  %d tag%s so far\u2026",
+                            pos,
+                            A.pl->n,
+                            g_atomic_int_get(&A.scan_read),
+                            nt,
+                            nt == 1 ? "" : "s");
         if (!built_early && pos > 300) {
             built_early = 1;
             build_suggestions();
@@ -4342,11 +4968,14 @@ static void load_css(void) {
 }
 
 /* Build the window and run. */
-int ui_run(PhotoList *pl, long start, const char *cache_path) {
+int ui_run(PhotoList *pl, long start, const char *cache_path, const char *root, int recurse) {
     memset(&A, 0, sizeof A);
     A.pl         = pl;
     A.cur        = -1;
     A.cache_path = cache_path;
+    A.root       = root;
+    A.rootlen    = strlen(root);
+    A.recurse    = recurse;
     A.tags       = g_ptr_array_new_with_free_func(g_free);
     A.renames    = g_array_new(FALSE, TRUE, sizeof(RenameRec));
     A.ncols      = 2;
@@ -4356,15 +4985,30 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     A.sel        = g_malloc0(pl->n);
     A.info       = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, info_free);
     g_mutex_init(&A.info_lock);
-    A.filt      = g_ptr_array_new_with_free_func(g_free);
-    A.recent    = g_ptr_array_new_with_free_func(g_free);
-    A.rec_cur   = -2;
-    A.date_sort = TRUE;
-    tagcache    = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
-    A.collapsed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    A.cache     = cache_new(pl);
-    if (cache_path)
-        tagfile_load(cache_path);
+    A.filt        = g_ptr_array_new_with_free_func(g_free);
+    A.recent      = g_ptr_array_new_with_free_func(g_free);
+    A.queue       = g_queue_new();
+    A.fixed       = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    A.pending_del = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    A.rec_cur     = -2;
+    A.date_sort   = TRUE;
+    tagcache      = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+    A.collapsed   = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    A.cache       = cache_new(pl);
+    if (cache_path) {
+        int bad = 0;
+        A.irows = index_load(cache_path, &bad);
+        if (bad)
+            fprintf(stderr, "qtag: %s: %d malformed line(s) ignored\n", cache_path, bad);
+    }
+    if (A.irows) { /* tag names for completion at once; counts come from the scan */
+        GHashTableIter it;
+        gpointer       k, v;
+        g_hash_table_iter_init(&it, A.irows);
+        while (g_hash_table_iter_next(&it, &k, &v))
+            for (char **t = ((IndexRow *)v)->tags; *t; t++)
+                vocab_touch(*t);
+    }
     load_css();
 
     A.win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -4511,7 +5155,28 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
         g_signal_connect(b, "clicked", G_CALLBACK(on_rotate_btn), NULL);
         gtk_box_pack_start(GTK_BOX(A.rot_box), b, FALSE, FALSE, 0);
     }
+    A.btn_fix = nofocus(gtk_button_new_with_label("Fix"));
+    gtk_widget_set_tooltip_text(A.btn_fix,
+                                "Levels + white balance: stretch each colour channel to full range (more contrast, "
+                                "colour cast removed). Shows a preview to accept or reject  (l)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_fix), "tiny");
+    g_signal_connect(A.btn_fix, "clicked", G_CALLBACK(on_fix_btn), NULL);
+    gtk_box_pack_start(GTK_BOX(A.rot_box), A.btn_fix, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(navl), A.rot_box, FALSE, FALSE, 0);
+    A.fix_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    {
+        const char *fxl[3] = {"Accept  (Enter)", "Reject  (Esc)", "Compare  (l)"};
+        GCallback   fc[3]  = {G_CALLBACK(fix_accept), G_CALLBACK(fix_reject), G_CALLBACK(fix_compare)};
+        for (int i = 0; i < 3; i++) {
+            GtkWidget *b = nofocus(gtk_button_new_with_label(fxl[i]));
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "tiny");
+            g_signal_connect_swapped(b, "clicked", fc[i], NULL);
+            gtk_box_pack_start(GTK_BOX(A.fix_box), b, FALSE, FALSE, 0);
+            gtk_widget_show(b);
+        }
+    }
+    gtk_widget_set_no_show_all(A.fix_box, TRUE);
+    gtk_box_pack_start(GTK_BOX(navl), A.fix_box, FALSE, FALSE, 0);
     A.grid_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 64, 512, 8);
     gtk_scale_set_draw_value(GTK_SCALE(A.grid_scale), FALSE);
     gtk_range_set_value(GTK_RANGE(A.grid_scale), A.gsize);
@@ -4703,8 +5368,9 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     GtkWidget *help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
         "g grid   in the grid: s by date, f filter, a all/any, u untagged, x clear, r refilter\n"
-        "e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
-        "[ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f fit   z 1:1   q  save and quit");
+        "o operations queue   e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
+        "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "
+        "fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);
     gtk_style_context_add_class(gtk_widget_get_style_context(help), "dim");
     gtk_box_pack_start(GTK_BOX(det), help, FALSE, FALSE, 0);
@@ -4715,6 +5381,13 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     A.lbl_scan   = gtk_label_new("");
     gtk_box_pack_start(GTK_BOX(bar), A.lbl_status, FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(bar), A.lbl_scan, FALSE, FALSE, 0);
+    A.btn_queue = nofocus(gtk_button_new_with_label("queue: 0"));
+    gtk_button_set_relief(GTK_BUTTON(A.btn_queue), GTK_RELIEF_NONE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_queue), "tiny");
+    gtk_widget_set_tooltip_text(A.btn_queue, "Operations running and waiting: click to see them  (o)");
+    g_signal_connect_swapped(A.btn_queue, "clicked", G_CALLBACK(queue_dialog), NULL);
+    gtk_widget_set_no_show_all(A.btn_queue, TRUE);
+    gtk_box_pack_end(GTK_BOX(bar), A.btn_queue, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(outer), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(outer), bar, FALSE, FALSE, 0);
 
@@ -4724,6 +5397,9 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     g_idle_add(first_show, GSIZE_TO_POINTER(start));
     A.scan_thr = g_thread_new("scan", scan_thread, NULL);
     g_timeout_add(250, tick, NULL);
+    g_unix_signal_add(SIGHUP, on_signal, GINT_TO_POINTER(SIGHUP));
+    g_unix_signal_add(SIGINT, on_signal, GINT_TO_POINTER(SIGINT));
+    g_unix_signal_add(SIGTERM, on_signal, GINT_TO_POINTER(SIGTERM));
     gtk_main();
     return 0;
 }

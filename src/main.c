@@ -21,8 +21,9 @@ static void usage(void) {
         "  --split-commas: rewrite tags like \"Dogs, cats\" as separate tags, then exit.\n"
         "  A slash makes a hierarchy: Critters/Dogs/Tyler (Tab completes one part at a time).\n"
         "  Tags are stored in each photo's embedded XMP dc:subject.\n"
-        "  The tag list is cached as plain text, one tag per line, in DIR/qtag-tags.txt\n"
-        "  (or FILE); it is only a speed-up and is rebuilt by a background scan.");
+        "  An index (one CSV line per photo: path, size, change time, date, tags) is kept in\n"
+        "  DIR/qtag-index.csv (or FILE); it is only a speed-up: photos whose line is missing or\n"
+        "  out of date are read again by the background scan.");
 }
 
 /* Entry point. */
@@ -90,10 +91,9 @@ int main(int argc, char **argv) {
     long start = S_ISDIR(st.st_mode) ? 0 : photolist_find(&pl, real);
     if (start < 0)
         start = 0;
-    char *cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-tags.txt", NULL);
-    g_free(root);
+    char *cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-index.csv", NULL);
     free(real);
 
     gtk_init(&argc, &argv);
-    return ui_run(&pl, start, cache);
+    return ui_run(&pl, start, cache, root, recurse);
 }

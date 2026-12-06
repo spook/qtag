@@ -28,14 +28,18 @@ build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c | build
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/retag.c src/tagname.c $(GTKL) -ljpeg
 
 # Unit test helper: tag names, vocabulary, tag cache file.
-build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c | build
-	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c $(GTKL)
+build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c $(GTKL)
 
 # Unit test helper: lossless rotation driver.
 build/orient_test: t/orient_test.c src/orient.c | build
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/orient_test.c src/orient.c $(GTKL) -ljpeg
 
-test: $(BIN) build/xmp_test build/unit_test build/orient_test
+# Unit test helper: levels + white balance.
+build/fix_test: t/fix_test.c src/fix.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/fix_test.c src/fix.c $(GTKL) -ljpeg
+
+test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test
 	prove -v t/
 
 install: $(BIN)

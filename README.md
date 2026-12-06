@@ -191,3 +191,42 @@ Between Add Tags and Suggested, a **RECENT** row shows the last 16 tags you adde
 set), most recent first. Click one, or press Alt+1 … Alt+9, Alt+0 for the first ten, to toggle it on the photo
 (or the selection). The row reorders only when you move to another photo, so it never shifts under the mouse.
 It lasts for the session; it is not saved.
+
+## v0.13: index file, operations queue, Fix
+
+**Index file.** `qtag-index.csv` in the browsed directory (or `--cache FILE`) replaces `qtag-tags.txt`
+(which can be deleted). One line per photo, plain CSV you can read or edit:
+
+    path,size,changed,date,tag,tag,...
+    2019/img 01.jpg,336020,1796521177.791107264,1999-12-25 10:15:28,People/Jane Doe,barn
+
+The path is relative to the browsed directory and is quoted only if it contains a comma or a quote;
+`changed` is the file's status-change time, which every write changes (even when the modification time
+is kept). At startup a photo whose size and change time still match its line is not opened at all; only
+new or changed photos are read. The file is saved when indexing finishes and on quit (also after a quit
+during indexing, so the next start carries on). With `--no-recurse` the lines for photos in subdirectories
+are kept. It is only a cache: delete it and the next start reads every photo again.
+
+**Operations queue.** Tag renames, edits to a selection of photos and deletes are queued and run one at a
+time, in order, in the background; they no longer have to wait for indexing or for each other (a delete
+waits for indexing to finish before it runs). The status bar shows `queue: N`; click it (or press `o`)
+for a window listing what runs (with progress) and what waits, with Cancel for waiting deletes and edits
+(a queued rename cannot be cancelled: its new name is already in use). Photos queued for the Trash show a
+red cross in the grid and "(queued for the Trash)" above the photo. Quitting with work queued opens a
+dialog that waits: qtag quits as soon as the queue is empty; **Don't quit** goes back, **Quit now** lets
+the running operation finish and drops the rest. SIGHUP, SIGINT and SIGTERM do the same as Quit now and
+print what happens to stdout, for example:
+
+    qtag: caught SIGTERM: finishing the current operation (tags +Qtwo on 121 photos: 115 / 121); 1 queued operation will not be processed
+
+A second signal exits at once (writes are atomic, so no photo is left half-written).
+
+**Fix (`l`, or the Fix button in the single-photo view).** Levels + white balance: each colour channel is
+stretched so its darkest 0.5% becomes black and its brightest 0.5% white. That adds contrast to flat or
+faded scans and removes colour casts. A photo already at full range is left alone ("nothing to fix").
+The preview shows the result: **Accept** (Enter), **Reject** (Esc, or moving to another photo), **Compare**
+(`l`, before/after). Accept rewrites the photo (same quantization tables, chroma sampling and progressive
+mode as the original, so about the same quality and size; EXIF, XMP, ICC and other metadata kept; a JPEG
+comment records what was done; modification time kept) and moves the original to the Trash. **Restore**
+undoes it: the fixed version goes to the Trash and the original comes back. Detail that is pure black or
+pure white in the scan cannot be brought back by this or any adjustment.
