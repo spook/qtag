@@ -325,3 +325,5 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
 - `-k FILE` is short for `--cache=FILE`, `-c FILE` for `--config=FILE` (`-kFILE` works too).
 - 0.16.2: clicking into the comment, date, Add Tags or filter box gives it the focus again (0.16.1 took it
   straight back out).
+- 0.16.3: the comment box's height is adjustable: drag the divider between it and the key help below it
+  (the help scrolls when squeezed). The divider above DETAILS still sets the height of the whole pane.

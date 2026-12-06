@@ -5662,7 +5662,12 @@ int ui_run(PhotoList  *pl,
     A.comment_buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(A.comment_view));
     g_signal_connect(A.comment_buf, "changed", G_CALLBACK(on_comment_changed), NULL);
     gtk_container_add(GTK_CONTAINER(csc), A.comment_view);
-    gtk_box_pack_start(GTK_BOX(det), csc, TRUE, TRUE, 0);
+    /* the comment box and the key help share the rest of the pane; drag the divider between them */
+    GtkWidget *cpane = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
+    gtk_paned_set_wide_handle(GTK_PANED(cpane), TRUE);
+    gtk_widget_set_can_focus(cpane, FALSE);
+    gtk_paned_pack1(GTK_PANED(cpane), csc, TRUE, FALSE);
+    gtk_box_pack_start(GTK_BOX(det), cpane, TRUE, TRUE, 0);
 
     GtkWidget *help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
@@ -5674,7 +5679,13 @@ int ui_run(PhotoList  *pl,
     gtk_widget_set_halign(help, GTK_ALIGN_START);
     gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(help), "dim");
-    gtk_box_pack_start(GTK_BOX(det), help, FALSE, FALSE, 0);
+    gtk_widget_set_valign(help, GTK_ALIGN_START);
+    GtkWidget *hsc = gtk_scrolled_window_new(NULL, NULL); /* scrolls when the comment box is dragged larger */
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(hsc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(hsc), TRUE);
+    gtk_widget_set_can_focus(hsc, FALSE);
+    gtk_container_add(GTK_CONTAINER(hsc), help);
+    gtk_paned_pack2(GTK_PANED(cpane), hsc, FALSE, TRUE);
 
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     gtk_style_context_add_class(gtk_widget_get_style_context(bar), "bar");
