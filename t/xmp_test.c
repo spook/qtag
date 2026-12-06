@@ -98,10 +98,9 @@ int main(int argc, char** argv) {
 
     /* comment and date */
     char* t5[] = {"barn", "Critters/Dogs"};
-    ok(xmp_write_all(p, t5, 2, "Tyler & Zed, \"summer\"", "1987-06", 1, err, sizeof err) == 0,
-       "write comment and date");
+    ok(xmp_write_all(p, t5, 2, "Rex & Zed, \"summer\"", "1987-06", 1, err, sizeof err) == 0, "write comment and date");
     XmpMeta m = {0};
-    ok(xmp_read_meta(p, &m) == 0 && m.comment && !strcmp(m.comment, "Tyler & Zed, \"summer\"") && m.date &&
+    ok(xmp_read_meta(p, &m) == 0 && m.comment && !strcmp(m.comment, "Rex & Zed, \"summer\"") && m.date &&
            !strcmp(m.date, "1987-06"),
        "read comment and date back");
     ok(tags_are(p, t5, 2), "tags intact after meta write");
@@ -119,13 +118,13 @@ int main(int argc, char** argv) {
     xmp_write_all(p, (char*[]){"NOELLA", "barn"}, 2, "keep me", "2001-02-03T04:05:06", 1, err, sizeof err);
 
     /* hierarchy rename and set edits */
-    char* h1[] = {"Critters", "critters/Dogs/Tyler", "Critters/Cats", "barn", "Crittersville"};
+    char* h1[] = {"Critters", "critters/Dogs/Rex", "Critters/Cats", "barn", "Crittersville"};
     xmp_write_tags(p, h1, 5, err, sizeof err);
     ok(retag_file(p, "CRITTERS", "Animals", err, sizeof err) == 1, "parent rename changes file");
-    ok(tags_are(p, (char*[]){"Animals", "Animals/Dogs/Tyler", "Animals/Cats", "barn", "Crittersville"}, 5),
+    ok(tags_are(p, (char*[]){"Animals", "Animals/Dogs/Rex", "Animals/Cats", "barn", "Crittersville"}, 5),
        "parent rename carries every tag beneath it, not look-alikes");
     ok(retag_file(p, "Animals/Dogs", "Pets", err, sizeof err) == 1 &&
-           tags_are(p, (char*[]){"Animals", "Pets/Tyler", "Animals/Cats", "barn", "Crittersville"}, 5),
+           tags_are(p, (char*[]){"Animals", "Pets/Rex", "Animals/Cats", "barn", "Crittersville"}, 5),
        "sub-parent rename");
     unsigned am;
     unsigned rm;
@@ -133,10 +132,10 @@ int main(int argc, char** argv) {
                1 &&
            am == 1u && rm == 1u,
        "apply: add new, skip existing, remove one");
-    ok(tags_are(p, (char*[]){"Pets/Tyler", "Animals/Cats", "barn", "Crittersville", "new"}, 5), "apply result");
+    ok(tags_are(p, (char*[]){"Pets/Rex", "Animals/Cats", "barn", "Crittersville", "new"}, 5), "apply result");
     ok(retag_apply(p, (char*[]){"new"}, 1, NULL, 0, &am, &rm, err, sizeof err) == 0, "apply: nothing to do");
     ok(xmp_write_all(p, NULL, -1, "meta only", "2000", 1, err, sizeof err) == 0 &&
-           tags_are(p, (char*[]){"Pets/Tyler", "Animals/Cats", "barn", "Crittersville", "new"}, 5),
+           tags_are(p, (char*[]){"Pets/Rex", "Animals/Cats", "barn", "Crittersville", "new"}, 5),
        "n<0 leaves tags alone");
     xmp_write_all(p, (char*[]){"NOELLA", "barn"}, 2, "keep me", "2001-02-03T04:05:06", 1, err, sizeof err);
 

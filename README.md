@@ -54,7 +54,7 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
 
 ## Hierarchy, details, layout (v0.4)
 
-- A slash makes a hierarchy: `Critters/Dogs/Tyler`. In the add box, Tab accepts the suggested
+- A slash makes a hierarchy: `Critters/Dogs/Rex`. In the add box, Tab accepts the suggested
   completion one part at a time. Tags are grouped under their first part in both the photo's
   tags and the suggestions; click a group header to collapse or expand it.
 - `c` (or the button) cycles 1, 2 or 3 tag columns. The divider between image and tag panes

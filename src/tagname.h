@@ -9,7 +9,7 @@
  * become one space, leading/trailing space and junk ( / \ | , ; : # ) removed, max 100
  * characters. Returns a g_malloc'd string, or NULL if nothing usable is left.
  * Commas separate tags, so a tag never contains one. A slash makes a hierarchy
- * ("Critters/Dogs/Tyler"): spaces around slashes and empty parts are removed.
+ * ("Critters/Dogs/Rex"): spaces around slashes and empty parts are removed.
  */
 char* tag_normalize(const char* raw);
 

@@ -48,14 +48,14 @@ int main(void) {
     char* long_tag = g_strnfill(101, 'x');
     norm(long_tag, NULL);
     g_free(long_tag);
-    norm("Critters / Dogs//Tyler/", "Critters/Dogs/Tyler");
+    norm("Critters / Dogs//Rex/", "Critters/Dogs/Rex");
     norm("/Critters/Dogs", "Critters/Dogs");
     GPtrArray* sp = g_ptr_array_new_with_free_func(g_free);
-    g_ptr_array_add(sp, g_strdup("Dogs, critters, Tyler"));
-    g_ptr_array_add(sp, g_strdup("TYLER"));
+    g_ptr_array_add(sp, g_strdup("Dogs, critters, Rex"));
+    g_ptr_array_add(sp, g_strdup("REX"));
     g_ptr_array_add(sp, g_strdup("barn"));
     ok(tags_split_commas(sp) == 1 && sp->len == 4 && !strcmp(sp->pdata[1], "critters") &&
-           !strcmp(sp->pdata[2], "Tyler") && !strcmp(sp->pdata[3], "barn"),
+           !strcmp(sp->pdata[2], "Rex") && !strcmp(sp->pdata[3], "barn"),
        "comma tag splits and dedupes");
     g_ptr_array_free(sp, TRUE);
     {
@@ -275,8 +275,8 @@ int main(void) {
         r = policy_rewrite(p, "Events/Christmas/Morning", 0, NULL);
         ok(!strcmp(r, "Events/Holidays/Christmas/Morning"), "rewrite without a date drops YYYY, keeps the rest");
         g_free(r);
-        r = policy_rewrite(p, "critters/Dogs/Tyler", 0, &rule);
-        ok(!strcmp(r, "Animals/Dogs/Tyler") && rule, "synonym, with what is under it");
+        r = policy_rewrite(p, "critters/Dogs/Rex", 0, &rule);
+        ok(!strcmp(r, "Animals/Dogs/Rex") && rule, "synonym, with what is under it");
         g_free(r);
         r = policy_rewrite(p, "Critters", 0, NULL);
         ok(!strcmp(r, "Animals") && policy_bare_group(p, r), "a synonym of a group is a bare group too");
