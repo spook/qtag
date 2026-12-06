@@ -249,8 +249,9 @@ static gboolean counted(void) {
     return g_atomic_int_get(&A.scan_done) || A.cur < g_atomic_int_get(&A.scan_pos);
 }
 
-/* ---- per-photo tag cache (thread safe) ---- */
-
+/*
+ *  -- Per-photo tag cache (thread safe) --
+ */
 /* Forget one photo's cached tags. */
 static void tagcache_drop(long idx) {
     g_mutex_lock(&tagcache_lock);
@@ -292,8 +293,9 @@ static GPtrArray *tagcache_copy(long idx) {
     return out;
 }
 
-/* ---- set editing: tag counts over the selected photos ---- */
-
+/*
+ *  -- Set editing: tag counts over the selected photos --
+ */
 /* More than one photo selected in the grid: tag edits apply to all of them. */
 static gboolean set_mode(void) {
     return A.grid_mode && A.sel_n >= 2;
@@ -2052,8 +2054,9 @@ static void rotate_photo(int dir) {
     prefetch_around(A.cur, bw, bh);
 }
 
-/* ---- fix: levels + white balance ---- */
-
+/*
+ *  -- Fix: levels + white balance --
+ */
 /* Normal buttons again after a preview. */
 static void fix_ui(gboolean previewing) {
     gtk_widget_set_visible(A.fix_box, previewing);
@@ -2167,8 +2170,9 @@ static void on_fix_btn(GtkButton *b, gpointer d) {
     fix_start();
 }
 
-/* ---- grid view ---- */
-
+/*
+ *  -- Grid view --
+ */
 #define GGAP 8
 #define DIVH 30 /* height of a date divider */
 
@@ -4006,8 +4010,9 @@ static const char *entry_segment(const char *txt) {
     return seg;
 }
 
-/* ---- Add Tags matching: how a typed piece is matched against known tags ---- */
-
+/*
+ *  -- Add Tags matching: how a typed piece is matched against known tags --
+ */
 /* Match levels, best first. */
 enum { M_EXACT, M_LEAF, M_LEAFPRE, M_WORDPRE, M_PATHPRE, M_SUBSTR };
 #define POP_ROWS 10
@@ -4737,8 +4742,9 @@ static void start_rename(const char *oldname, const char *newname) {
     queue_add(j);
 }
 
-/* ---- operations queue ---- */
-
+/*
+ *  -- Operations queue --
+ */
 /* Is anything running or waiting? */
 static gboolean queue_busy(void) {
     return A.job || !g_queue_is_empty(A.queue);
