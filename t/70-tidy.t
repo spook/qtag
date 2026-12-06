@@ -74,7 +74,27 @@ like($out, qr/\bs\s+= "x";/,                           'strings stay left aligne
 like($out, qr/\bt\s+= foo\(1, 2\);/,                   'a call with commas is one initializer');
 like($out, qr/for \(int i = 0, n = 3; i < n; i\+\+\)/, 'for header untouched');
 like($out, qr/x = 1, y = 2;/,                          'comma expression untouched');
+
 my $d1 = $out;
 system($tool, $d);
 is(do {local (@ARGV, $/) = $d; <>}, $d1, 'declarations: second run changes nothing');
+
+# a blank line between a multi-line comment and a single-line comment after it
+my $c = "$dir/c.c";
+open $fh, '>', $c or die;
+print $fh
+    "/*\n *  -- Section --\n */\n/* First function. */\nint f(void);\n\n/*\n * Doc\n */\nint g(void);\n/* a */\n/* b */\nint h(void);\n";
+close $fh;
+is(system($tool, $c) >> 8, 0, 'tidy: comments');
+$out = do {local (@ARGV, $/) = $c; <>};
+like(
+    $out,
+    qr{ \*/\n\n/\* First function\. \*/\nint f},
+    'blank line between the section comment and the next comment'
+);
+like($out, qr{ \*/\nint g},          'a multi-line comment before code is left attached');
+like($out, qr{/\* a \*/\n/\* b \*/}, 'two single-line comments stay together');
+my $c1 = $out;
+system($tool, $c);
+is(do {local (@ARGV, $/) = $c; <>}, $c1, 'comments: second run changes nothing');
 done_testing;

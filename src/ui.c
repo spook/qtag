@@ -324,6 +324,7 @@ static gboolean counted(void) {
 /*
  *  -- Per-photo tag cache (thread safe) --
  */
+
 /* Forget one photo's cached tags. */
 static void tagcache_drop(long idx) {
     g_mutex_lock(&tagcache_lock);
@@ -368,6 +369,7 @@ static GPtrArray* tagcache_copy(long idx) {
 /*
  *  -- Set editing: tag counts over the selected photos --
  */
+
 /* More than one photo selected in the grid: tag edits apply to all of them. */
 static gboolean set_mode(void) {
     return A.grid_mode && A.sel_n >= 2;
@@ -2146,6 +2148,7 @@ static void rotate_photo(int dir) {
 /*
  *  -- Fix: levels + white balance --
  */
+
 /* Normal buttons again after a preview. */
 static void fix_ui(gboolean previewing) {
     gtk_widget_set_visible(A.fix_box, previewing);
@@ -4162,6 +4165,7 @@ static const char* entry_segment(const char* txt) {
 /*
  *  -- Add Tags matching: how a typed piece is matched against known tags --
  */
+
 /* Match levels, best first. */
 enum { M_EXACT, M_LEAF, M_LEAFPRE, M_WORDPRE, M_PATHPRE, M_SUBSTR };
 #define POP_ROWS 10
@@ -4909,6 +4913,7 @@ static void start_rename(const char* oldname, const char* newname) {
 /*
  *  -- Operations queue --
  */
+
 /* Is anything running or waiting? */
 static gboolean queue_busy(void) {
     return A.job || !g_queue_is_empty(A.queue);

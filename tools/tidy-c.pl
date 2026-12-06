@@ -339,6 +339,27 @@ sub spew {
     close $fh         or die "$path: $!\n";
 }
 
+# Put a blank line between a multi-line comment (one that ends with a line holding only */) and a
+# single-line comment right after it, as in the section comments:
+#     /*
+#      *  -- Section --
+#      */
+#
+#     /* Description of the first function. */
+# Returns the new text.
+sub space_comments {
+    my ($src) = @_;
+    my @line  = split /\n/, $src, -1;
+    my @out   = ();
+
+    for my $i (0 .. $#line) {
+        push @out, $line[$i];
+        push @out, ''
+            if $line[$i] =~ m{^\s*\*/\s*$} && ($line[$i + 1] // '') =~ m{^\s*(?:/\*.*\*/|//.*)\s*$};
+    }
+    return join "\n", @out;
+}
+
 # The tidy text of a source file
 # Args: path, text
 sub tidy {
@@ -346,7 +367,7 @@ sub tidy {
 
     $text = split_decls(split_literals($text));
     $text = align_numbers(clang_format($text, $path)) if $opt{format};
-    return $text;
+    return space_comments($text);
 }
 
 #
@@ -412,6 +433,11 @@ aligns the C<=> of consecutive declarations.
 
 In a run of consecutive declarations whose C<=> line up, the numeric initializers are right aligned
 (C<int a =   0;> over C<int c = 333;>); strings and other values stay left aligned.
+
+=item 5.
+
+A multi-line comment that ends with a line holding only C<*/> and is immediately followed by a
+single-line comment gets a blank line between the two.
 
 =back
 
