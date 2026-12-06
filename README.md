@@ -327,3 +327,5 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
   straight back out).
 - 0.16.3: the comment box's height is adjustable: drag the divider between it and the key help below it
   (the help scrolls when squeezed). The divider above DETAILS still sets the height of the whole pane.
+- 0.16.4: clicking a row in the Add Tags (or filter) drop-down picks it again; since 0.16.1 the click closed
+  the list instead.

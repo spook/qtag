@@ -5027,6 +5027,8 @@ static gboolean on_win_press(GtkWidget *w, GdkEventButton *e, gpointer d) {
     GtkWidget *boxes[] = {A.comment_view, A.date_entry, A.entry, A.fentry};
     if (!f)
         return FALSE;
+    if (hit && A.pop && (hit == A.pop || gtk_widget_is_ancestor(hit, A.pop)))
+        return FALSE; /* a click in the tag drop-down: its row is being picked, the box keeps the focus */
     for (guint i = 0; i < G_N_ELEMENTS(boxes); i++)
         if (boxes[i] && hit && (hit == boxes[i] || gtk_widget_is_ancestor(hit, boxes[i])))
             return FALSE; /* the click was in a text box: it keeps (or takes) the focus */
