@@ -5,16 +5,16 @@
 #include <stddef.h>
 
 typedef struct {
-    char **paths;
+    char** paths;
     size_t n;
 } PhotoList;
 
 /* Fill pl with every .jpg/.jpeg in root (a directory), and in its subdirectories if recurse; sorted. Returns count. */
-size_t photolist_scan(PhotoList *pl, const char *root, int recurse);
+size_t photolist_scan(PhotoList* pl, const char* root, int recurse);
 
 /* Index of path in pl, or -1. */
-long photolist_find(const PhotoList *pl, const char *path);
+long photolist_find(const PhotoList* pl, const char* path);
 
-void photolist_free(PhotoList *pl);
+void photolist_free(PhotoList* pl);
 
 #endif

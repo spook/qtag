@@ -10,6 +10,6 @@
  * full size. full_w/full_h (may be NULL) get the upright full-resolution size.
  * Returns NULL on any error.
  */
-GdkPixbuf *jpeg_load(const char *path, int box_w, int box_h, int *full_w, int *full_h);
+GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* full_h);
 
 #endif

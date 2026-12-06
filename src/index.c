@@ -10,7 +10,7 @@
 
 /* Free a row. */
 void index_row_free(gpointer p) {
-    IndexRow *r = p;
+    IndexRow* r = p;
     if (!r)
         return;
     g_free(r->path);
@@ -21,22 +21,22 @@ void index_row_free(gpointer p) {
 }
 
 /* Change time as text. */
-char *index_stamp(const struct stat *st) {
+char* index_stamp(const struct stat* st) {
     return g_strdup_printf("%lld.%09ld", (long long)st->st_ctim.tv_sec, (long)st->st_ctim.tv_nsec);
 }
 
 /* Append a field, quoted only when it has to be. */
-void index_csv_put(GString *g, const char *f) {
+void index_csv_put(GString* g, const char* f) {
     size_t n     = strlen(f);
     int    quote = n && (f[0] == ' ' || f[n - 1] == ' ');
-    for (const char *p = f; *p && !quote; p++)
+    for (const char* p = f; *p && !quote; p++)
         quote = *p == ',' || *p == '"' || *p == '\n' || *p == '\r';
     if (!quote) {
         g_string_append(g, f);
         return;
     }
     g_string_append_c(g, '"');
-    for (const char *p = f; *p; p++) {
+    for (const char* p = f; *p; p++) {
         if (*p == '"')
             g_string_append_c(g, '"');
         g_string_append_c(g, *p);
@@ -45,11 +45,11 @@ void index_csv_put(GString *g, const char *f) {
 }
 
 /* Split a CSV line into fields; NULL if a quote is not closed properly. */
-GPtrArray *index_csv_split(const char *line) {
-    GPtrArray  *out = g_ptr_array_new_with_free_func(g_free);
-    const char *p   = line;
+GPtrArray* index_csv_split(const char* line) {
+    GPtrArray*  out = g_ptr_array_new_with_free_func(g_free);
+    const char* p   = line;
     for (;;) {
-        GString *f = g_string_new(NULL);
+        GString* f = g_string_new(NULL);
         if (*p == '"') {
             p++;
             for (;;) {
@@ -88,41 +88,41 @@ GPtrArray *index_csv_split(const char *line) {
 }
 
 /* Load the file. Quoted fields with newlines are not supported across lines (photo paths never need it). */
-GHashTable *index_load(const char *file, int *bad) {
-    char *txt = NULL;
+GHashTable* index_load(const char* file, int* bad) {
+    char* txt = NULL;
     if (bad)
         *bad = 0;
     if (!g_file_get_contents(file, &txt, NULL, NULL))
         return NULL;
-    GHashTable *t     = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, index_row_free);
-    char      **lines = g_strsplit(txt, "\n", -1);
+    GHashTable* t     = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, index_row_free);
+    char**      lines = g_strsplit(txt, "\n", -1);
     g_free(txt);
-    for (char **l = lines; *l; l++) {
-        char  *s = *l;
+    for (char** l = lines; *l; l++) {
+        char*  s = *l;
         size_t n = strlen(s);
         if (n && s[n - 1] == '\r')
             s[n - 1] = 0;
         if (!*s || *s == '#')
             continue;
-        GPtrArray *f    = g_utf8_validate(s, -1, NULL) ? index_csv_split(s) : NULL;
-        char      *end  = NULL;
+        GPtrArray* f    = g_utf8_validate(s, -1, NULL) ? index_csv_split(s) : NULL;
+        char*      end  = NULL;
         gint64     size = f && f->len >= 4 ? g_ascii_strtoll(f->pdata[1], &end, 10) : -1;
-        if (!f || f->len < 4 || !*(char *)f->pdata[0] || size < 0 || (end && *end)) {
+        if (!f || f->len < 4 || !*(char*)f->pdata[0] || size < 0 || (end && *end)) {
             if (bad)
                 (*bad)++;
             if (f)
                 g_ptr_array_free(f, TRUE);
             continue;
         }
-        IndexRow *r = g_new0(IndexRow, 1);
+        IndexRow* r = g_new0(IndexRow, 1);
         r->path     = g_strdup(f->pdata[0]);
         r->size     = size;
         r->stamp    = g_strdup(f->pdata[2]);
         r->date     = g_strdup(f->pdata[3]);
-        r->tags     = g_new0(char *, f->len - 4 + 1);
+        r->tags     = g_new0(char*, f->len - 4 + 1);
         int k       = 0;
         for (guint i = 4; i < f->len; i++)
-            if (*(char *)f->pdata[i])
+            if (*(char*)f->pdata[i])
                 r->tags[k++] = g_strdup(f->pdata[i]);
         g_ptr_array_free(f, TRUE);
         g_hash_table_replace(t, r->path, r);
@@ -132,28 +132,28 @@ GHashTable *index_load(const char *file, int *bad) {
 }
 
 /* Save atomically; unchanged content leaves the file (and its time) alone. */
-int index_save(const char *file, GPtrArray *rows, char *err, size_t errlen) {
-    GString *g = g_string_new(
+int index_save(const char* file, GPtrArray* rows, char* err, size_t errlen) {
+    GString* g = g_string_new(
         "# qtag photo index: path,size,changed,date,tag,tag,...\n"
         "# A cache, rebuilt from the photos when missing or out of date; safe to delete.\n");
     for (guint i = 0; i < rows->len; i++) {
-        IndexRow *r = rows->pdata[i];
+        IndexRow* r = rows->pdata[i];
         index_csv_put(g, r->path);
         g_string_append_printf(g, ",%" G_GINT64_FORMAT ",", r->size);
         index_csv_put(g, r->stamp ? r->stamp : "");
         g_string_append_c(g, ',');
         index_csv_put(g, r->date ? r->date : "");
-        for (char **t = r->tags; t && *t; t++) {
+        for (char** t = r->tags; t && *t; t++) {
             g_string_append_c(g, ',');
             index_csv_put(g, *t);
         }
         g_string_append_c(g, '\n');
     }
     int   rc  = 0;
-    char *old = NULL;
+    char* old = NULL;
     gsize ol  = 0;
     if (!(g_file_get_contents(file, &old, &ol, NULL) && ol == g->len && !memcmp(old, g->str, ol))) {
-        GError *e = NULL;
+        GError* e = NULL;
         if (!g_file_set_contents(file, g->str, (gssize)g->len, &e)) {
             snprintf(err, errlen, "%s", e->message);
             g_error_free(e);

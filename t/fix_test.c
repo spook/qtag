@@ -9,12 +9,12 @@
 #include "../src/fix.h"
 
 /* A 64x48 low-contrast picture with a yellow cast: R 90..190, G 80..170, B 40..110. */
-static int make(const char *path) {
+static int make(const char* path) {
     struct jpeg_compress_struct c;
     struct jpeg_error_mgr       e;
     c.err = jpeg_std_error(&e);
     jpeg_create_compress(&c);
-    FILE *fp = fopen(path, "wb");
+    FILE* fp = fopen(path, "wb");
     if (!fp)
         return 1;
     jpeg_stdio_dest(&c, fp);
@@ -43,12 +43,12 @@ static int make(const char *path) {
 }
 
 /* Decode to RGB (malloc'd), sizes out. */
-static unsigned char *decode(const char *path, int *w, int *h) {
+static unsigned char* decode(const char* path, int* w, int* h) {
     struct jpeg_decompress_struct d;
     struct jpeg_error_mgr         e;
     d.err = jpeg_std_error(&e);
     jpeg_create_decompress(&d);
-    FILE *fp = fopen(path, "rb");
+    FILE* fp = fopen(path, "rb");
     if (!fp)
         return NULL;
     jpeg_stdio_src(&d, fp);
@@ -57,7 +57,7 @@ static unsigned char *decode(const char *path, int *w, int *h) {
     jpeg_start_decompress(&d);
     *w                = d.output_width;
     *h                = d.output_height;
-    unsigned char *px = malloc((size_t)*w * *h * 3);
+    unsigned char* px = malloc((size_t)*w * *h * 3);
     while (d.output_scanline < d.output_height) {
         JSAMPROW r = px + (size_t)d.output_scanline * *w * 3;
         jpeg_read_scanlines(&d, &r, 1);
@@ -68,13 +68,13 @@ static unsigned char *decode(const char *path, int *w, int *h) {
     return px;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc < 3)
         return 2;
     if (!strcmp(argv[1], "make"))
         return make(argv[2]);
     int            w, h;
-    unsigned char *px = decode(argv[2], &w, &h);
+    unsigned char* px = decode(argv[2], &w, &h);
     if (!px)
         return 1;
     if (!strcmp(argv[1], "range")) { /* "w h rmin rmax gmin gmax bmin bmax" */

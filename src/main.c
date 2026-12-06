@@ -47,7 +47,7 @@ static void usage(void) {
 }
 
 /* Value of --opt=VALUE, --opt VALUE, -o VALUE or -oVALUE (advancing *i); NULL if argv[*i] is not that option. */
-static const char *opt_value(int argc, char **argv, int *i, const char *opt) {
+static const char* opt_value(int argc, char** argv, int* i, const char* opt) {
     size_t n = strlen(opt);
     if (strncmp(argv[*i], opt, n))
         return NULL;
@@ -68,12 +68,12 @@ static const char *opt_value(int argc, char **argv, int *i, const char *opt) {
 }
 
 /* Entry point. */
-int main(int argc, char **argv) {
-    const char *arg       = NULL;
+int main(int argc, char** argv) {
+    const char* arg       = NULL;
     const char *cache_opt = NULL, *config_opt = NULL, *v;
     int         no_policy = 0, no_cache = 0, split = 0, recurse = 1, only_args = 0, check = 0;
     for (int i = 1; i < argc; i++) {
-        const char *a = argv[i];
+        const char* a = argv[i];
         if (only_args || a[0] != '-' || !a[1]) {
             if (arg) {
                 fprintf(stderr, "qtag: one DIR or PHOTO only ('%s' and '%s')\n", arg, a);
@@ -125,8 +125,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "qtag: cannot open %s\n", arg);
         return 1;
     }
-    char *real = realpath(arg, NULL);
-    char *root = S_ISDIR(st.st_mode) ? g_strdup(real) : g_path_get_dirname(real);
+    char* real = realpath(arg, NULL);
+    char* root = S_ISDIR(st.st_mode) ? g_strdup(real) : g_path_get_dirname(real);
 
     PhotoList pl;
     photolist_scan(&pl, root, recurse);
@@ -152,13 +152,13 @@ int main(int argc, char **argv) {
     long start = S_ISDIR(st.st_mode) ? 0 : photolist_find(&pl, real);
     if (start < 0)
         start = 0;
-    char *cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-index.csv", NULL);
+    char* cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-index.csv", NULL);
     free(real);
 
-    Policy *policy = NULL;
-    char   *cfg    = NULL;
+    Policy* policy = NULL;
+    char*   cfg    = NULL;
     if (!no_policy) {
-        char *here = g_build_filename(root, "qtag.cfg", NULL);
+        char* here = g_build_filename(root, "qtag.cfg", NULL);
         if (config_opt)
             cfg = g_strdup(config_opt);
         else if (g_file_test(here, G_FILE_TEST_EXISTS))
@@ -166,7 +166,7 @@ int main(int argc, char **argv) {
         else {
             cfg = g_build_filename(g_get_user_config_dir(), "qtag", "qtag.cfg", NULL);
             if (!g_file_test(cfg, G_FILE_TEST_EXISTS)) {
-                char *dir = g_path_get_dirname(cfg);
+                char* dir = g_path_get_dirname(cfg);
                 g_mkdir_with_parents(dir, 0755);
                 g_free(dir);
                 if (g_file_set_contents(cfg, policy_default_text(), -1, NULL))

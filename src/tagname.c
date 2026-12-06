@@ -8,11 +8,11 @@
 #define MAX_LEN 100
 
 /* Clean a typed tag; NULL if empty or too long. */
-char *tag_normalize(const char *raw) {
-    char    *v     = g_utf8_make_valid(raw, -1);
-    GString *g     = g_string_new(NULL);
+char* tag_normalize(const char* raw) {
+    char*    v     = g_utf8_make_valid(raw, -1);
+    GString* g     = g_string_new(NULL);
     int      space = 0;
-    for (const char *p = v; *p; p = g_utf8_next_char(p)) {
+    for (const char* p = v; *p; p = g_utf8_next_char(p)) {
         gunichar c = g_utf8_get_char(p);
         if (g_unichar_isspace(c) || g_unichar_iscntrl(c)) {
             space = 1;
@@ -30,13 +30,13 @@ char *tag_normalize(const char *raw) {
         len--;
     while (st < len && strchr(JUNK, g->str[st]))
         st++;
-    char *out = g_strndup(g->str + st, len - st);
+    char* out = g_strndup(g->str + st, len - st);
     g_string_free(g, TRUE);
     if (strchr(out, '/')) {
         /* hierarchy: trim each part, drop empty parts, re-join with single slashes */
-        char   **parts = g_strsplit(out, "/", -1);
-        GString *j     = g_string_new(NULL);
-        for (char **q = parts; *q; q++) {
+        char**   parts = g_strsplit(out, "/", -1);
+        GString* j     = g_string_new(NULL);
+        for (char** q = parts; *q; q++) {
             g_strstrip(*q);
             if (!**q)
                 continue;
@@ -56,12 +56,12 @@ char *tag_normalize(const char *raw) {
 }
 
 /* Case-folded copy. */
-char *tag_fold(const char *s) {
+char* tag_fold(const char* s) {
     return g_utf8_casefold(s, -1);
 }
 
 /* Equal ignoring case. */
-int tag_same(const char *a, const char *b) {
+int tag_same(const char* a, const char* b) {
     char *x = tag_fold(a), *y = tag_fold(b);
     int   r = strcmp(x, y) == 0;
     g_free(x);
@@ -70,7 +70,7 @@ int tag_same(const char *a, const char *b) {
 }
 
 /* Is s already in a (ignoring case)? */
-static int has_tag(GPtrArray *a, const char *s) {
+static int has_tag(GPtrArray* a, const char* s) {
     for (guint i = 0; i < a->len; i++)
         if (tag_same(a->pdata[i], s))
             return 1;
@@ -78,20 +78,20 @@ static int has_tag(GPtrArray *a, const char *s) {
 }
 
 /* Replace any tag containing commas by its comma-separated parts. */
-int tags_split_commas(GPtrArray *tags) {
+int tags_split_commas(GPtrArray* tags) {
     int        changed = 0;
-    GPtrArray *out     = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray* out     = g_ptr_array_new_with_free_func(g_free);
     for (guint i = 0; i < tags->len; i++) {
-        const char *t = tags->pdata[i];
+        const char* t = tags->pdata[i];
         if (!strchr(t, ',')) {
             if (!has_tag(out, t))
                 g_ptr_array_add(out, g_strdup(t));
             continue;
         }
         changed      = 1;
-        char **parts = g_strsplit(t, ",", -1);
-        for (char **q = parts; *q; q++) {
-            char *c = tag_normalize(*q);
+        char** parts = g_strsplit(t, ",", -1);
+        for (char** q = parts; *q; q++) {
+            char* c = tag_normalize(*q);
             if (c && !has_tag(out, c))
                 g_ptr_array_add(out, c);
             else
@@ -109,7 +109,7 @@ int tags_split_commas(GPtrArray *tags) {
 }
 
 /* Parse digits at *p (1..maxd of them) into *v, advancing; 0 if none. */
-static int num(const char **p, int maxd, int *v) {
+static int num(const char** p, int maxd, int* v) {
     int n = 0;
     *v    = 0;
     while (n < maxd && g_ascii_isdigit(**p)) {
@@ -121,10 +121,10 @@ static int num(const char **p, int maxd, int *v) {
 }
 
 /* Tidy a typed date: YYYY, YYYY-MM, YYYY-MM-DD, optionally THH:MM[:SS]. */
-char *date_normalize(const char *raw) {
-    char       *t   = g_strstrip(g_strdup(raw));
-    const char *p   = t;
-    char       *out = NULL;
+char* date_normalize(const char* raw) {
+    char*       t   = g_strstrip(g_strdup(raw));
+    const char* p   = t;
+    char*       out = NULL;
     int         y, mo = 0, d = 0, hh = -1, mi = 0, ss = -1;
     if (num(&p, 4, &y) != 4 || y < 1000 || y > 2999)
         goto done;
@@ -154,7 +154,7 @@ char *date_normalize(const char *raw) {
     }
     if (*p)
         goto done;
-    GString *g = g_string_new(NULL);
+    GString* g = g_string_new(NULL);
     g_string_printf(g, "%04d", y);
     if (mo)
         g_string_append_printf(g, "-%02d", mo);
@@ -171,9 +171,9 @@ done:
 }
 
 /* "/rest" part when t lies under parent in the hierarchy (ignoring case), else NULL. */
-const char *tag_under(const char *t, const char *parent) {
-    for (const char *p = strchr(t, '/'); p; p = strchr(p + 1, '/')) {
-        char *pre  = g_strndup(t, p - t);
+const char* tag_under(const char* t, const char* parent) {
+    for (const char* p = strchr(t, '/'); p; p = strchr(p + 1, '/')) {
+        char* pre  = g_strndup(t, p - t);
         int   same = tag_same(pre, parent);
         g_free(pre);
         if (same)

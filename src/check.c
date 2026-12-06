@@ -11,54 +11,54 @@
 #include "xmp.h"
 
 typedef struct {
-    char *spelling;
+    char* spelling;
     long  n;
 } Spelling;
 
 /* Free a Spelling. */
 static void spelling_free(gpointer p) {
-    Spelling *s = p;
+    Spelling* s = p;
     g_free(s->spelling);
     g_free(s);
 }
 
 /* Alphabetical, for sorting an array of strings. */
 static int by_str(gconstpointer a, gconstpointer b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
+    return strcmp(*(char* const*)a, *(char* const*)b);
 }
 
 /* Spellings by count (most used first), then alphabetically. */
 static int by_count(gconstpointer a, gconstpointer b) {
-    const Spelling *x = *(Spelling *const *)a, *y = *(Spelling *const *)b;
+    const Spelling *x = *(Spelling* const*)a, *y = *(Spelling* const*)b;
     if (x->n != y->n)
         return x->n > y->n ? -1 : 1;
     return strcmp(x->spelling, y->spelling);
 }
 
 /* One problem line. */
-static void report(FILE *out, const char *rel, const char *tag, const char *fmt, ...) G_GNUC_PRINTF(4, 5);
-static void report(FILE *out, const char *rel, const char *tag, const char *fmt, ...) {
+static void report(FILE* out, const char* rel, const char* tag, const char* fmt, ...) G_GNUC_PRINTF(4, 5);
+static void report(FILE* out, const char* rel, const char* tag, const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    char *m = g_strdup_vprintf(fmt, ap);
+    char* m = g_strdup_vprintf(fmt, ap);
     va_end(ap);
     fprintf(out, "%s: \"%s\": %s\n", rel, tag, m);
     g_free(m);
 }
 
 /* Run the checks. */
-long check_run(const PhotoList *pl, const char *root, const Policy *policy, FILE *out) {
+long check_run(const PhotoList* pl, const char* root, const Policy* policy, FILE* out) {
     size_t      rl       = strlen(root);
     long        problems = 0, bad_photos = 0;
-    GHashTable *spell = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
+    GHashTable* spell = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
     gboolean    tty   = isatty(fileno(stderr));
     for (size_t i = 0; i < pl->n; i++) {
-        const char *path = pl->paths[i];
-        const char *rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
+        const char* path = pl->paths[i];
+        const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
         if (tty && i % 500 == 0)
             fprintf(stderr, "\rchecking %zu / %zu…", i, pl->n);
-        GPtrArray *raw  = g_ptr_array_new_with_free_func(g_free);
-        char      *date = NULL, *taken = NULL;
+        GPtrArray* raw  = g_ptr_array_new_with_free_func(g_free);
+        char *     date = NULL, *taken = NULL;
         if (xmp_read_index(path, raw, &date, &taken) != 0) {
             fprintf(out, "%s: cannot read the photo\n", rel);
             problems++;
@@ -72,13 +72,13 @@ long check_run(const PhotoList *pl, const char *root, const Policy *policy, FILE
         int  year   = (int)(k / 10000000000LL);
         long before = problems;
         for (guint t = 0; t < raw->len; t++) {
-            const char *tag = raw->pdata[t];
+            const char* tag = raw->pdata[t];
             if (strchr(tag, ',')) {
                 report(out, rel, tag, "several tags in one (commas); qtag --split-commas separates them");
                 problems++;
                 continue;
             }
-            char *clean = tag_normalize(tag);
+            char* clean = tag_normalize(tag);
             if (!clean) {
                 report(out, rel, tag, "not a usable tag");
                 problems++;
@@ -94,30 +94,30 @@ long check_run(const PhotoList *pl, const char *root, const Policy *policy, FILE
                     problems++;
                     break;
                 }
-            const char *rule = NULL;
-            char       *want = policy_rewrite(policy, clean, year, &rule);
+            const char* rule = NULL;
+            char*       want = policy_rewrite(policy, clean, year, &rule);
             if (rule) {
                 report(out, rel, tag, "the policy writes \"%s\" (rule: %s)", want, rule);
                 problems++;
             }
-            const char *grp = policy_bare_group(policy, want);
+            const char* grp = policy_bare_group(policy, want);
             if (grp) {
                 report(out, rel, tag, "a group on its own; needs a tag under it (%s/…)", grp);
                 problems++;
             }
             g_free(want);
             /* spellings across the library */
-            char      *f = tag_fold(clean);
-            GPtrArray *s = g_hash_table_lookup(spell, f);
+            char*      f = tag_fold(clean);
+            GPtrArray* s = g_hash_table_lookup(spell, f);
             if (!s) {
                 s = g_ptr_array_new_with_free_func(spelling_free);
                 g_hash_table_insert(spell, f, s);
             }
             else
                 g_free(f);
-            Spelling *found = NULL;
+            Spelling* found = NULL;
             for (guint q = 0; q < s->len && !found; q++)
-                if (!strcmp(((Spelling *)s->pdata[q])->spelling, clean))
+                if (!strcmp(((Spelling*)s->pdata[q])->spelling, clean))
                     found = s->pdata[q];
             if (!found) {
                 found           = g_new0(Spelling, 1);
@@ -137,27 +137,27 @@ long check_run(const PhotoList *pl, const char *root, const Policy *policy, FILE
         fprintf(stderr, "\r%*s\r", 40, "");
 
     /* the same tag in different case: the photos disagree on its spelling */
-    GPtrArray     *keys = g_ptr_array_new();
+    GPtrArray*     keys = g_ptr_array_new();
     GHashTableIter it;
     gpointer       kk, vv;
     g_hash_table_iter_init(&it, spell);
     while (g_hash_table_iter_next(&it, &kk, &vv))
-        if (((GPtrArray *)vv)->len > 1)
+        if (((GPtrArray*)vv)->len > 1)
             g_ptr_array_add(keys, kk);
     g_ptr_array_sort(keys, by_str);
     for (guint i = 0; i < keys->len; i++) {
-        GPtrArray *s = g_hash_table_lookup(spell, keys->pdata[i]);
+        GPtrArray* s = g_hash_table_lookup(spell, keys->pdata[i]);
         g_ptr_array_sort(s, by_count);
-        GString *g = g_string_new(NULL);
+        GString* g = g_string_new(NULL);
         for (guint q = 0; q < s->len; q++) {
-            Spelling *sp = s->pdata[q];
+            Spelling* sp = s->pdata[q];
             g_string_append_printf(g, "%s\"%s\" (%ld)", q ? ", " : "", sp->spelling, sp->n);
         }
         fprintf(out,
                 "spelled %u ways: %s; rename the others to \"%s\"\n",
                 s->len,
                 g->str,
-                ((Spelling *)s->pdata[0])->spelling);
+                ((Spelling*)s->pdata[0])->spelling);
         g_string_free(g, TRUE);
         problems++;
     }

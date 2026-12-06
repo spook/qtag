@@ -6,9 +6,9 @@
 #include <string.h>
 
 /* qsort_r comparator: unknown dates last, then by date, then by photo index. */
-static int by_date(const void *a, const void *b, void *d) {
-    const long long *k = d;
-    long             x = *(const long *)a, y = *(const long *)b;
+static int by_date(const void* a, const void* b, void* d) {
+    const long long* k = d;
+    long             x = *(const long*)a, y = *(const long*)b;
     long long        kx = k[x], ky = k[y];
     if ((kx == 0) != (ky == 0))
         return kx == 0 ? 1 : -1;
@@ -18,14 +18,14 @@ static int by_date(const void *a, const void *b, void *d) {
 }
 
 /* Build the layout. */
-void layout_build(Layout          *L,
+void layout_build(Layout*          L,
                   long             total,
-                  const long      *subset,
+                  const long*      subset,
                   long             n,
                   int              cols,
                   int              ch,
                   int              divh,
-                  const long long *dkey) {
+                  const long long* dkey) {
     memset(L, 0, sizeof *L);
     if (cols < 1)
         cols = 1;
@@ -45,7 +45,7 @@ void layout_build(Layout          *L,
     for (long i = 0; i < total; i++)
         L->pos[i] = -1;
     if (dkey)
-        qsort_r(L->ord, n, sizeof(long), by_date, (void *)dkey);
+        qsort_r(L->ord, n, sizeof(long), by_date, (void*)dkey);
     for (long p = 0; p < n; p++)
         L->pos[L->ord[p]] = p;
 
@@ -58,7 +58,7 @@ void layout_build(Layout          *L,
             end           = p + 1;
             while (end < n && dkey[L->ord[end]] / 1000000 == day)
                 end++;
-            LaySection *s = &L->sec[L->nsec++];
+            LaySection* s = &L->sec[L->nsec++];
             s->day        = day;
             s->first      = p;
             s->count      = end - p;
@@ -83,7 +83,7 @@ void layout_build(Layout          *L,
 }
 
 /* Release the arrays. */
-void layout_free(Layout *L) {
+void layout_free(Layout* L) {
     free(L->ord);
     free(L->pos);
     free(L->col);
@@ -96,7 +96,7 @@ void layout_free(Layout *L) {
 }
 
 /* First row whose bottom is below y. */
-static long first_row_below(const Layout *L, int ch, double y) {
+static long first_row_below(const Layout* L, int ch, double y) {
     long lo = 0, hi = L->nrows;
     while (lo < hi) {
         long mid = (lo + hi) / 2;
@@ -109,7 +109,7 @@ static long first_row_below(const Layout *L, int ch, double y) {
 }
 
 /* Row at y, or -1. */
-long layout_row_at(const Layout *L, int ch, double y) {
+long layout_row_at(const Layout* L, int ch, double y) {
     if (y < 0)
         return -1;
     long r = first_row_below(L, ch, y);
@@ -117,7 +117,7 @@ long layout_row_at(const Layout *L, int ch, double y) {
 }
 
 /* Positions of the rows touching y0..y1. */
-void layout_visible(const Layout *L, int ch, double y0, double y1, long *lo, long *hi) {
+void layout_visible(const Layout* L, int ch, double y0, double y1, long* lo, long* hi) {
     long r0 = first_row_below(L, ch, y0), r1 = r0;
     while (r1 < L->nrows && L->ry[r1] <= y1)
         r1++;
@@ -132,7 +132,7 @@ void layout_visible(const Layout *L, int ch, double y0, double y1, long *lo, lon
 }
 
 /* Move p by whole rows, keeping the column where possible. */
-long layout_vmove(const Layout *L, long p, long rows) {
+long layout_vmove(const Layout* L, long p, long rows) {
     if (L->n == 0)
         return p;
     if (p < 0)
@@ -147,7 +147,7 @@ long layout_vmove(const Layout *L, long p, long rows) {
 }
 
 /* Up to n digits at *p, or -1 if the first is not a digit. */
-static long digits(const char **p, int n) {
+static long digits(const char** p, int n) {
     long v = -1;
     for (int i = 0; i < n && **p >= '0' && **p <= '9'; i++, (*p)++)
         v = (v < 0 ? 0 : v * 10) + (**p - '0');
@@ -155,7 +155,7 @@ static long digits(const char **p, int n) {
 }
 
 /* "YYYY[-MM[-DD[ HH[:MM[:SS]]]]]" (also T, / or : as separators) -> YYYYMMDDHHMMSS; missing parts are 0. */
-long long layout_date_key(const char *s) {
+long long layout_date_key(const char* s) {
     if (!s)
         return 0;
     while (*s == ' ')

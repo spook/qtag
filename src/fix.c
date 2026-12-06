@@ -16,11 +16,11 @@
 #define CLIP 0.005 /* fraction clipped at each end */
 
 /* Build the per-channel lookup tables. */
-gboolean fix_levels_lut(const guint8 *pix, int w, int h, int stride, int nch, guint8 lut[3][256]) {
+gboolean fix_levels_lut(const guint8* pix, int w, int h, int stride, int nch, guint8 lut[3][256]) {
     guint64 hist[3][256];
     memset(hist, 0, sizeof hist);
     for (int y = 0; y < h; y++) {
-        const guint8 *p = pix + (size_t)y * stride;
+        const guint8* p = pix + (size_t)y * stride;
         for (int x = 0; x < w; x++, p += nch)
             for (int c = 0; c < 3; c++)
                 hist[c][p[c]]++;
@@ -46,9 +46,9 @@ gboolean fix_levels_lut(const guint8 *pix, int w, int h, int stride, int nch, gu
 }
 
 /* Apply in place. */
-void fix_apply(guint8 *pix, int w, int h, int stride, int nch, const guint8 lut[3][256]) {
+void fix_apply(guint8* pix, int w, int h, int stride, int nch, const guint8 lut[3][256]) {
     for (int y = 0; y < h; y++) {
-        guint8 *p = pix + (size_t)y * stride;
+        guint8* p = pix + (size_t)y * stride;
         for (int x = 0; x < w; x++, p += nch) {
             p[0] = lut[0][p[0]];
             p[1] = lut[1][p[1]];
@@ -64,16 +64,16 @@ struct ferr {
 
 /* libjpeg error: jump back. */
 static void ferr_exit(j_common_ptr c) {
-    longjmp(((struct ferr *)c->err)->jb, 1);
+    longjmp(((struct ferr*)c->err)->jb, 1);
 }
 
 /* Decode path, apply lut, encode into out (an open file). 0 ok. */
-static int recode(const char *path, FILE *out, const guint8 lut[3][256], const char *note, char *err, size_t errlen) {
+static int recode(const char* path, FILE* out, const guint8 lut[3][256], const char* note, char* err, size_t errlen) {
     struct jpeg_decompress_struct d;
     struct jpeg_compress_struct   c;
     struct ferr                   de, ce;
-    FILE                         *in   = fopen(path, "rb");
-    JSAMPROW                     *rowp = g_new0(JSAMPROW, 1); /* in memory: survives the longjmp */
+    FILE*                         in   = fopen(path, "rb");
+    JSAMPROW*                     rowp = g_new0(JSAMPROW, 1); /* in memory: survives the longjmp */
     volatile int                  rc   = -1;
     if (!in) {
         g_snprintf(err, errlen, "cannot read the photo");
@@ -135,7 +135,7 @@ static int recode(const char *path, FILE *out, const guint8 lut[3][256], const c
     for (jpeg_saved_marker_ptr m = d.marker_list; m; m = m->next)
         jpeg_write_marker(&c, m->marker, m->data, m->data_length);
     if (note)
-        jpeg_write_marker(&c, JPEG_COM, (const JOCTET *)note, (unsigned)strlen(note));
+        jpeg_write_marker(&c, JPEG_COM, (const JOCTET*)note, (unsigned)strlen(note));
 
     int n        = d.output_components;
     *rowp        = g_malloc((size_t)d.output_width * n);
@@ -162,19 +162,19 @@ out:
 }
 
 /* Write the corrected file. */
-int fix_file(const char  *path,
+int fix_file(const char*  path,
              const guint8 lut[3][256],
-             const char  *note,
+             const char*  note,
              gboolean     trash_original,
-             char        *err,
+             char*        err,
              size_t       errlen) {
     struct stat st;
     if (stat(path, &st) != 0) {
         g_snprintf(err, errlen, "cannot read the photo");
         return -1;
     }
-    char *dir = g_path_get_dirname(path);
-    char *tmp = g_build_filename(dir, ".qtag-fix-XXXXXX", NULL);
+    char* dir = g_path_get_dirname(path);
+    char* tmp = g_build_filename(dir, ".qtag-fix-XXXXXX", NULL);
     g_free(dir);
     int fd = mkstemp(tmp);
     if (fd < 0) {
@@ -182,7 +182,7 @@ int fix_file(const char  *path,
         g_free(tmp);
         return -1;
     }
-    FILE *out = fdopen(fd, "wb");
+    FILE* out = fdopen(fd, "wb");
     int   rc  = recode(path, out, lut, note, err, errlen);
     if (rc == 0 && (fflush(out) != 0 || fchmod(fd, st.st_mode & 07777) != 0 || fsync(fd) != 0)) {
         g_snprintf(err, errlen, "cannot write the corrected file");
@@ -190,8 +190,8 @@ int fix_file(const char  *path,
     }
     fclose(out);
     if (rc == 0 && trash_original) {
-        GFile  *f = g_file_new_for_path(path);
-        GError *e = NULL;
+        GFile*  f = g_file_new_for_path(path);
+        GError* e = NULL;
         if (!g_file_trash(f, NULL, &e)) {
             g_snprintf(err, errlen, "cannot move the original to the Trash: %s", e->message);
             g_error_free(e);

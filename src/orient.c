@@ -10,11 +10,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static unsigned rd16(const unsigned char *p, int le) {
+static unsigned rd16(const unsigned char* p, int le) {
     return le ? p[0] | (p[1] << 8) : (p[0] << 8) | p[1];
 }
 
-static unsigned rd32(const unsigned char *p, int le) {
+static unsigned rd32(const unsigned char* p, int le) {
     return le ? (unsigned)p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned)p[3] << 24)
               : ((unsigned)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
 }
@@ -23,8 +23,8 @@ static unsigned rd32(const unsigned char *p, int le) {
  * Find the EXIF orientation entry. Returns 0 when there is none, 1 when found (*val is the value,
  * *vpos the file offset of its 2 value bytes, *le the byte order), -1 for an entry we cannot rewrite.
  */
-static int find_orient(const char *path, int *val, long *vpos, int *le) {
-    FILE *fp = fopen(path, "rb");
+static int find_orient(const char* path, int* val, long* vpos, int* le) {
+    FILE* fp = fopen(path, "rb");
     if (!fp)
         return 0;
     int           rc = 0;
@@ -37,9 +37,9 @@ static int find_orient(const char *path, int *val, long *vpos, int *le) {
             break;
         long start = ftell(fp); /* first payload byte */
         if (m == 0xE1 && len >= 2 + 14) {
-            unsigned char *buf = g_malloc(len - 2);
+            unsigned char* buf = g_malloc(len - 2);
             if (fread(buf, 1, len - 2, fp) == len - 2 && !memcmp(buf, "Exif\0\0", 6)) {
-                const unsigned char *t = buf + 6;
+                const unsigned char* t = buf + 6;
                 unsigned             n = len - 2 - 6, off;
                 int                  l = t[0] == 'I';
                 off                    = rd32(t + 4, l);
@@ -78,14 +78,14 @@ out:
     return rc;
 }
 
-int orient_read(const char *path) {
+int orient_read(const char* path) {
     int  v = 1, le;
     long pos;
     return find_orient(path, &v, &pos, &le) == 1 ? v : 1;
 }
 
 /* Set an existing orientation entry to 1, in place. */
-static int set_upright(const char *path) {
+static int set_upright(const char* path) {
     int  v, le;
     long pos;
     int  f = find_orient(path, &v, &pos, &le);
@@ -93,7 +93,7 @@ static int set_upright(const char *path) {
         return -1;
     if (f == 0 || v == 1)
         return 0;
-    FILE *fp = fopen(path, "r+b");
+    FILE* fp = fopen(path, "r+b");
     if (!fp)
         return -1;
     unsigned char b[2] = {le ? 1 : 0, le ? 0 : 1};
@@ -107,7 +107,7 @@ static const int CW[9]  = {0, 6, 7, 8, 5, 2, 3, 4, 1};
 static const int CCW[9] = {0, 8, 5, 6, 7, 4, 1, 2, 3};
 
 /* jpegtran option(s) that make an orientation-o picture upright; NULL for none. */
-static const char *const OP[9][2] = {{NULL, NULL},
+static const char* const OP[9][2] = {{NULL, NULL},
                                      {NULL, NULL},
                                      {"-flip", "horizontal"},
                                      {"-rotate", "180"},
@@ -117,7 +117,7 @@ static const char *const OP[9][2] = {{NULL, NULL},
                                      {"-transverse", NULL},
                                      {"-rotate", "270"}};
 
-int orient_rotate(const char *path, int dir, char *err, size_t errlen) {
+int orient_rotate(const char* path, int dir, char* err, size_t errlen) {
 #define FAIL(...)                             \
     do {                                      \
         g_snprintf(err, errlen, __VA_ARGS__); \
@@ -125,7 +125,7 @@ int orient_rotate(const char *path, int dir, char *err, size_t errlen) {
     }                                         \
     while (0)
     int         rc  = -1;
-    char       *tmp = NULL, *dirn = NULL;
+    char *      tmp = NULL, *dirn = NULL;
     struct stat st;
     if (stat(path, &st) != 0)
         FAIL("cannot read file");
@@ -151,7 +151,7 @@ int orient_rotate(const char *path, int dir, char *err, size_t errlen) {
         FAIL("cannot create temp file (directory not writable?)");
     close(fd);
 
-    const char *argv[12];
+    const char* argv[12];
     int         n = 0;
     argv[n++]     = "jpegtran";
     argv[n++]     = OP[target][0];
@@ -165,10 +165,10 @@ int orient_rotate(const char *path, int dir, char *err, size_t errlen) {
     argv[n++]      = path;
     argv[n]        = NULL;
     gint    status = 0;
-    char   *errtxt = NULL;
-    GError *ge     = NULL;
+    char*   errtxt = NULL;
+    GError* ge     = NULL;
     if (!g_spawn_sync(NULL,
-                      (char **)argv,
+                      (char**)argv,
                       NULL,
                       G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL,
                       NULL,

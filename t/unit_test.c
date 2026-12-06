@@ -15,16 +15,16 @@
 static int fails = 0, tests = 0;
 
 /* TAP-style check. */
-static void ok(int cond, const char *name) {
+static void ok(int cond, const char* name) {
     printf("%s %d - %s\n", cond ? "ok" : "not ok", ++tests, name);
     if (!cond)
         fails++;
 }
 
 /* normalize(in) == want (NULL means rejected)? */
-static void norm(const char *in, const char *want) {
-    char *r    = tag_normalize(in);
-    char *name = g_strdup_printf("normalize \"%s\" -> %s", in, want ? want : "(reject)");
+static void norm(const char* in, const char* want) {
+    char* r    = tag_normalize(in);
+    char* name = g_strdup_printf("normalize \"%s\" -> %s", in, want ? want : "(reject)");
     ok(want ? (r && !strcmp(r, want)) : r == NULL, name);
     g_free(name);
     g_free(r);
@@ -44,12 +44,12 @@ int main(void) {
     norm(" , ; ", NULL);
     norm("St. Paul", "St. Paul");
     norm("Jos\xc3\xa9", "Jos\xc3\xa9");
-    char *long_tag = g_strnfill(101, 'x');
+    char* long_tag = g_strnfill(101, 'x');
     norm(long_tag, NULL);
     g_free(long_tag);
     norm("Critters / Dogs//Tyler/", "Critters/Dogs/Tyler");
     norm("/Critters/Dogs", "Critters/Dogs");
-    GPtrArray *sp = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray* sp = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(sp, g_strdup("Dogs, critters, Tyler"));
     g_ptr_array_add(sp, g_strdup("TYLER"));
     g_ptr_array_add(sp, g_strdup("barn"));
@@ -58,12 +58,12 @@ int main(void) {
        "comma tag splits and dedupes");
     g_ptr_array_free(sp, TRUE);
     {
-        const char *in[] =
+        const char* in[] =
             {"1987", "1987-6", "1987/06/05", "1987:06:05 14:30:09", "2001-02-30", "87", "June 1987", "1987-13", NULL};
-        const char *want[] = {"1987", "1987-06", "1987-06-05", "1987-06-05T14:30:09", NULL, NULL, NULL, NULL};
+        const char* want[] = {"1987", "1987-06", "1987-06-05", "1987-06-05T14:30:09", NULL, NULL, NULL, NULL};
         for (int i = 0; in[i]; i++) {
-            char *r  = date_normalize(in[i]);
-            char *nm = g_strdup_printf("date \"%s\" -> %s", in[i], want[i] ? want[i] : "(reject)");
+            char* r  = date_normalize(in[i]);
+            char* nm = g_strdup_printf("date \"%s\" -> %s", in[i], want[i] ? want[i] : "(reject)");
             ok(want[i] ? (r && !strcmp(r, want[i])) : r == NULL, nm);
             g_free(nm);
             g_free(r);
@@ -77,7 +77,7 @@ int main(void) {
     vocab_add("noella novotny");
     vocab_add("barn");
     ok(vocab_count("NOELLA NOVOTNY") == 2, "counts merge across case");
-    char *c = vocab_canon("noella NOVOTNY");
+    char* c = vocab_canon("noella NOVOTNY");
     ok(c && !strcmp(c, "Noella Novotny"), "first spelling is canonical");
     g_free(c);
     ok(vocab_canon("zzz") == NULL, "unknown tag has no canon");
@@ -89,7 +89,7 @@ int main(void) {
 
     vocab_rename("noella novotny", "Noella Novak");
     {
-        GPtrArray *r          = vocab_sorted(-1);
+        GPtrArray* r          = vocab_sorted(-1);
         int        old_listed = 0;
         for (guint i = 0; i < r->len; i++)
             if (!strcmp(r->pdata[i], "Noella Novotny"))
@@ -108,7 +108,7 @@ int main(void) {
     vocab_rename("Solo", "Noella Novak");
     ok(vocab_count("noella novak") == 4, "merge adds counts");
 
-    GPtrArray *s = vocab_sorted(-1);
+    GPtrArray* s = vocab_sorted(-1);
     ok(s->len == 2 && !strcmp(s->pdata[0], "Noella Novak"), "sorted: most used first");
     g_ptr_array_free(s, TRUE);
 
@@ -127,7 +127,7 @@ int main(void) {
     vocab_reset();
     int n = tagfile_load(path);
     ok(n >= 3, "load reads unsorted, messy lines");
-    GPtrArray *all   = vocab_sorted(-1);
+    GPtrArray* all   = vocab_sorted(-1);
     int        apple = 0;
     for (guint i = 0; i < all->len; i++)
         if (tag_same(all->pdata[i], "apple"))
@@ -136,7 +136,7 @@ int main(void) {
     g_ptr_array_free(all, TRUE);
     char err[100] = "";
     ok(tagfile_save(path, err, sizeof err) == 0, "save ok");
-    char *txt = NULL;
+    char* txt = NULL;
     g_file_get_contents(path, &txt, NULL, NULL);
     ok(strstr(txt, "banana\n") && strstr(txt, "zebra\n") && strstr(txt, "Apple\n"), "saved all tags");
     ok(strstr(txt, "Apple") < strstr(txt, "banana") && strstr(txt, "banana") < strstr(txt, "zebra"), "saved sorted");
@@ -203,14 +203,14 @@ int main(void) {
 
     /* index file */
     {
-        GString *g = g_string_new(NULL);
+        GString* g = g_string_new(NULL);
         index_csv_put(g, "a b/c.jpg");
         g_string_append_c(g, ',');
         index_csv_put(g, "x,\"y\".jpg");
         g_string_append_c(g, ',');
         index_csv_put(g, " lead");
         ok(!strcmp(g->str, "a b/c.jpg,\"x,\"\"y\"\".jpg\",\" lead\""), "csv quoting only when needed");
-        GPtrArray *f = index_csv_split(g->str);
+        GPtrArray* f = index_csv_split(g->str);
         ok(f && f->len == 3 && !strcmp(f->pdata[1], "x,\"y\".jpg") && !strcmp(f->pdata[2], " lead"),
            "csv split round trip");
         g_ptr_array_free(f, TRUE);
@@ -220,18 +220,18 @@ int main(void) {
         char ipath[] = "/tmp/qtag-index-XXXXXX";
         int  ifd     = g_mkstemp(ipath);
         close(ifd);
-        GPtrArray *rows = g_ptr_array_new_with_free_func(index_row_free);
-        IndexRow  *r    = g_new0(IndexRow, 1);
+        GPtrArray* rows = g_ptr_array_new_with_free_func(index_row_free);
+        IndexRow*  r    = g_new0(IndexRow, 1);
         r->path         = g_strdup("sub dir/a, b.jpg");
         r->size         = 123;
         r->stamp        = g_strdup("1733420000.000000001");
         r->date         = g_strdup("1985-06");
-        char *tg[]      = {"People/Jane Doe", "barn", NULL};
+        char* tg[]      = {"People/Jane Doe", "barn", NULL};
         r->tags         = g_strdupv(tg);
         g_ptr_array_add(rows, r);
         char ierr[100] = "";
         ok(index_save(ipath, rows, ierr, sizeof ierr) == 0, "index save");
-        char *itxt = NULL;
+        char* itxt = NULL;
         g_file_get_contents(ipath, &itxt, NULL, NULL);
         ok(strstr(itxt, "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n") != NULL,
            "index line is plain CSV");
@@ -245,9 +245,9 @@ int main(void) {
                             -1,
                             NULL);
         int         bad = 0;
-        GHashTable *t   = index_load(ipath, &bad);
-        IndexRow   *a   = t ? g_hash_table_lookup(t, "sub dir/a, b.jpg") : NULL;
-        IndexRow   *cr  = t ? g_hash_table_lookup(t, "c.jpg") : NULL;
+        GHashTable* t   = index_load(ipath, &bad);
+        IndexRow*   a   = t ? g_hash_table_lookup(t, "sub dir/a, b.jpg") : NULL;
+        IndexRow*   cr  = t ? g_hash_table_lookup(t, "c.jpg") : NULL;
         ok(a && a->size == 123 && !strcmp(a->date, "1985-06") && g_strv_length(a->tags) == 2 &&
                !strcmp(a->tags[1], "barn"),
            "index load");
@@ -261,13 +261,13 @@ int main(void) {
     /* tagging policy */
     {
         char    perr[200] = "";
-        Policy *p         = policy_parse(policy_default_text(), perr, sizeof perr);
+        Policy* p         = policy_parse(policy_default_text(), perr, sizeof perr);
         ok(p && policy_ngroups(p) == 6 && policy_nrules(p) == 1 && policy_nsynonyms(p) == 1, "default policy parses");
         ok(policy_bare_group(p, "people") && policy_bare_group(p, "Events/Holidays") &&
                !policy_bare_group(p, "People/Jane Doe") && !policy_bare_group(p, "Barn"),
            "bare group tags, ignoring case");
-        const char *rule = NULL;
-        char       *r    = policy_rewrite(p, "events/christmas", 2026, &rule);
+        const char* rule = NULL;
+        char*       r    = policy_rewrite(p, "events/christmas", 2026, &rule);
         ok(!strcmp(r, "Events/Holidays/Christmas/2026") && rule, "rewrite with the year");
         g_free(r);
         r = policy_rewrite(p, "Events/Christmas/Morning", 0, NULL);

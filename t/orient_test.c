@@ -10,12 +10,12 @@
 #include "../src/orient.h"
 
 /* Write a 40x24 gradient JPEG (not a multiple of the 16 px block, to exercise trimming). */
-static int make(const char *path) {
+static int make(const char* path) {
     struct jpeg_compress_struct c;
     struct jpeg_error_mgr       e;
     c.err = jpeg_std_error(&e);
     jpeg_create_compress(&c);
-    FILE *fp = fopen(path, "wb");
+    FILE* fp = fopen(path, "wb");
     if (!fp)
         return 1;
     jpeg_stdio_dest(&c, fp);
@@ -41,12 +41,12 @@ static int make(const char *path) {
     return 0;
 }
 
-static int dims(const char *path) {
+static int dims(const char* path) {
     struct jpeg_decompress_struct d;
     struct jpeg_error_mgr         e;
     d.err = jpeg_std_error(&e);
     jpeg_create_decompress(&d);
-    FILE *fp = fopen(path, "rb");
+    FILE* fp = fopen(path, "rb");
     if (!fp)
         return 1;
     jpeg_stdio_src(&d, fp);
@@ -57,7 +57,7 @@ static int dims(const char *path) {
     return 0;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc < 3)
         return 2;
     if (!strcmp(argv[1], "make"))

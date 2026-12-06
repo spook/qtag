@@ -6,17 +6,17 @@
 #include "tagname.h"
 
 typedef struct {
-    char *display;
+    char* display;
     int   n;
 } V;
 
 static GMutex      lock;
-static GHashTable *tbl;   /* fold -> V* */
-static GHashTable *alias; /* fold(old) -> spelling of the tag it was renamed to */
+static GHashTable* tbl;   /* fold -> V* */
+static GHashTable* alias; /* fold(old) -> spelling of the tag it was renamed to */
 
 /* Free a V. */
 static void v_free(gpointer p) {
-    V *v = p;
+    V* v = p;
     g_free(v->display);
     g_free(v);
 }
@@ -30,11 +30,11 @@ static void init(void) {
 }
 
 /* Follow rename aliases to the live name; returns fold key (g_free) and spelling in *disp (not owned). */
-static char *resolve(const char *tag, const char **disp) {
-    char *f = tag_fold(tag);
+static char* resolve(const char* tag, const char** disp) {
+    char* f = tag_fold(tag);
     *disp   = tag;
     for (int i = 0; i < 8; i++) {
-        const char *to = g_hash_table_lookup(alias, f);
+        const char* to = g_hash_table_lookup(alias, f);
         if (!to)
             break;
         g_free(f);
@@ -45,10 +45,10 @@ static char *resolve(const char *tag, const char **disp) {
 }
 
 /* Find or create the entry for tag; lock held. */
-static V *entry(const char *tag, gboolean create) {
-    const char *disp;
-    char       *f = resolve(tag, &disp);
-    V          *v = g_hash_table_lookup(tbl, f);
+static V* entry(const char* tag, gboolean create) {
+    const char* disp;
+    char*       f = resolve(tag, &disp);
+    V*          v = g_hash_table_lookup(tbl, f);
     if (!v && create) {
         v          = g_new0(V, 1);
         v->display = g_strdup(disp);
@@ -60,7 +60,7 @@ static V *entry(const char *tag, gboolean create) {
 }
 
 /* One more use. */
-void vocab_add(const char *tag) {
+void vocab_add(const char* tag) {
     g_mutex_lock(&lock);
     init();
     entry(tag, TRUE)->n++;
@@ -68,17 +68,17 @@ void vocab_add(const char *tag) {
 }
 
 /* One fewer use (never below 0). */
-void vocab_remove(const char *tag) {
+void vocab_remove(const char* tag) {
     g_mutex_lock(&lock);
     init();
-    V *v = entry(tag, FALSE);
+    V* v = entry(tag, FALSE);
     if (v && v->n > 0)
         v->n--;
     g_mutex_unlock(&lock);
 }
 
 /* Ensure known. */
-void vocab_touch(const char *tag) {
+void vocab_touch(const char* tag) {
     g_mutex_lock(&lock);
     init();
     entry(tag, TRUE);
@@ -86,32 +86,32 @@ void vocab_touch(const char *tag) {
 }
 
 /* Stored spelling. */
-char *vocab_canon(const char *tag) {
+char* vocab_canon(const char* tag) {
     g_mutex_lock(&lock);
     init();
-    V    *v = entry(tag, FALSE);
-    char *r = v ? g_strdup(v->display) : NULL;
+    V*    v = entry(tag, FALSE);
+    char* r = v ? g_strdup(v->display) : NULL;
     g_mutex_unlock(&lock);
     return r;
 }
 
 /* Count. */
-int vocab_count(const char *tag) {
+int vocab_count(const char* tag) {
     g_mutex_lock(&lock);
     init();
-    V  *v = entry(tag, FALSE);
+    V*  v = entry(tag, FALSE);
     int n = v ? v->n : 0;
     g_mutex_unlock(&lock);
     return n;
 }
 
 /* Rename or merge. */
-void vocab_rename(const char *oldname, const char *newname) {
+void vocab_rename(const char* oldname, const char* newname) {
     g_mutex_lock(&lock);
     init();
     char *fo = tag_fold(oldname), *fn = tag_fold(newname);
     if (strcmp(fo, fn) == 0) {
-        V *v = g_hash_table_lookup(tbl, fn);
+        V* v = g_hash_table_lookup(tbl, fn);
         if (v) {
             g_free(v->display);
             v->display = g_strdup(newname);
@@ -120,11 +120,11 @@ void vocab_rename(const char *oldname, const char *newname) {
             entry(newname, TRUE);
     }
     else {
-        V  *vo    = g_hash_table_lookup(tbl, fo);
+        V*  vo    = g_hash_table_lookup(tbl, fo);
         int moved = vo ? vo->n : 0;
         g_hash_table_remove(tbl, fo);
         g_hash_table_insert(alias, g_strdup(fo), g_strdup(newname));
-        V *vn = g_hash_table_lookup(tbl, fn);
+        V* vn = g_hash_table_lookup(tbl, fn);
         if (!vn) {
             vn = g_new0(V, 1);
             g_hash_table_insert(tbl, g_strdup(fn), vn);
@@ -147,7 +147,7 @@ int vocab_used(void) {
     gpointer       k, v;
     g_hash_table_iter_init(&it, tbl);
     while (g_hash_table_iter_next(&it, &k, &v))
-        if (((V *)v)->n > 0)
+        if (((V*)v)->n > 0)
             n++;
     g_mutex_unlock(&lock);
     return n;
@@ -161,14 +161,14 @@ void vocab_prune_zero(void) {
     gpointer       k, v;
     g_hash_table_iter_init(&it, tbl);
     while (g_hash_table_iter_next(&it, &k, &v))
-        if (((V *)v)->n == 0)
+        if (((V*)v)->n == 0)
             g_hash_table_iter_remove(&it);
     g_mutex_unlock(&lock);
 }
 
 /* Snapshot row for sorting. */
 typedef struct {
-    char *name;
+    char* name;
     int   n;
 } Ent;
 
@@ -181,22 +181,22 @@ static int ent_cmp(gconstpointer a, gconstpointer b) {
 }
 
 /* Sorted names. */
-GPtrArray *vocab_sorted(int max) {
-    GArray *ents = g_array_new(FALSE, FALSE, sizeof(Ent));
+GPtrArray* vocab_sorted(int max) {
+    GArray* ents = g_array_new(FALSE, FALSE, sizeof(Ent));
     g_mutex_lock(&lock);
     init();
     GHashTableIter it;
     gpointer       k, v;
     g_hash_table_iter_init(&it, tbl);
     while (g_hash_table_iter_next(&it, &k, &v)) {
-        Ent e = {g_strdup(((V *)v)->display), ((V *)v)->n};
+        Ent e = {g_strdup(((V*)v)->display), ((V*)v)->n};
         g_array_append_val(ents, e);
     }
     g_mutex_unlock(&lock);
     g_array_sort(ents, ent_cmp);
-    GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray* out = g_ptr_array_new_with_free_func(g_free);
     for (guint i = 0; i < ents->len; i++) {
-        Ent *e = &g_array_index(ents, Ent, i);
+        Ent* e = &g_array_index(ents, Ent, i);
         if (max < 0 || (int)i < max)
             g_ptr_array_add(out, e->name);
         else

@@ -13,6 +13,6 @@
  * then tags spelled several ways across the library, then a summary line. policy may be NULL (only the checks
  * that need no policy run). Returns the number of problems found.
  */
-long check_run(const PhotoList *pl, const char *root, const Policy *policy, FILE *out);
+long check_run(const PhotoList* pl, const char* root, const Policy* policy, FILE* out);
 
 #endif

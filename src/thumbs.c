@@ -13,30 +13,30 @@
 static const int BUCKETS[] = {96, 160, 256, 384, 512, 768};
 
 typedef struct {
-    GdkPixbuf *pb; /* NULL: decode failed */
+    GdkPixbuf* pb; /* NULL: decode failed */
     int        bucket;
     guint64    stamp;
 } Ent;
 
 typedef struct {
     long       idx;
-    GdkPixbuf *pb;
+    GdkPixbuf* pb;
     int        bucket;
 } Done;
 
 struct Thumbs {
-    PhotoList   *pl;
-    GThreadPool *pool;
+    PhotoList*   pl;
+    GThreadPool* pool;
     GMutex       lock;
-    GHashTable  *tbl;     /* idx -> Ent */
-    GHashTable  *pending; /* idx -> bucket */
-    GSList      *done;
+    GHashTable*  tbl;     /* idx -> Ent */
+    GHashTable*  pending; /* idx -> bucket */
+    GSList*      done;
     gboolean     idle_queued;
     gint         lo, hi;   /* on screen */
     gint         plo, phi; /* read-ahead range: loads outside it are dropped */
     gint         gen;
     GMutex       omap;      /* guards ord/pos/on */
-    long        *ord, *pos; /* display order (position <-> photo index); NULL = file order */
+    long *       ord, *pos; /* display order (position <-> photo index); NULL = file order */
     long         on, pn;    /* entries in ord, pos */
     guint64      stamp;
     gsize        bytes;
@@ -45,7 +45,7 @@ struct Thumbs {
 };
 
 /* Display position of photo idx. */
-static long pos_of(Thumbs *t, long idx) {
+static long pos_of(Thumbs* t, long idx) {
     g_mutex_lock(&t->omap);
     long p = t->pos ? (idx < t->pn ? t->pos[idx] : -1) : idx;
     g_mutex_unlock(&t->omap);
@@ -53,7 +53,7 @@ static long pos_of(Thumbs *t, long idx) {
 }
 
 /* Photo shown at display position p. */
-static long idx_at(Thumbs *t, long p) {
+static long idx_at(Thumbs* t, long p) {
     g_mutex_lock(&t->omap);
     long i = t->ord ? (p < t->on ? t->ord[p] : -1) : p;
     g_mutex_unlock(&t->omap);
@@ -70,7 +70,7 @@ static int bucket_for(int size) {
 
 /* Free an entry. */
 static void ent_free(gpointer p) {
-    Ent *e = p;
+    Ent* e = p;
     if (e->pb)
         g_object_unref(e->pb);
     g_free(e);
@@ -78,13 +78,13 @@ static void ent_free(gpointer p) {
 
 /* Oldest-first order. */
 static int by_stamp(gconstpointer a, gconstpointer b) {
-    guint64 x = (*(Ent *const *)a)->stamp, y = (*(Ent *const *)b)->stamp;
+    guint64 x = (*(Ent* const*)a)->stamp, y = (*(Ent* const*)b)->stamp;
     return x < y ? -1 : x > y;
 }
 
 /* Drop the least recently used thumbnails until the cache is under three quarters of its cap. */
-static void evict(Thumbs *t) {
-    GPtrArray     *all = g_ptr_array_new();
+static void evict(Thumbs* t) {
+    GPtrArray*     all = g_ptr_array_new();
     GHashTableIter it;
     gpointer       k, v;
     g_hash_table_iter_init(&it, t->tbl);
@@ -92,7 +92,7 @@ static void evict(Thumbs *t) {
         g_ptr_array_add(all, v);
     g_ptr_array_sort(all, by_stamp);
     for (guint i = 0; i < all->len && t->bytes > MAX_BYTES / 4 * 3; i++) {
-        Ent *e = all->pdata[i];
+        Ent* e = all->pdata[i];
         if (e->pb)
             t->bytes -= gdk_pixbuf_get_byte_length(e->pb);
         g_hash_table_iter_init(&it, t->tbl);
@@ -107,17 +107,17 @@ static void evict(Thumbs *t) {
 
 /* Main loop: take finished thumbnails into the cache. */
 static gboolean done_idle(gpointer d) {
-    Thumbs *t = d;
+    Thumbs* t = d;
     g_mutex_lock(&t->lock);
-    GSList *l      = t->done;
+    GSList* l      = t->done;
     t->done        = NULL;
     t->idle_queued = FALSE;
-    for (GSList *i = l; i; i = i->next) {
-        Done *dn  = i->data;
-        Ent  *old = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(dn->idx));
+    for (GSList* i = l; i; i = i->next) {
+        Done* dn  = i->data;
+        Ent*  old = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(dn->idx));
         if (old && old->pb)
             t->bytes -= gdk_pixbuf_get_byte_length(old->pb);
-        Ent *e    = g_new0(Ent, 1);
+        Ent* e    = g_new0(Ent, 1);
         e->pb     = dn->pb;
         e->bucket = dn->bucket;
         e->stamp  = ++t->stamp;
@@ -136,7 +136,7 @@ static gboolean done_idle(gpointer d) {
 
 /* Nearest to the middle of the window first. */
 static gint sortfn(gconstpointer a, gconstpointer b, gpointer d) {
-    Thumbs *t  = d;
+    Thumbs* t  = d;
     long    c  = ((long)g_atomic_int_get(&t->lo) + g_atomic_int_get(&t->hi)) / 2;
     long    da = labs(pos_of(t, (long)GPOINTER_TO_SIZE(a) - 1) - c),
          db    = labs(pos_of(t, (long)GPOINTER_TO_SIZE(b) - 1) - c);
@@ -145,7 +145,7 @@ static gint sortfn(gconstpointer a, gconstpointer b, gpointer d) {
 
 /* Thread pool worker: decode one thumbnail. */
 static void worker(gpointer data, gpointer d) {
-    Thumbs  *t   = d;
+    Thumbs*  t   = d;
     long     idx = (long)GPOINTER_TO_SIZE(data) - 1;
     gpointer pv  = NULL;
     g_mutex_lock(&t->lock);
@@ -165,12 +165,12 @@ static void worker(gpointer data, gpointer d) {
     }
     g_mutex_unlock(&t->lock);
 
-    GdkPixbuf *pb = jpeg_load(t->pl->paths[idx], bucket, bucket, NULL, NULL);
+    GdkPixbuf* pb = jpeg_load(t->pl->paths[idx], bucket, bucket, NULL, NULL);
     if (pb) {
         int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
         if (w > bucket || h > bucket) {
             double     sc = (double)bucket / (w > h ? w : h);
-            GdkPixbuf *s  = gdk_pixbuf_scale_simple(pb,
+            GdkPixbuf* s  = gdk_pixbuf_scale_simple(pb,
                                                    w * sc + 0.5 < 1 ? 1 : w * sc + 0.5,
                                                    h * sc + 0.5 < 1 ? 1 : h * sc + 0.5,
                                                    GDK_INTERP_BILINEAR);
@@ -178,7 +178,7 @@ static void worker(gpointer data, gpointer d) {
             pb = s;
         }
     }
-    Done *dn   = g_new0(Done, 1);
+    Done* dn   = g_new0(Done, 1);
     dn->idx    = idx;
     dn->pb     = pb;
     dn->bucket = bucket;
@@ -200,8 +200,8 @@ static void worker(gpointer data, gpointer d) {
 }
 
 /* New loader with 3 worker threads. */
-Thumbs *thumbs_new(PhotoList *pl, void (*ready)(gpointer), gpointer ud) {
-    Thumbs *t = g_new0(Thumbs, 1);
+Thumbs* thumbs_new(PhotoList* pl, void (*ready)(gpointer), gpointer ud) {
+    Thumbs* t = g_new0(Thumbs, 1);
     t->pl     = pl;
     t->ready  = ready;
     t->ud     = ud;
@@ -215,11 +215,11 @@ Thumbs *thumbs_new(PhotoList *pl, void (*ready)(gpointer), gpointer ud) {
 }
 
 /* Cached thumbnail, queueing a better one when needed. */
-GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size) {
+GdkPixbuf* thumbs_get(Thumbs* t, long idx, int size) {
     int want = bucket_for(size);
     g_mutex_lock(&t->lock);
-    Ent       *e       = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(idx));
-    GdkPixbuf *pb      = NULL;
+    Ent*       e       = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(idx));
+    GdkPixbuf* pb      = NULL;
     gboolean   request = TRUE;
     if (e) {
         e->stamp = ++t->stamp;
@@ -240,7 +240,7 @@ GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size) {
 }
 
 /* Show the photos in this order from now on: window and read-ahead are then display positions. NULL: file order. */
-void thumbs_set_order(Thumbs *t, const long *ord, long nord, const long *pos, long npos) {
+void thumbs_set_order(Thumbs* t, const long* ord, long nord, const long* pos, long npos) {
     g_mutex_lock(&t->omap);
     g_free(t->ord);
     g_free(t->pos);
@@ -252,13 +252,13 @@ void thumbs_set_order(Thumbs *t, const long *ord, long nord, const long *pos, lo
 }
 
 /* On-screen window. */
-void thumbs_window(Thumbs *t, long lo, long hi) {
+void thumbs_window(Thumbs* t, long lo, long hi) {
     g_atomic_int_set(&t->lo, (gint)lo);
     g_atomic_int_set(&t->hi, (gint)hi);
 }
 
 /* Queue thumbnails around the on-screen window, so they are ready before they scroll into view. */
-void thumbs_prefetch(Thumbs *t, long n, long ahead, int size) {
+void thumbs_prefetch(Thumbs* t, long n, long ahead, int size) {
     long lo = g_atomic_int_get(&t->lo), hi = g_atomic_int_get(&t->hi);
     int  want = bucket_for(size);
     /* stay within half the cache budget (a decoded thumbnail is about 3 bytes per bucket pixel squared) */
@@ -277,7 +277,7 @@ void thumbs_prefetch(Thumbs *t, long n, long ahead, int size) {
         long i = idx_at(t, p);
         if (i < 0)
             continue;
-        Ent *e = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(i));
+        Ent* e = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(i));
         if (e && e->bucket >= want)
             continue;
         gpointer pv;
@@ -292,12 +292,12 @@ void thumbs_prefetch(Thumbs *t, long n, long ahead, int size) {
 }
 
 /* Forget everything (the photo list changed): queued and running work is dropped. */
-void thumbs_reset(Thumbs *t) {
+void thumbs_reset(Thumbs* t) {
     g_mutex_lock(&t->lock);
     g_hash_table_remove_all(t->tbl);
     g_hash_table_remove_all(t->pending);
-    for (GSList *i = t->done; i; i = i->next) {
-        Done *dn = i->data;
+    for (GSList* i = t->done; i; i = i->next) {
+        Done* dn = i->data;
         if (dn->pb)
             g_object_unref(dn->pb);
         g_free(dn);

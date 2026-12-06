@@ -4,47 +4,47 @@
 #include <stdlib.h>
 
 typedef struct {
-    GdkPixbuf *pb;
+    GdkPixbuf* pb;
     int        bw, bh, fw, fh;
 } Entry;
 
 typedef struct {
-    Cache *c;
+    Cache* c;
     long   idx;
     int    bw, bh;
     gint   gen;
 } Task;
 
 struct Cache {
-    const PhotoList *pl;
+    const PhotoList* pl;
     GMutex           lock;
-    GHashTable      *ents;     /* idx+1 -> Entry* */
-    GHashTable      *inflight; /* idx+1 -> (set) */
-    GThreadPool     *pool;
+    GHashTable*      ents;     /* idx+1 -> Entry* */
+    GHashTable*      inflight; /* idx+1 -> (set) */
+    GThreadPool*     pool;
     long             center, radius;
     gint             gen; /* bumped by cache_clear: older work is dropped */
 };
 
 /* Free one entry. */
 static void entry_free(gpointer p) {
-    Entry *e = p;
+    Entry* e = p;
     g_object_unref(e->pb);
     g_free(e);
 }
 
 /* Worker: decode one task and file the result. */
 static void worker(gpointer data, gpointer user) {
-    Task    *t = data;
-    Cache   *c = t->c;
+    Task*    t = data;
+    Cache*   c = t->c;
     gboolean skip;
     g_mutex_lock(&c->lock);
     skip = labs(t->idx - c->center) > c->radius;
     g_mutex_unlock(&c->lock);
 
-    Entry *e = NULL;
+    Entry* e = NULL;
     if (!skip) {
         int        fw = 0, fh = 0;
-        GdkPixbuf *pb = jpeg_load(c->pl->paths[t->idx], t->bw, t->bh, &fw, &fh);
+        GdkPixbuf* pb = jpeg_load(c->pl->paths[t->idx], t->bw, t->bh, &fw, &fh);
         if (pb) {
             e     = g_new0(Entry, 1);
             e->pb = pb;
@@ -68,8 +68,8 @@ static void worker(gpointer data, gpointer user) {
 }
 
 /* Create a cache over pl. */
-Cache *cache_new(const PhotoList *pl) {
-    Cache *c    = g_new0(Cache, 1);
+Cache* cache_new(const PhotoList* pl) {
+    Cache* c    = g_new0(Cache, 1);
     c->pl       = pl;
     c->ents     = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, entry_free);
     c->inflight = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -79,10 +79,10 @@ Cache *cache_new(const PhotoList *pl) {
 }
 
 /* Lookup; returns a new ref. */
-GdkPixbuf *cache_get(Cache *c, long idx, int bw, int bh, int *fw, int *fh) {
-    GdkPixbuf *pb = NULL;
+GdkPixbuf* cache_get(Cache* c, long idx, int bw, int bh, int* fw, int* fh) {
+    GdkPixbuf* pb = NULL;
     g_mutex_lock(&c->lock);
-    Entry *e = g_hash_table_lookup(c->ents, GSIZE_TO_POINTER(idx + 1));
+    Entry* e = g_hash_table_lookup(c->ents, GSIZE_TO_POINTER(idx + 1));
     if (e && e->bw == bw && e->bh == bh) {
         pb = g_object_ref(e->pb);
         if (fw)
@@ -95,18 +95,18 @@ GdkPixbuf *cache_get(Cache *c, long idx, int bw, int bh, int *fw, int *fh) {
 }
 
 /* Queue a decode. */
-void cache_prefetch(Cache *c, long idx, int bw, int bh) {
+void cache_prefetch(Cache* c, long idx, int bw, int bh) {
     if (idx < 0 || (size_t)idx >= c->pl->n)
         return;
     g_mutex_lock(&c->lock);
-    Entry   *e    = g_hash_table_lookup(c->ents, GSIZE_TO_POINTER(idx + 1));
+    Entry*   e    = g_hash_table_lookup(c->ents, GSIZE_TO_POINTER(idx + 1));
     gboolean have = (e && e->bw == bw && e->bh == bh) || g_hash_table_contains(c->inflight, GSIZE_TO_POINTER(idx + 1));
     if (!have)
         g_hash_table_add(c->inflight, GSIZE_TO_POINTER(idx + 1));
     g_mutex_unlock(&c->lock);
     if (have)
         return;
-    Task *t = g_new(Task, 1);
+    Task* t = g_new(Task, 1);
     t->c    = c;
     t->idx  = idx;
     t->bw   = bw;
@@ -118,7 +118,7 @@ void cache_prefetch(Cache *c, long idx, int bw, int bh) {
 }
 
 /* Evict far entries; workers skip far tasks. */
-void cache_trim(Cache *c, long center, long radius) {
+void cache_trim(Cache* c, long center, long radius) {
     g_mutex_lock(&c->lock);
     c->center = center;
     c->radius = radius;
@@ -132,7 +132,7 @@ void cache_trim(Cache *c, long center, long radius) {
 }
 
 /* Forget everything (the photo list changed): queued and running work is dropped. */
-void cache_clear(Cache *c) {
+void cache_clear(Cache* c) {
     g_mutex_lock(&c->lock);
     g_hash_table_remove_all(c->ents);
     g_hash_table_remove_all(c->inflight);

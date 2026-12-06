@@ -16,7 +16,7 @@ struct qerr {
 
 /* libjpeg fatal error: jump back instead of exit(). */
 static void qerr_exit(j_common_ptr c) {
-    longjmp(((struct qerr *)c->err)->jb, 1);
+    longjmp(((struct qerr*)c->err)->jb, 1);
 }
 
 /* libjpeg warnings: ignore. */
@@ -28,12 +28,12 @@ static void qerr_msg(j_common_ptr c) {
 }
 
 /* Read a 16-bit value in the TIFF byte order. */
-static unsigned rd16(const unsigned char *p, int le) {
+static unsigned rd16(const unsigned char* p, int le) {
     return le ? p[0] | (p[1] << 8) : (p[0] << 8) | p[1];
 }
 
 /* Read a 32-bit value in the TIFF byte order. */
-static unsigned rd32(const unsigned char *p, int le) {
+static unsigned rd32(const unsigned char* p, int le) {
     return le ? (unsigned)p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned)p[3] << 24)
               : ((unsigned)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
 }
@@ -43,7 +43,7 @@ static int exif_orientation(jpeg_saved_marker_ptr m) {
     for (; m; m = m->next) {
         if (m->marker != JPEG_APP0 + 1 || m->data_length < 14 || memcmp(m->data, "Exif\0\0", 6))
             continue;
-        const unsigned char *t   = m->data + 6;
+        const unsigned char* t   = m->data + 6;
         unsigned             len = m->data_length - 6;
         int                  le  = t[0] == 'I';
         unsigned             off = rd32(t + 4, le);
@@ -64,7 +64,7 @@ static int exif_orientation(jpeg_saved_marker_ptr m) {
 }
 
 /* Rotate / flip a pixbuf per EXIF orientation; consumes src. */
-static GdkPixbuf *orient(GdkPixbuf *src, int o) {
+static GdkPixbuf* orient(GdkPixbuf* src, int o) {
     GdkPixbuf *a = NULL, *b = NULL;
     switch (o) {
         case 2:
@@ -100,14 +100,14 @@ static GdkPixbuf *orient(GdkPixbuf *src, int o) {
 }
 
 /* Decode, scaled to cover the box, upright. */
-GdkPixbuf *jpeg_load(const char *path, int box_w, int box_h, int *full_w, int *full_h) {
-    FILE *fp = fopen(path, "rb");
+GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* full_h) {
+    FILE* fp = fopen(path, "rb");
     if (!fp)
         return NULL;
 
     struct jpeg_decompress_struct ci;
     struct qerr                   er;
-    GdkPixbuf *volatile pb = NULL;
+    GdkPixbuf* volatile pb = NULL;
 
     ci.err                = jpeg_std_error(&er.pub);
     er.pub.error_exit     = qerr_exit;
@@ -152,7 +152,7 @@ GdkPixbuf *jpeg_load(const char *path, int box_w, int box_h, int *full_w, int *f
     pb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, ci.output_width, ci.output_height);
     if (!pb)
         longjmp(er.jb, 1);
-    guchar *px = gdk_pixbuf_get_pixels(pb);
+    guchar* px = gdk_pixbuf_get_pixels(pb);
     int     rs = gdk_pixbuf_get_rowstride(pb);
     while (ci.output_scanline < ci.output_height) {
         JSAMPROW row = px + (size_t)ci.output_scanline * rs;

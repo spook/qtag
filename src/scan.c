@@ -8,21 +8,21 @@
 #include <sys/stat.h>
 
 /* Case-insensitive .jpg / .jpeg test. */
-static int is_jpeg_name(const char *n) {
-    const char *dot = strrchr(n, '.');
+static int is_jpeg_name(const char* n) {
+    const char* dot = strrchr(n, '.');
     return dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg"));
 }
 
 /* Walk dir, appending matches; skips hidden entries and symlinked dirs. Goes into subdirectories only if recurse. */
-static void walk(const char *dir, GPtrArray *out, int recurse) {
-    GDir *d = g_dir_open(dir, 0, NULL);
+static void walk(const char* dir, GPtrArray* out, int recurse) {
+    GDir* d = g_dir_open(dir, 0, NULL);
     if (!d)
         return;
-    const char *name;
+    const char* name;
     while ((name = g_dir_read_name(d))) {
         if (name[0] == '.')
             continue;
-        char       *p = g_build_filename(dir, name, NULL);
+        char*       p = g_build_filename(dir, name, NULL);
         struct stat st;
         if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
             if (recurse)
@@ -40,22 +40,22 @@ static void walk(const char *dir, GPtrArray *out, int recurse) {
 }
 
 /* qsort comparator: natural order, so img2 < img10. */
-static int cmp(const void *a, const void *b) {
-    return strverscmp(*(char *const *)a, *(char *const *)b);
+static int cmp(const void* a, const void* b) {
+    return strverscmp(*(char* const*)a, *(char* const*)b);
 }
 
 /* Scan root and sort. */
-size_t photolist_scan(PhotoList *pl, const char *root, int recurse) {
-    GPtrArray *a = g_ptr_array_new();
+size_t photolist_scan(PhotoList* pl, const char* root, int recurse) {
+    GPtrArray* a = g_ptr_array_new();
     walk(root, a, recurse);
-    qsort(a->pdata, a->len, sizeof(char *), cmp);
+    qsort(a->pdata, a->len, sizeof(char*), cmp);
     pl->n     = a->len;
-    pl->paths = (char **)g_ptr_array_free(a, FALSE);
+    pl->paths = (char**)g_ptr_array_free(a, FALSE);
     return pl->n;
 }
 
 /* Binary search by the same comparator. */
-long photolist_find(const PhotoList *pl, const char *path) {
+long photolist_find(const PhotoList* pl, const char* path) {
     size_t lo = 0, hi = pl->n;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
@@ -71,7 +71,7 @@ long photolist_find(const PhotoList *pl, const char *path) {
 }
 
 /* Release the list. */
-void photolist_free(PhotoList *pl) {
+void photolist_free(PhotoList* pl) {
     for (size_t i = 0; i < pl->n; i++)
         g_free(pl->paths[i]);
     g_free(pl->paths);

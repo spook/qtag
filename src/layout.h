@@ -13,14 +13,14 @@ typedef struct {
 typedef struct {
     long        n;     /* photos shown */
     long        total; /* photos in the list */
-    long       *ord;   /* display position -> photo index */
-    long       *pos;   /* photo index -> display position, -1 when not shown */
-    int        *col;   /* display position -> column */
-    long       *row;   /* display position -> row number */
+    long*       ord;   /* display position -> photo index */
+    long*       pos;   /* photo index -> display position, -1 when not shown */
+    int*        col;   /* display position -> column */
+    long*       row;   /* display position -> row number */
     long        nrows;
-    long       *rstart, *rcount, *ry; /* per row: first position, photos in it, top y (px) */
+    long *      rstart, *rcount, *ry; /* per row: first position, photos in it, top y (px) */
     long        nsec;                 /* 0 in file order: no divider lines */
-    LaySection *sec;
+    LaySection* sec;
     long        height; /* total height in px */
 } Layout;
 
@@ -30,21 +30,21 @@ typedef struct {
  * zero): with it the photos are sorted by date (ties keep file order), each day starts a new row under a `divh` px
  * divider, and unknown dates go last. Without it the photos stay in file order and there are no dividers.
  */
-void layout_build(Layout *L, long total, const long *subset, long n, int cols, int ch, int divh, const long long *dkey);
+void layout_build(Layout* L, long total, const long* subset, long n, int cols, int ch, int divh, const long long* dkey);
 
-void layout_free(Layout *L);
+void layout_free(Layout* L);
 
 /* Row containing y (px), or -1 when y is above the first row, on a divider or below the last row. */
-long layout_row_at(const Layout *L, int ch, double y);
+long layout_row_at(const Layout* L, int ch, double y);
 
 /* Display positions of the rows touching y0..y1; *lo > *hi when none. */
-void layout_visible(const Layout *L, int ch, double y0, double y1, long *lo, long *hi);
+void layout_visible(const Layout* L, int ch, double y0, double y1, long* lo, long* hi);
 
 /* Position `rows` rows down (up if negative), same column if the row is long enough; clamped at the ends.
  * p < 0 (not shown) gives the first position, or p when nothing is shown. */
-long layout_vmove(const Layout *L, long p, long rows);
+long layout_vmove(const Layout* L, long p, long rows);
 
 /* Parse a date such as "2026-10-05 13:04:05", "2026-10-05" or "1985" into a dkey value; 0 when it is not a date. */
-long long layout_date_key(const char *s);
+long long layout_date_key(const char* s);
 
 #endif
