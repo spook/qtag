@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.16.4" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.17.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view JPEG photos and tag them, with the tags stored in the photos
 .SH SYNOPSIS
@@ -38,6 +38,12 @@ Mandatory arguments to long options are mandatory for short options too.
 Browse only the photos in
 .I DIR
 itself, not its subdirectories.
+.TP
+.BR \-r ", " \-\-read\-only
+Run as a photo and tag viewer: nothing is changed and nothing is written; see
+.BR "READ-ONLY MODE" .
+Cannot be combined with
+.BR \-\-split\-commas .
 .TP
 .BR \-k ", " \-\-cache =\fIFILE\fR
 Keep the photo index in
@@ -247,6 +253,24 @@ tag.
 Filter: match all or any of the tags; photos with no tags; clear the filter;
 apply it again (it is not reapplied after every edit, so photos do not vanish
 while you tag them).
+.SH READ-ONLY MODE
+With
+.BR \-r
+qtag is a fast viewer: browse the photos and the grid, look at each photo's tags,
+date and comment, sort the grid by date and filter it by tag.
+Nothing is written anywhere: no photo is changed, nothing is moved to the Trash, no
+index file is written (an existing one is still read, so start-up stays quick) and no
+default configuration file is created.
+The parts of the window that are only for changing things are dimmed: the Add Tags box,
+the RECENT and SUGGESTED tags, Clear all / Undo / Reset, the rotate and Fix buttons,
+Delete and Restore.
+The keys that would change something say that qtag is read-only instead.
+The photo's tags are shown as plain labels (no \(mu to click away), the date and comment
+boxes can be read and selected but not edited, and the window title says
+.BR (read-only) .
+Run qtag without
+.B \-r
+to edit.
 .SH OPERATIONS QUEUE
 Tag renames, edits to a selection of photos and deletions run in the background,
 one at a time and in order.

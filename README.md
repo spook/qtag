@@ -329,3 +329,14 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
   (the help scrolls when squeezed). The divider above DETAILS still sets the height of the whole pane.
 - 0.16.4: clicking a row in the Add Tags (or filter) drop-down picks it again; since 0.16.1 the click closed
   the list instead.
+
+## v0.17: read-only mode
+
+`qtag -r` (`--read-only`) makes qtag a fast photo and tag viewer. Browse, use the grid, sort it by date, filter
+it by tag, read each photo's tags, date and comment. Nothing is written anywhere: no tag, date or comment
+change, no rotate or fix, no Trash, no index file (an existing one is still read, so start-up stays quick; run
+once without `-r` to build it) and no default `qtag.cfg`. The parts that are only for changing things are
+dimmed: Add Tags, RECENT, SUGGESTED, Clear all / Undo / Reset, rotate, Fix, Delete and Restore. The photo's
+tags show as plain labels (no ✕), the date and comment boxes can be read and selected but not edited, the
+title says "(read-only)", and keys that would change something say so in the status bar instead. Every write
+path also refuses in the code, not just in the controls. `-r` cannot be combined with `--split-commas`.

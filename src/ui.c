@@ -81,6 +81,7 @@ typedef struct {
     Cache*      cache;
     const char* cache_path; /* index file, or NULL */
     Policy*     policy;     /* tagging policy, NULL when off */
+    gboolean    read_only;  /* -r: a viewer only; nothing is ever written */
     const char* policy_path;
     const char* root; /* the browsed directory */
     size_t      rootlen;
@@ -306,6 +307,20 @@ static void status(const char* fmt, ...) {
     gtk_label_set_text(GTK_LABEL(A.lbl_status), s);
     gtk_widget_set_tooltip_text(A.lbl_status, s); /* the whole message when the bar cuts it short */
     g_free(s);
+}
+
+/* In read-only mode: say so and return TRUE, and the caller does nothing. */
+static gboolean ro_refuse(void) {
+    if (!A.read_only)
+        return FALSE;
+    status("read-only: nothing can be changed (run qtag without -r to edit)");
+    return TRUE;
+}
+
+/* In read-only mode: dim (and disable) a part of the window that is only for changing things. */
+static void ro_dim(GtkWidget* w) {
+    if (A.read_only)
+        gtk_widget_set_sensitive(w, FALSE);
 }
 
 /* Index of tag (ignoring case) in the on-screen photo's tags, or -1. */
@@ -568,6 +583,8 @@ static void update_trash_buttons(void);
 static void recent_note(const char* name);
 /* Add and remove tags on every selected photo, in the background. */
 static void set_apply(GPtrArray* adds_in, GPtrArray* removes) {
+    if (ro_refuse())
+        return;
     GPtrArray* adds = NULL;
     if (adds_in) { /* group tags on their own are refused */
         adds = g_ptr_array_new();
@@ -654,6 +671,8 @@ static gboolean apply_renames(int after_gen) {
 
 /* Add one typed or pasted tag to the on-screen photo, validating and fixing it. 1 if added. */
 static int tag_add(const char* raw) {
+    if (ro_refuse())
+        return 0;
     if (no_target())
         return 0;
     if (busy_set_job()) {
@@ -711,6 +730,8 @@ static int tag_add(const char* raw) {
 
 /* Add several comma-separated tags. */
 static void tags_add_list(const char* text) {
+    if (ro_refuse())
+        return;
     if (no_target())
         return;
     char** parts = g_strsplit(text, ",", -1);
@@ -747,6 +768,8 @@ static void tags_add_list(const char* text) {
 
 /* Remove a tag from the on-screen photo. */
 static void tag_remove(const char* name) {
+    if (ro_refuse())
+        return;
     if (no_target())
         return;
     if (busy_set_job()) {
@@ -765,6 +788,8 @@ static void tag_remove(const char* name) {
 
 /* Toggle by name. */
 static void tag_toggle(const char* name) {
+    if (ro_refuse())
+        return;
     if (no_target())
         return;
     if (set_mode()) {
@@ -826,6 +851,11 @@ static char* comment_text(void) {
 static void date_refresh(const char* path);
 static void info_refresh(const char* path);
 static void flush(void) {
+    if (A.read_only) { /* nothing is ever written */
+        A.dirty      = FALSE;
+        A.meta_dirty = FALSE;
+        return;
+    }
     if (A.cur < 0 || (!A.dirty && !A.meta_dirty))
         return;
     apply_renames(A.loaded_gen);
@@ -933,6 +963,8 @@ static void start_rename(const char* oldname, const char* newname);
 
 /* Ask for the corrected tag text, then rename in every photo. */
 static void edit_tag(const char* old_in) {
+    if (ro_refuse())
+        return;
     char*      old = g_strdup(old_in); /* the button that owns old_in may be rebuilt meanwhile */
     GtkWidget* dlg = gtk_dialog_new_with_buttons("Edit tag",
                                                  GTK_WINDOW(A.win),
@@ -1025,7 +1057,7 @@ static void on_menu_addall(GtkMenuItem* m, gpointer tag) {
 
 /* Right-click on a tag button: Edit / Remove menu. */
 static gboolean on_tag_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
-    if (e->button != 3)
+    if (e->button != 3 || A.read_only)
         return FALSE;
     char*      tag  = g_strdup(g_object_get_data(G_OBJECT(w), "tag"));
     GtkWidget* menu = gtk_menu_new();
@@ -1195,23 +1227,30 @@ static GtkWidget* tag_button(int mode, guint i, const char* full, const char* ba
     GtkWidget* b;
     if (mode == 2) { /* a tag across the selected set: ✕ when all have it, + (count) when only some */
         int   st  = set_state(full);
-        char* lab = st == 2 ? g_strdup_printf("%s  ✕", base)
-                            : g_strdup_printf("%s  (%d/%ld)  +", base, set_count(full), A.sinfo ? A.sinfo->total : 0L);
+        char* lab = A.read_only ? g_strdup_printf("%s  (%d/%ld)", base, set_count(full), A.sinfo ? A.sinfo->total : 0L)
+                    : st == 2
+                        ? g_strdup_printf("%s  ✕", base)
+                        : g_strdup_printf("%s  (%d/%ld)  +", base, set_count(full), A.sinfo ? A.sinfo->total : 0L);
         b         = focusable(gtk_button_new_with_label(lab));
         g_free(lab);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "chip");
         if (st != 2)
             gtk_style_context_add_class(gtk_widget_get_style_context(b), "part");
+        if (A.read_only)
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "ro");
         gtk_widget_set_tooltip_text(b,
-                                    st == 2 ? "On every selected photo. Click: remove from all"
-                                            : "On some selected photos. Click: add to the rest");
+                                    A.read_only ? (st == 2 ? "On every selected photo" : "On some selected photos")
+                                    : st == 2   ? "On every selected photo. Click: remove from all"
+                                                : "On some selected photos. Click: add to the rest");
         g_signal_connect(b, "clicked", G_CALLBACK(on_chip), NULL);
     }
     else if (mode == 0) {
-        char* lab = g_strdup_printf("%s  ✕", base);
+        char* lab = A.read_only ? g_strdup(base) : g_strdup_printf("%s  ✕", base);
         b         = focusable(gtk_button_new_with_label(lab));
         g_free(lab);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "chip");
+        if (A.read_only)
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "ro");
         if (policy_bare_group(A.policy, full)) {
             char* tt = g_strdup_printf(
                 "%s\n"
@@ -1577,7 +1616,7 @@ static void update_tag_buttons(void) {
         return;
     if (A.panel)
         gtk_widget_set_sensitive(A.panel, !no_target());
-    gboolean off = set_mode() || busy_set_job();
+    gboolean off = set_mode() || busy_set_job() || A.read_only;
     gtk_widget_set_sensitive(A.btn_clear, !off && A.tags->len > 0);
     gtk_widget_set_sensitive(A.btn_undo, !off && A.undo_tags != NULL);
     gtk_widget_set_sensitive(A.btn_reset, !off && !tags_match_orig());
@@ -1585,6 +1624,8 @@ static void update_tag_buttons(void) {
 
 /* Remove every tag from the photo, remembering them for Undo. */
 static void clear_all_tags(void) {
+    if (ro_refuse())
+        return;
     if (set_mode() || !A.tags->len)
         return;
     GPtrArray* old = copy_tags(A.tags);
@@ -1603,6 +1644,8 @@ static void clear_all_tags(void) {
 
 /* Put back what Clear all removed. */
 static void undo_clear(void) {
+    if (ro_refuse())
+        return;
     if (!A.undo_tags || set_mode())
         return;
     GPtrArray* u = A.undo_tags;
@@ -1616,6 +1659,8 @@ static void undo_clear(void) {
 
 /* Back to the tags the photo had when it was first shown. */
 static void reset_tags(void) {
+    if (ro_refuse())
+        return;
     if (!A.orig_tags || set_mode())
         return;
     GPtrArray* cur = copy_tags(A.tags);
@@ -1638,9 +1683,12 @@ static void reset_tags(void) {
 static void refresh_tag_ui(void) {
     gboolean sm = set_mode();
     if (A.lbl_tags_head) {
-        char* h = sm ? g_strdup_printf("%ld IMAGES SELECTED  (✕ all have it, + only some; click to make all)", A.sel_n)
+        char* h = sm && A.read_only ? g_strdup_printf("%ld IMAGES SELECTED", A.sel_n)
+                  : sm
+                      ? g_strdup_printf("%ld IMAGES SELECTED  (✕ all have it, + only some; click to make all)", A.sel_n)
                   : A.cur < 0   ? g_strdup("NO PHOTOS")
                   : no_target() ? g_strdup("SELECT ONE OR MORE IMAGES")
+                  : A.read_only ? g_strdup("TAGS ON THIS PHOTO")
                                 : g_strdup("TAGS ON THIS PHOTO  (click: remove, right-click: edit)");
         gtk_label_set_text(GTK_LABEL(A.lbl_tags_head), h);
         g_free(h);
@@ -1990,7 +2038,8 @@ static void load_photo_data(long idx) {
         for (guint i = 0; i < A.tags->len; i++)
             vocab_touch(A.tags->pdata[i]);
         A.dirty = TRUE;
-        status("split comma tags into separate tags");
+        if (!A.read_only)
+            status("split comma tags into separate tags");
     }
     /* an edit job may not have reached this file yet: show and later save the new spelling */
     if (A.renames_pending > 0) {
@@ -2119,6 +2168,8 @@ static void show_photo(long idx) {
 
 /* Rotate the photo on screen by 90 degrees (dir +1 right, -1 left): the file itself is rewritten, losslessly. */
 static void rotate_photo(int dir) {
+    if (ro_refuse())
+        return;
     if (A.cur < 0 || A.grid_mode || no_target())
         return;
     flush();
@@ -2171,6 +2222,8 @@ static void fix_reject(void) {
 
 /* Show the photo with levels + white balance applied, for Accept / Reject. */
 static void fix_start(void) {
+    if (ro_refuse())
+        return;
     if (A.cur < 0 || A.grid_mode || !A.pb || A.fix_orig || no_target())
         return;
     if (g_hash_table_contains(A.pending_del, A.pl->paths[A.cur])) {
@@ -3197,7 +3250,8 @@ static gboolean on_grid_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
         if (A.sel_n >= 2 && A.sel[idx]) { /* a set: open the tag panel to edit all of them */
             show_panel(TRUE);
             gtk_widget_grab_focus(A.entry);
-            status("editing %ld photos together", A.sel_n);
+            if (!A.read_only)
+                status("editing %ld photos together", A.sel_n);
         }
         else {
             if (!A.sel[idx] || A.sel_n != 1)
@@ -3381,6 +3435,8 @@ static void on_btn_grid(GtkToggleButton* b, gpointer d) {
 
 /* Move the photo (or every selected photo) to the Trash. */
 static void delete_photos(void) {
+    if (ro_refuse())
+        return;
     if (A.cur < 0)
         return;
     if (A.restoring) {
@@ -3592,7 +3648,7 @@ static void update_trash_buttons(void) {
     char* l = g_strdup_printf("Restore (%u)", A.trashed->len);
     gtk_button_set_label(GTK_BUTTON(A.btn_restore), l);
     g_free(l);
-    gtk_widget_set_sensitive(A.btn_restore, A.trashed->len > 0);
+    gtk_widget_set_sensitive(A.btn_restore, A.trashed->len > 0 && !A.read_only);
 }
 
 typedef struct {
@@ -3891,6 +3947,8 @@ static gboolean restore_dlg_cb(gpointer d) {
 
 /* Put every photo deleted during this run back where it was. */
 static void restore_photos(void) {
+    if (ro_refuse())
+        return;
     if (!A.trashed->len || A.restoring)
         return;
     if (A.job || !g_queue_is_empty(A.queue)) {
@@ -3930,6 +3988,8 @@ static void next_untagged(void) {
 
 /* Copy the previous photo's tags onto this one. */
 static void paste_previous(void) {
+    if (ro_refuse())
+        return;
     if (!A.prev_tags)
         return;
     for (guint i = 0; i < A.prev_tags->len; i++)
@@ -4045,7 +4105,8 @@ static gboolean on_key(GtkWidget* w, GdkEventKey* e, gpointer d) {
             return TRUE;
         }
         if (k == GDK_KEY_l) {
-            gtk_widget_grab_focus(A.entry);
+            if (!ro_refuse())
+                gtk_widget_grab_focus(A.entry);
             return TRUE;
         }
         return FALSE;
@@ -4079,7 +4140,8 @@ static gboolean on_key(GtkWidget* w, GdkEventKey* e, gpointer d) {
         case GDK_KEY_t:
         case GDK_KEY_Tab:
         case GDK_KEY_Return:
-            gtk_widget_grab_focus(A.entry);
+            if (!ro_refuse())
+                gtk_widget_grab_focus(A.entry);
             return TRUE;
         case GDK_KEY_f:
             A.fit_mode = TRUE;
@@ -4650,7 +4712,7 @@ static IndexRow* row_copy(const IndexRow* s) {
  * --no-recurse keeps the lines for photos in subdirectories, so the next full run does not have to read them.
  * Main thread only. */
 static void save_cache_ui(void) {
-    if (!A.cache_path)
+    if (!A.cache_path || A.read_only)
         return;
     GPtrArray*  rows = g_ptr_array_new_with_free_func(index_row_free);
     GHashTable* seen = g_hash_table_new(g_str_hash, g_str_equal);
@@ -4870,6 +4932,8 @@ static void remap_array(GPtrArray* a, const char* oldname, const char* newname) 
 
 /* Rename \"oldname\" to \"newname\" in every photo, in the background. */
 static void start_rename(const char* oldname, const char* newname) {
+    if (ro_refuse())
+        return;
     flush();
 
     tagcache_clear();
@@ -5400,6 +5464,8 @@ static void load_css(void) {
         "button.chip, button.sug, button.grp { min-height: 0; min-width: 0; margin: 0; }"
         ".chip { background: #2f6fb0; color: #fff; border-radius: 10px; padding: 0 7px; }"
         ".chip:hover { background: #c0392b; }"
+        ".chip.ro:hover { background: #2f6fb0; }"
+        ".chip.part.ro:hover { background: #b8751f; }"
         ".chip.warn { background: #b8751f; border: 2px dashed rgba(255,255,255,0.35); }"
         ".sug { border-radius: 10px; padding: 0 6px; }"
         ".sug:checked { background: #2f6fb0; color: #fff; }"
@@ -5409,6 +5475,7 @@ static void load_css(void) {
         "outline-style: solid; outline-width: 2px; outline-offset: 1px; }"
         "button.tiny.zoomed { background: #f0d29a; }"
         ".danger { color: #c0392b; }"
+        ".danger:disabled, .head:disabled, .dim:disabled { opacity: 0.45; }"
         ".paneltab { min-height: 0; min-width: 0; padding: 14px 3px; margin: 0; border-radius: 6px 0 0 6px; "
         "background: #d6d6d6; }"
         ".paneltab-h { min-height: 0; min-width: 0; padding: 1px 16px; margin: 0; border-radius: 0 0 6px 6px; "
@@ -5439,8 +5506,10 @@ int ui_run(PhotoList*  pl,
            const char* root,
            int         recurse,
            Policy*     policy,
-           const char* policy_path) {
+           const char* policy_path,
+           int         read_only) {
     memset(&A, 0, sizeof A);
+    A.read_only   = read_only;
     A.pl          = pl;
     A.cur         = -1;
     A.cache_path  = cache_path;
@@ -5487,7 +5556,7 @@ int ui_run(PhotoList*  pl,
     load_css();
 
     A.win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(A.win), "qtag " QTAG_VERSION);
+    gtk_window_set_title(GTK_WINDOW(A.win), A.read_only ? "qtag " QTAG_VERSION " (read-only)" : "qtag " QTAG_VERSION);
     gtk_window_set_default_size(GTK_WINDOW(A.win), 1400, 900);
     g_signal_connect(A.win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
     g_signal_connect(A.win, "delete-event", G_CALLBACK(on_delete), NULL);
@@ -5633,7 +5702,8 @@ int ui_run(PhotoList*  pl,
     gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_zoom), "tiny");
     g_signal_connect(A.btn_zoom, "clicked", G_CALLBACK(on_zoom_reset), NULL);
     gtk_box_pack_start(GTK_BOX(navl), A.btn_zoom, FALSE, FALSE, 0);
-    A.rot_box         = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    A.rot_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    ro_dim(A.rot_box);
     const char* rl[2] = {"\u21BA", "\u21BB"};
     const char* rt[2] = {"Rotate left 90\u00B0: rewrites the photo file, losslessly  ( [ )",
                          "Rotate right 90\u00B0: rewrites the photo file, losslessly  ( ] )"};
@@ -5693,10 +5763,12 @@ int ui_run(PhotoList*  pl,
     wrap_add(nav, navc, GTK_ALIGN_CENTER, TRUE);
     GtkWidget* navr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     A.btn_restore   = nofocus(gtk_button_new_with_label("Restore (0)"));
+    ro_dim(A.btn_restore);
     gtk_widget_set_tooltip_text(A.btn_restore, "Put back every photo deleted during this run");
     g_signal_connect_swapped(A.btn_restore, "clicked", G_CALLBACK(restore_photos), NULL);
     gtk_widget_set_sensitive(A.btn_restore, FALSE);
     A.btn_delete = nofocus(gtk_button_new_with_label("Delete"));
+    ro_dim(A.btn_delete);
     gtk_widget_set_tooltip_text(A.btn_delete, "Move this photo (or the selected photos) to the Trash  (Delete key)");
     gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_delete), "danger");
     g_signal_connect_swapped(A.btn_delete, "clicked", G_CALLBACK(delete_photos), NULL);
@@ -5758,17 +5830,17 @@ int ui_run(PhotoList*  pl,
     A.cur_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_box_pack_start(GTK_BOX(panel), A.cur_box, FALSE, FALSE, 0);
 
-    gtk_box_pack_start(GTK_BOX(panel),
-                       heading("ADD TAGS  ( / or t or Enter to focus; Tab completes one part )"),
-                       FALSE,
-                       FALSE,
-                       0);
+    GtkWidget* add_head = heading("ADD TAGS  ( / or t or Enter to focus; Tab completes one part )");
+    ro_dim(add_head);
+    gtk_box_pack_start(GTK_BOX(panel), add_head, FALSE, FALSE, 0);
     A.lbl_match = gtk_label_new(" "); /* a blank line keeps the layout still while typing */
     gtk_label_set_xalign(GTK_LABEL(A.lbl_match), 0);
     gtk_label_set_line_wrap(GTK_LABEL(A.lbl_match), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_match), "dim");
+    ro_dim(A.lbl_match);
     gtk_box_pack_start(GTK_BOX(panel), A.lbl_match, FALSE, FALSE, 0);
     A.entry = gtk_entry_new();
+    ro_dim(A.entry);
     gtk_entry_set_width_chars(GTK_ENTRY(A.entry), 8); /* grows with the panel; small minimum */
     gtk_entry_set_placeholder_text(GTK_ENTRY(A.entry), "tag, Group/Sub/Tag, or several separated by commas");
     g_signal_connect(A.entry, "changed", G_CALLBACK(on_entry_changed), NULL);
@@ -5795,12 +5867,15 @@ int ui_run(PhotoList*  pl,
     A.rec_box = flow();
     gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(A.rec_box), MINCOLS);
     gtk_box_pack_start(GTK_BOX(rv), A.rec_box, FALSE, FALSE, 0);
+    ro_dim(rv);
     gtk_box_pack_start(GTK_BOX(panel), rv, FALSE, FALSE, 0);
 
     GtkWidget* sh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_box_pack_start(GTK_BOX(sh), heading("SUGGESTED  (Alt+1-9, 0)"), FALSE, FALSE, 0);
+    ro_dim(sh);
     gtk_box_pack_start(GTK_BOX(panel), sh, FALSE, FALSE, 0);
     GtkWidget* sc = gtk_scrolled_window_new(NULL, NULL);
+    ro_dim(sc);
     gtk_widget_set_can_focus(sc, FALSE); /* Tab goes to the buttons inside, not the scroller */
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     A.sug_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
@@ -5852,6 +5927,10 @@ int ui_run(PhotoList*  pl,
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(A.comment_view), GTK_WRAP_WORD_CHAR);
     gtk_text_view_set_accepts_tab(GTK_TEXT_VIEW(A.comment_view), FALSE);
     gtk_text_view_set_left_margin(GTK_TEXT_VIEW(A.comment_view), 4);
+    if (A.read_only) { /* readable and selectable, not editable */
+        gtk_text_view_set_editable(GTK_TEXT_VIEW(A.comment_view), FALSE);
+        gtk_editable_set_editable(GTK_EDITABLE(A.date_entry), FALSE);
+    }
     A.comment_buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(A.comment_view));
     g_signal_connect(A.comment_buf, "changed", G_CALLBACK(on_comment_changed), NULL);
     gtk_container_add(GTK_CONTAINER(csc), A.comment_view);
@@ -5902,7 +5981,9 @@ int ui_run(PhotoList*  pl,
     gtk_widget_show_all(A.win);
     gtk_widget_hide(gtk_widget_get_parent(A.rec_box)); /* until a tag is used */
     build_suggestions();                               /* from the cache file, until the scan has counts */
-    if (A.policy)
+    if (A.read_only)
+        status("read-only: a viewer; nothing will be changed or written");
+    else if (A.policy)
         status("tagging policy: %s  (%d group tags, %d synonyms, %d rewrite rules)",
                A.policy_path,
                policy_ngroups(A.policy),

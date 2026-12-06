@@ -23,6 +23,8 @@ static void usage(void) {
         "\n"
         "Mandatory arguments to long options are mandatory for short options too.\n"
         "  -n, --no-recurse      browse only the photos in DIR itself, not its subdirectories\n"
+        "  -r, --read-only       view only: nothing is changed or written (no tags, photos, trash,\n"
+        "                          index file or default config); what cannot be used is dimmed\n"
         "  -k, --cache=FILE      keep the photo index in FILE instead of DIR/qtag-index.csv\n"
         "      --no-cache        do not read or write a photo index\n"
         "  -c, --config=FILE     read the tagging policy from FILE\n"
@@ -79,6 +81,7 @@ int main(int argc, char** argv) {
     int         recurse   = 1;
     int         only_args = 0;
     int         check     = 0;
+    int         read_only = 0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (only_args || a[0] != '-' || !a[1]) {
@@ -100,6 +103,8 @@ int main(int argc, char** argv) {
             no_cache = 1;
         else if (!strcmp(a, "--no-recurse") || !strcmp(a, "-n"))
             recurse = 0;
+        else if (!strcmp(a, "--read-only") || !strcmp(a, "-r"))
+            read_only = 1;
         else if (!strcmp(a, "--split-commas"))
             split = 1;
         else if (!strcmp(a, "--check"))
@@ -126,6 +131,12 @@ int main(int argc, char** argv) {
     }
     if (!arg)
         arg = ".";
+    if (read_only && split) {
+        fprintf(stderr,
+                "qtag: --split-commas changes photos, so it cannot be used with --read-only\n"
+                "Try 'qtag --help' for more information.\n");
+        return 2;
+    }
 
     struct stat st;
     if (stat(arg, &st) != 0) {
@@ -173,7 +184,11 @@ int main(int argc, char** argv) {
             cfg = g_strdup(here);
         else {
             cfg = g_build_filename(g_get_user_config_dir(), "qtag", "qtag.cfg", NULL);
-            if (!g_file_test(cfg, G_FILE_TEST_EXISTS)) {
+            if (!g_file_test(cfg, G_FILE_TEST_EXISTS) && read_only) {
+                g_free(cfg); /* a viewer writes nothing, not even the default policy */
+                cfg = NULL;
+            }
+            else if (!g_file_test(cfg, G_FILE_TEST_EXISTS)) {
                 char* dir = g_path_get_dirname(cfg);
                 g_mkdir_with_parents(dir, 0755);
                 g_free(dir);
@@ -183,8 +198,8 @@ int main(int argc, char** argv) {
         }
         g_free(here);
         char perr[300] = "";
-        policy         = policy_load(cfg, perr, sizeof perr);
-        if (!policy) {
+        policy         = cfg ? policy_load(cfg, perr, sizeof perr) : NULL;
+        if (cfg && !policy) {
             fprintf(stderr,
                     "qtag: %s: %s\n"
                     "  (fix it, or run with --no-policy)\n",
@@ -198,5 +213,5 @@ int main(int argc, char** argv) {
         return check_run(&pl, root, policy, stdout) ? 1 : 0;
 
     gtk_init(&argc, &argv);
-    return ui_run(&pl, start, cache, root, recurse, policy, cfg);
+    return ui_run(&pl, start, cache, root, recurse, policy, cfg, read_only);
 }

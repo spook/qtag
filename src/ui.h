@@ -14,6 +14,7 @@ int ui_run(PhotoList*  pl,
            const char* root,
            int         recurse,
            Policy*     policy,
-           const char* policy_path);
+           const char* policy_path,
+           int         read_only);
 
 #endif
