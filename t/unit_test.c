@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../src/layout.h"
 #include "../src/tagfile.h"
 #include "../src/tagname.h"
 #include "../src/vocab.h"
@@ -128,6 +129,57 @@ int main(void) {
     ok(strstr(txt, "Apple") < strstr(txt, "banana") && strstr(txt, "banana") < strstr(txt, "zebra"), "saved sorted");
     g_free(txt);
     unlink(path);
+
+    /* grid layout: 7 photos, 3 columns, rows 100 px, dividers 30 px */
+    {
+        Layout L;
+        layout_build(&L, 7, 3, 100, 30, NULL);
+        ok(L.nsec == 0 && L.nrows == 3 && L.height == 300, "layout file order: 3 rows, no dividers");
+        ok(L.ord[4] == 4 && L.col[4] == 1 && L.row[4] == 1, "layout file order: photo 4 is row 1 col 1");
+        ok(layout_vmove(&L, 4, 1) == 6 && layout_vmove(&L, 5, 1) == 6 && layout_vmove(&L, 1, -1) == 1,
+           "vmove: short last row, top edge");
+        long lo, hi;
+        layout_visible(&L, 100, 110, 150, &lo, &hi);
+        ok(lo == 3 && hi == 5, "visible: only row 1");
+        ok(layout_row_at(&L, 100, 250) == 2 && layout_row_at(&L, 100, 300) == -1, "row_at: inside and below");
+        layout_free(&L);
+
+        /* dates (by photo index): 0 and 3 on Oct 5th, 1 on Oct 4th, 2 unknown, 4 and 6 on Oct 6th, 5 on Oct 5th earlier
+         */
+        long long dk[7] = {20261005120000LL,
+                           20261004090000LL,
+                           0,
+                           20261005130000LL,
+                           20261006080000LL,
+                           20261005080000LL,
+                           20261006080000LL};
+        layout_build(&L, 7, 3, 100, 30, dk);
+        long want[7] = {1, 5, 0, 3, 4, 6, 2};
+        int  same    = 1;
+        for (int i = 0; i < 7; i++)
+            same &= L.ord[i] == want[i];
+        ok(same, "date order: by time, ties by file order, unknown last");
+        ok(L.pos[2] == 6 && L.pos[1] == 0, "pos is the inverse of ord");
+        ok(L.nsec == 4 && L.sec[0].day == 20261004 && L.sec[1].count == 3 && L.sec[3].day == 0,
+           "four sections: Oct 4th, 5th, 6th, unknown");
+        ok(L.sec[0].y == 0 && L.ry[0] == 30 && L.sec[1].y == 130 && L.ry[1] == 160 && L.height == 4 * 30 + 4 * 100,
+           "dividers take 30 px, every day starts a new row");
+        ok(layout_row_at(&L, 100, 140) == -1 && layout_row_at(&L, 100, 165) == 1, "a divider is not a row");
+        ok(layout_vmove(&L, 0, 1) == 1 && layout_vmove(&L, 3, -1) == 0, "vmove between dates");
+        layout_free(&L);
+        ok(layout_date_key("2026-10-05 13:04:05") == 20261005130405LL &&
+               layout_date_key("2026:10:05 13:04:05") == 20261005130405LL,
+           "date key: full date and EXIF form");
+        ok(layout_date_key("1985") == 19850000000000LL && layout_date_key("1985-06") == 19850600000000LL &&
+               layout_date_key("2026-10-05T08:00:00") == 20261005080000LL,
+           "date key: partial dates and T separator");
+        ok(layout_date_key("") == 0 && layout_date_key("junk") == 0 && layout_date_key("2026-13-01") == 0 &&
+               layout_date_key(NULL) == 0,
+           "date key: rejects junk");
+        layout_build(&L, 0, 3, 100, 30, NULL);
+        ok(L.nrows == 0 && layout_vmove(&L, 0, 1) == 0, "empty layout");
+        layout_free(&L);
+    }
 
     printf("1..%d\n", tests);
     return fails ? 1 : 0;

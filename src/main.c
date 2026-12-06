@@ -14,8 +14,9 @@
 /* Usage text. */
 static void usage(void) {
     puts(
-        "usage: qtag [--cache FILE | --no-cache] [--split-commas] [--version] [DIR | PHOTO.jpg]\n"
+        "usage: qtag [--no-recurse] [--cache FILE | --no-cache] [--split-commas] [--version] [DIR | PHOTO.jpg]\n"
         "  Browses every JPEG under DIR (default: current directory), recursively.\n"
+        "  --no-recurse (-n): browse only the JPEGs in DIR itself, not its subdirectories.\n"
         "  Given a PHOTO, browses its directory and starts on that photo.\n"
         "  --split-commas: rewrite tags like \"Dogs, cats\" as separate tags, then exit.\n"
         "  A slash makes a hierarchy: Critters/Dogs/Tyler (Tab completes one part at a time).\n"
@@ -28,7 +29,7 @@ static void usage(void) {
 int main(int argc, char **argv) {
     const char *arg       = ".";
     const char *cache_opt = NULL;
-    int         no_cache = 0, split = 0;
+    int         no_cache = 0, split = 0, recurse = 1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cache") && i + 1 < argc) {
             cache_opt = argv[++i];
@@ -36,6 +37,10 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(argv[i], "--no-cache")) {
             no_cache = 1;
+            continue;
+        }
+        if (!strcmp(argv[i], "--no-recurse") || !strcmp(argv[i], "-n")) {
+            recurse = 0;
             continue;
         }
         if (!strcmp(argv[i], "--split-commas")) {
@@ -62,9 +67,9 @@ int main(int argc, char **argv) {
     char *root = S_ISDIR(st.st_mode) ? g_strdup(real) : g_path_get_dirname(real);
 
     PhotoList pl;
-    photolist_scan(&pl, root);
+    photolist_scan(&pl, root, recurse);
     if (pl.n == 0) {
-        fprintf(stderr, "qtag: no JPEG files under %s\n", root);
+        fprintf(stderr, "qtag: no JPEG files %s %s\n", recurse ? "under" : "in", root);
         return 1;
     }
     if (split) {

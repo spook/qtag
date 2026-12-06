@@ -35,11 +35,30 @@ struct Thumbs {
     gint         lo, hi;   /* on screen */
     gint         plo, phi; /* read-ahead range: loads outside it are dropped */
     gint         gen;
+    GMutex       omap;      /* guards ord/pos/on */
+    long        *ord, *pos; /* display order (position <-> photo index); NULL = file order */
+    long         on;
     guint64      stamp;
     gsize        bytes;
     void (*ready)(gpointer);
     gpointer ud;
 };
+
+/* Display position of photo idx. */
+static long pos_of(Thumbs *t, long idx) {
+    g_mutex_lock(&t->omap);
+    long p = t->pos && idx < t->on ? t->pos[idx] : idx;
+    g_mutex_unlock(&t->omap);
+    return p;
+}
+
+/* Photo shown at display position p. */
+static long idx_at(Thumbs *t, long p) {
+    g_mutex_lock(&t->omap);
+    long i = t->ord && p < t->on ? t->ord[p] : p;
+    g_mutex_unlock(&t->omap);
+    return i;
+}
 
 /* Smallest decode bucket covering size. */
 static int bucket_for(int size) {
@@ -119,7 +138,8 @@ static gboolean done_idle(gpointer d) {
 static gint sortfn(gconstpointer a, gconstpointer b, gpointer d) {
     Thumbs *t  = d;
     long    c  = ((long)g_atomic_int_get(&t->lo) + g_atomic_int_get(&t->hi)) / 2;
-    long    da = labs((long)GPOINTER_TO_SIZE(a) - 1 - c), db = labs((long)GPOINTER_TO_SIZE(b) - 1 - c);
+    long    da = labs(pos_of(t, (long)GPOINTER_TO_SIZE(a) - 1) - c),
+         db    = labs(pos_of(t, (long)GPOINTER_TO_SIZE(b) - 1) - c);
     return da < db ? -1 : da > db;
 }
 
@@ -137,7 +157,8 @@ static void worker(gpointer data, gpointer d) {
         lo = g_atomic_int_get(&t->plo);
     if (g_atomic_int_get(&t->phi) > hi)
         hi = g_atomic_int_get(&t->phi);
-    if (!have || idx < lo || idx > hi) {
+    long pidx = pos_of(t, idx);
+    if (!have || pidx < lo || pidx > hi) {
         g_hash_table_remove(t->pending, GSIZE_TO_POINTER(idx));
         g_mutex_unlock(&t->lock);
         return;
@@ -185,6 +206,7 @@ Thumbs *thumbs_new(PhotoList *pl, void (*ready)(gpointer), gpointer ud) {
     t->ready  = ready;
     t->ud     = ud;
     g_mutex_init(&t->lock);
+    g_mutex_init(&t->omap);
     t->tbl     = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, ent_free);
     t->pending = g_hash_table_new(g_direct_hash, g_direct_equal);
     t->pool    = g_thread_pool_new(worker, t, 3, FALSE, NULL);
@@ -217,6 +239,17 @@ GdkPixbuf *thumbs_get(Thumbs *t, long idx, int size) {
     return pb;
 }
 
+/* Show the photos in this order from now on: window and read-ahead are then display positions. NULL: file order. */
+void thumbs_set_order(Thumbs *t, const long *ord, const long *pos, long n) {
+    g_mutex_lock(&t->omap);
+    g_free(t->ord);
+    g_free(t->pos);
+    t->ord = ord ? g_memdup2(ord, n * sizeof(long)) : NULL;
+    t->pos = pos ? g_memdup2(pos, n * sizeof(long)) : NULL;
+    t->on  = n;
+    g_mutex_unlock(&t->omap);
+}
+
 /* On-screen window. */
 void thumbs_window(Thumbs *t, long lo, long hi) {
     g_atomic_int_set(&t->lo, (gint)lo);
@@ -239,7 +272,8 @@ void thumbs_prefetch(Thumbs *t, long n, long ahead, int size) {
     g_atomic_int_set(&t->plo, (gint)from);
     g_atomic_int_set(&t->phi, (gint)to);
     g_mutex_lock(&t->lock);
-    for (long i = from; i <= to; i++) {
+    for (long p = from; p <= to; p++) {
+        long i = idx_at(t, p);
         Ent *e = g_hash_table_lookup(t->tbl, GSIZE_TO_POINTER(i));
         if (e && e->bucket >= want)
             continue;

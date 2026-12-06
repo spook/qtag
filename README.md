@@ -11,6 +11,7 @@ Needs `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev`.
 
     make
     ./qtag [DIR | photo.jpg]     # recursive; a photo starts on that photo
+    ./qtag --no-recurse [DIR]    # only the JPEGs in DIR itself (-n)
     make test
 
 ## Keys and mouse
@@ -151,3 +152,17 @@ The grid no longer waits until a thumbnail scrolls into view. Whenever the grid 
 read-ahead decodes up to six screens above and below the visible rows (fewer if they would not fit in
 half of the 256 MB thumbnail cache), nearest first, so they are usually ready before you scroll to them.
 Scrolling far or jumping past the read-ahead range still loads on demand.
+
+## v0.11: browse one directory, group the grid by date
+
+`--no-recurse` (`-n`) browses only the JPEGs in DIR itself, not its subdirectories. The tag cache
+`qtag-tags.txt` then holds only the tags of that directory.
+
+In the grid, the **by date** button (or the `s` key) groups the thumbnails by photo date: one divider
+line per day ("2026-10-05 Sat  ·  12 photos"), that day's photos below it, oldest first; photos with
+the same date keep file order, and photos with no date go last under "No date". A photo's date is the
+Date field set in qtag (XMP `photoshop:DateCreated`, which may be just a year or a month: those get a
+divider of their own, "1985" or "1985-06"), else the camera's EXIF date taken. The dates are read in the
+background the first time you switch it on (status bar: "reading dates N / M"; the grid regroups when
+done), then kept until qtag quits. Arrow keys, Home/End, Page Up/Down and Shift-selection follow the
+order shown; the single-photo view and Prev/Next stay in file order. Switch it off again to get file order.

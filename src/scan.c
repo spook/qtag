@@ -1,4 +1,4 @@
-/* scan.c: recursive directory walk for JPEG files. */
+/* scan.c: directory walk for JPEG files. */
 #define _GNU_SOURCE
 #include "scan.h"
 
@@ -13,8 +13,8 @@ static int is_jpeg_name(const char *n) {
     return dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg"));
 }
 
-/* Walk dir, appending matches; skips hidden entries and symlinked dirs. */
-static void walk(const char *dir, GPtrArray *out) {
+/* Walk dir, appending matches; skips hidden entries and symlinked dirs. Goes into subdirectories only if recurse. */
+static void walk(const char *dir, GPtrArray *out, int recurse) {
     GDir *d = g_dir_open(dir, 0, NULL);
     if (!d)
         return;
@@ -25,7 +25,8 @@ static void walk(const char *dir, GPtrArray *out) {
         char       *p = g_build_filename(dir, name, NULL);
         struct stat st;
         if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
-            walk(p, out);
+            if (recurse)
+                walk(p, out, recurse);
             g_free(p);
         }
         else if (is_jpeg_name(name) && stat(p, &st) == 0 && S_ISREG(st.st_mode)) {
@@ -44,9 +45,9 @@ static int cmp(const void *a, const void *b) {
 }
 
 /* Scan root and sort. */
-size_t photolist_scan(PhotoList *pl, const char *root) {
+size_t photolist_scan(PhotoList *pl, const char *root, int recurse) {
     GPtrArray *a = g_ptr_array_new();
-    walk(root, a);
+    walk(root, a, recurse);
     qsort(a->pdata, a->len, sizeof(char *), cmp);
     pl->n     = a->len;
     pl->paths = (char **)g_ptr_array_free(a, FALSE);

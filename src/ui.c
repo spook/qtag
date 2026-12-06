@@ -12,6 +12,7 @@
 
 #include "cache.h"
 #include "jpeg.h"
+#include "layout.h"
 #include "lowprio.h"
 #include "orient.h"
 #include "retag.h"
@@ -67,7 +68,7 @@ typedef struct {
     GPtrArray *m_names;      /* tags matching the typed piece, best first */
     int       *m_lev, m_sel; /* their match levels; highlighted row or -1 */
     GtkWidget *date_entry, *comment_view, *lbl_taken, *btn_cols, *btn_path;
-    GtkWidget *panel, *stack, *grid_area, *grid_scale, *btn_grid, *lbl_tags_head;
+    GtkWidget *panel, *stack, *grid_area, *grid_scale, *btn_grid, *btn_sort, *lbl_tags_head;
     GtkWidget *det_tab, *det_content, *restore_dlg;
     gboolean   det_open, restoring;
     int        det_pos;
@@ -83,7 +84,19 @@ typedef struct {
     Thumbs        *thumbs;
     gboolean       grid_mode;
     int            gsize; /* thumbnail size in the grid */
-    guint8        *sel;   /* selected photos */
+
+    /* grid layout: file order, or grouped by photo date */
+    Layout         L;
+    gboolean       lay_ok, lay_dated;
+    long           lay_n;
+    int            lay_cols, lay_ch;
+    gboolean       date_sort; /* the user wants the grid by date */
+    GHashTable    *dates;     /* path -> boxed long long date key */
+    GMutex         dates_lock;
+    GThread       *date_thr;
+    gint           date_pos, date_done, date_cancel;
+    gboolean       date_applied; /* the layout has been rebuilt with the dates */
+    guint8        *sel;          /* selected photos */
     long           sel_n, anchor;
     guint          coll_timer; /* deferred "click on a member collapses the set" */
     gint           sel_gen;    /* bumps whenever the selection changes */
@@ -630,6 +643,7 @@ static char *comment_text(void) {
 }
 
 /* Write pending tag, comment and date edits to disk. */
+static void date_refresh(const char *path);
 static void flush(void) {
     if (A.cur < 0 || (!A.dirty && !A.meta_dirty))
         return;
@@ -660,6 +674,8 @@ static void flush(void) {
                            sizeof err);
     g_mutex_unlock(&write_lock);
     if (rc == 0) {
+        if (A.meta_dirty)
+            date_refresh(A.pl->paths[A.cur]);
         A.dirty      = FALSE;
         A.meta_dirty = FALSE;
         tagcache_drop(A.cur);
@@ -1604,8 +1620,11 @@ static void update_info_label(void) {
         }
         return;
     }
-    char *t = (A.grid_mode && A.sel_n > 1) ? g_strdup_printf("%ld / %zu  ·  %ld selected", A.cur + 1, A.pl->n, A.sel_n)
-                                           : g_strdup_printf("%ld / %zu", A.cur + 1, A.pl->n);
+    long shown = A.cur + 1;
+    if (A.grid_mode && A.lay_ok && A.lay_dated && A.cur >= 0 && A.cur < A.L.n)
+        shown = A.L.pos[A.cur] + 1;
+    char *t = (A.grid_mode && A.sel_n > 1) ? g_strdup_printf("%ld / %zu  ·  %ld selected", shown, A.pl->n, A.sel_n)
+                                           : g_strdup_printf("%ld / %zu", shown, A.pl->n);
     gtk_label_set_text(GTK_LABEL(A.lbl_info), t);
     g_free(t);
     if (A.btn_prev) { /* nothing before the first photo or after the last */
@@ -1739,6 +1758,119 @@ static void rotate_photo(int dir) {
 /* ---- grid view ---- */
 
 #define GGAP 8
+#define DIVH 30 /* height of a date divider */
+
+/* Date key of a photo: the date set in qtag (XMP), else the EXIF date taken; 0 when it has none. */
+static long long date_key_read(const char *path) {
+    XmpMeta m;
+    memset(&m, 0, sizeof m);
+    long long k = 0;
+    if (xmp_read_meta(path, &m) == 0) {
+        k = layout_date_key(m.date);
+        if (!k)
+            k = layout_date_key(m.taken);
+    }
+    xmp_meta_clear(&m);
+    return k;
+}
+
+/* Remember a path's date key. */
+static void date_store(const char *path, long long k) {
+    long long *v = g_memdup2(&k, sizeof k);
+    g_mutex_lock(&A.dates_lock);
+    g_hash_table_replace(A.dates, g_strdup(path), v);
+    g_mutex_unlock(&A.dates_lock);
+}
+
+/* Date key of a photo, reading the file when the background pass has not got to it (or it is new). */
+static long long date_key_of(const char *path) {
+    g_mutex_lock(&A.dates_lock);
+    long long *v = g_hash_table_lookup(A.dates, path);
+    long long  k = v ? *v : -1;
+    g_mutex_unlock(&A.dates_lock);
+    if (k < 0) {
+        k = date_key_read(path);
+        date_store(path, k);
+    }
+    return k;
+}
+
+/* Background thread: read every photo's date, lowest CPU and I/O priority. */
+static gpointer date_thread(gpointer d) {
+    lowprio_thread(1);
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+    for (size_t i = 0; i < A.pl->n; i++)
+        g_ptr_array_add(paths, g_strdup(A.pl->paths[i]));
+    gboolean complete = TRUE;
+    for (guint i = 0; i < paths->len; i++) {
+        if (g_atomic_int_get(&A.date_cancel)) {
+            complete = FALSE;
+            break;
+        }
+        date_store(paths->pdata[i], date_key_read(paths->pdata[i]));
+        g_atomic_int_set(&A.date_pos, (gint)i + 1);
+    }
+    g_ptr_array_free(paths, TRUE);
+    if (complete)
+        g_atomic_int_set(&A.date_done, TRUE);
+    return NULL;
+}
+
+/* A photo's date was edited: update its key and regroup next time the grid is drawn. */
+static void date_refresh(const char *path) {
+    if (!g_atomic_int_get(&A.date_done))
+        return; /* the background pass will read the new value */
+    date_store(path, date_key_read(path));
+    A.lay_ok = FALSE;
+}
+
+/* The layout must be rebuilt (photos added or removed). */
+static void lay_invalidate(void) {
+    A.lay_ok = FALSE;
+}
+
+static void grid_geom(int *cols, int *cw, int *ch, int *lab);
+
+/* Rebuild the layout when the width, thumbnail size, photo count or sort has changed. */
+static void lay_ensure(void) {
+    int cols, cw, ch, lab;
+    grid_geom(&cols, &cw, &ch, &lab);
+    gboolean dated = A.date_sort && g_atomic_int_get(&A.date_done);
+    if (A.lay_ok && A.lay_cols == cols && A.lay_ch == ch && A.lay_n == (long)A.pl->n && A.lay_dated == dated)
+        return;
+    long long *dk = NULL;
+    if (dated) {
+        dk = g_new(long long, A.pl->n + 1);
+        for (size_t i = 0; i < A.pl->n; i++)
+            dk[i] = date_key_of(A.pl->paths[i]);
+    }
+    layout_free(&A.L);
+    layout_build(&A.L, (long)A.pl->n, cols, ch, DIVH, dk);
+    g_free(dk);
+    A.lay_ok    = TRUE;
+    A.lay_cols  = cols;
+    A.lay_ch    = ch;
+    A.lay_n     = (long)A.pl->n;
+    A.lay_dated = dated;
+    thumbs_set_order(A.thumbs, dated ? A.L.ord : NULL, dated ? A.L.pos : NULL, A.L.n);
+}
+
+/* The photo `d` places after (or before) idx in the order shown, or idx itself at the ends. */
+static long neigh(long idx, long d) {
+    lay_ensure();
+    long p = A.L.pos[idx] + d;
+    if (p < 0)
+        p = 0;
+    if (p >= A.L.n)
+        p = A.L.n - 1;
+    return A.L.ord[p];
+}
+
+/* The photo `rows` rows below idx (above if negative), in the same column where possible. */
+static long vneigh(long idx, long rows) {
+    lay_ensure();
+    return A.L.ord[layout_vmove(&A.L, A.L.pos[idx], rows)];
+}
 
 /* Cell geometry for the current thumbnail size and width. */
 static void grid_geom(int *cols, int *cw, int *ch, int *lab) {
@@ -1751,27 +1883,28 @@ static void grid_geom(int *cols, int *cw, int *ch, int *lab) {
         *cols = 1;
 }
 
-/* Photos in the visible rows. */
+/* Display positions of the photos in the visible rows (lo > hi: none). */
 static void grid_range(long *lo, long *hi) {
     int cols, cw, ch, lab;
     grid_geom(&cols, &cw, &ch, &lab);
+    lay_ensure();
     double v = gtk_adjustment_get_value(A.gadj), page = gtk_widget_get_allocated_height(A.grid_area);
-    long   r0 = (long)(v / ch), r1 = (long)((v + page) / ch);
-    *lo = r0 * cols;
-    *hi = (r1 + 1) * cols - 1;
-    if (*hi >= (long)A.pl->n)
-        *hi = (long)A.pl->n - 1;
-    if (*lo < 0)
-        *lo = 0;
+    layout_visible(&A.L, ch, v, v + page, lo, hi);
 }
 
 /* Size the scroll range for the photo count. */
 static void grid_adjust(void) {
     int cols, cw, ch, lab;
     grid_geom(&cols, &cw, &ch, &lab);
-    long   rows = ((long)A.pl->n + cols - 1) / cols;
+    lay_ensure();
     double page = gtk_widget_get_allocated_height(A.grid_area);
-    gtk_adjustment_configure(A.gadj, gtk_adjustment_get_value(A.gadj), 0, rows * ch + GGAP, ch * 0.5, page * 0.9, page);
+    gtk_adjustment_configure(A.gadj,
+                             gtk_adjustment_get_value(A.gadj),
+                             0,
+                             A.L.height + GGAP,
+                             ch * 0.5,
+                             page * 0.9,
+                             page);
 }
 
 /* Scroll so photo idx is in view. */
@@ -1779,11 +1912,15 @@ static void grid_ensure_visible(long idx) {
     int cols, cw, ch, lab;
     grid_geom(&cols, &cw, &ch, &lab);
     double v = gtk_adjustment_get_value(A.gadj), page = gtk_widget_get_allocated_height(A.grid_area);
-    double y0 = (double)(idx / cols) * ch;
+    lay_ensure();
+    long   r  = A.L.row[A.L.pos[idx]];
+    double y0 = (double)A.L.ry[r];
+    if (r == 0 ? A.L.nsec > 0 : A.L.ry[r] - A.L.ry[r - 1] > ch)
+        y0 -= DIVH; /* first row under a divider: show the divider too */
     if (y0 < v)
         gtk_adjustment_set_value(A.gadj, y0);
-    else if (y0 + ch > v + page)
-        gtk_adjustment_set_value(A.gadj, y0 + ch - page);
+    else if (A.L.ry[r] + ch > v + page)
+        gtk_adjustment_set_value(A.gadj, A.L.ry[r] + ch - page);
 }
 
 /* Scroll so photo idx is in the middle. */
@@ -1791,7 +1928,8 @@ static void grid_center(long idx) {
     int cols, cw, ch, lab;
     grid_geom(&cols, &cw, &ch, &lab);
     double page = gtk_widget_get_allocated_height(A.grid_area);
-    gtk_adjustment_set_value(A.gadj, (double)(idx / cols) * ch + ch / 2.0 - page / 2);
+    lay_ensure();
+    gtk_adjustment_set_value(A.gadj, (double)A.L.ry[A.L.row[A.L.pos[idx]]] + ch / 2.0 - page / 2);
 }
 
 /* Photo under window position (x, y), or -1. */
@@ -1805,11 +1943,67 @@ static long grid_hit(double x, double y) {
     double fx = x - pad - GGAP / 2.0, fy = y + gtk_adjustment_get_value(A.gadj) - GGAP / 2.0;
     if (fx < 0 || fy < 0)
         return -1;
-    long col = (long)(fx / cw), row = (long)(fy / ch);
-    if (col >= cols)
+    lay_ensure();
+    long col = (long)(fx / cw), row = layout_row_at(&A.L, ch, fy);
+    if (col >= cols || row < 0 || col >= A.L.rcount[row])
         return -1;
-    long idx = row * cols + col;
-    return idx < (long)A.pl->n ? idx : -1;
+    return A.L.ord[A.L.rstart[row] + col];
+}
+
+/* "2026-10-05 Sat  ·  12 photos" for a day section; partial dates give "2026-10" or "1985". */
+static char *section_label(long long day, long count) {
+    static const char *wd[] = {"", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+    int                y = (int)(day / 10000), m = (int)(day / 100 % 100), d = (int)(day % 100);
+    char              *when;
+    if (!day)
+        when = g_strdup("No date");
+    else if (!m)
+        when = g_strdup_printf("%04d", y);
+    else if (!d || !g_date_valid_dmy(d, m, y))
+        when = g_strdup_printf("%04d-%02d", y, m);
+    else {
+        GDate *g = g_date_new_dmy(d, m, y);
+        when     = g_strdup_printf("%04d-%02d-%02d %s", y, m, d, wd[g_date_get_weekday(g)]);
+        g_date_free(g);
+    }
+    char *r = g_strdup_printf("%s  \u00B7  %ld photo%s", when, count, count == 1 ? "" : "s");
+    g_free(when);
+    return r;
+}
+
+/* Draw the date divider lines in the visible part of the grid. */
+static void draw_dividers(cairo_t *cr, int vw, int vh, int cw) {
+    if (!A.L.nsec)
+        return;
+    int cols = A.lay_cols, pad = (vw - cols * cw) / 2;
+    if (pad < 0)
+        pad = 0;
+    double                val = gtk_adjustment_get_value(A.gadj);
+    PangoLayout          *lay = pango_cairo_create_layout(cr);
+    PangoFontDescription *fd  = pango_font_description_from_string("Sans Bold 10");
+    pango_layout_set_font_description(lay, fd);
+    pango_font_description_free(fd);
+    for (long k = 0; k < A.L.nsec; k++) {
+        double y = A.L.sec[k].y - val + GGAP / 2.0;
+        if (y > vh || y + DIVH < 0)
+            continue;
+        char *t = section_label(A.L.sec[k].day, A.L.sec[k].count);
+        pango_layout_set_text(lay, t, -1);
+        g_free(t);
+        int tw, th;
+        pango_layout_get_pixel_size(lay, &tw, &th);
+        double ty = y + (DIVH - GGAP - th) / 2.0 + 4;
+        cairo_set_source_rgb(cr, 0.88, 0.88, 0.9);
+        cairo_move_to(cr, pad + GGAP / 2.0, ty);
+        pango_cairo_show_layout(cr, lay);
+        cairo_set_source_rgb(cr, 0.4, 0.4, 0.44);
+        cairo_set_line_width(cr, 1);
+        double ly = ty + th / 2.0 + 0.5;
+        cairo_move_to(cr, pad + GGAP / 2.0 + tw + 10, ly);
+        cairo_line_to(cr, vw - pad - GGAP / 2.0, ly);
+        cairo_stroke(cr);
+    }
+    g_object_unref(lay);
 }
 
 /* Paint the visible thumbnails with selection and cursor marks. */
@@ -1825,6 +2019,7 @@ static gboolean on_grid_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
     grid_range(&lo, &hi);
     thumbs_window(A.thumbs, lo, hi);
     thumbs_prefetch(A.thumbs, (long)A.pl->n, 6 * (hi - lo + 1), A.gsize);
+    draw_dividers(cr, vw, vh, cw);
     double val = gtk_adjustment_get_value(A.gadj);
     int    pad = (vw - cols * cw) / 2, S = A.gsize;
     if (pad < 0)
@@ -1838,8 +2033,9 @@ static gboolean on_grid_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
         pango_layout_set_width(lay, S * PANGO_SCALE);
         pango_layout_set_ellipsize(lay, PANGO_ELLIPSIZE_MIDDLE);
     }
-    for (long i = lo; i <= hi; i++) {
-        double x = pad + (i % cols) * cw + GGAP / 2.0, y = (i / cols) * ch - val + GGAP / 2.0;
+    for (long p = lo; p <= hi; p++) {
+        long   i = A.L.ord[p];
+        double x = pad + A.L.col[p] * cw + GGAP / 2.0, y = A.L.ry[A.L.row[p]] - val + GGAP / 2.0;
         if (y > vh || y + ch < 0)
             continue;
         if (A.sel[i]) {
@@ -1918,15 +2114,20 @@ static void sel_only(long idx) {
     selection_changed();
 }
 
-/* Select a..b (replacing the selection); the cursor goes to `cursor`. */
+/* Select everything from photo a to photo b in the order shown (replacing the selection); the cursor goes to `cursor`.
+ */
 static void sel_range(long a, long b, long cursor) {
+    lay_ensure();
+    a = A.L.pos[a];
+    b = A.L.pos[b];
     if (a > b) {
         long t = a;
         a      = b;
         b      = t;
     }
     sel_clear();
-    memset(A.sel + a, 1, b - a + 1);
+    for (long p = a; p <= b; p++)
+        A.sel[A.L.ord[p]] = 1;
     A.sel_n = b - a + 1;
     focus_photo(cursor);
     selection_changed();
@@ -2028,6 +2229,7 @@ static void set_grid_mode(gboolean on) {
     }
     gtk_stack_set_visible_child_name(GTK_STACK(A.stack), on ? "grid" : "single");
     gtk_widget_set_visible(A.grid_scale, on);
+    gtk_widget_set_visible(A.btn_sort, on);
     gtk_widget_set_visible(A.btn_zoom, !on);
     gtk_widget_set_visible(A.rot_box, !on);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_grid), on);
@@ -2049,6 +2251,44 @@ static void set_grid_mode(gboolean on) {
         g_idle_add(back_idle, NULL);
     }
     selection_changed();
+}
+
+/* Rebuild the layout for the current sort, keeping the current photo in view. */
+static void regroup(void) {
+    A.lay_ok = FALSE;
+    grid_adjust();
+    if (A.cur >= 0)
+        grid_center(A.cur);
+    gtk_widget_queue_draw(A.grid_area);
+}
+
+static gboolean sort_guard; /* the button is being set from code */
+
+/* Group the grid by photo date, or back to file order. The dates are read in the background the first time. */
+static void set_date_sort(gboolean on) {
+    if (on == A.date_sort)
+        return;
+    A.date_sort = on;
+    sort_guard  = TRUE;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_sort), on);
+    sort_guard = FALSE;
+    if (on && !A.date_thr && !g_atomic_int_get(&A.date_done)) {
+        A.date_thr = g_thread_new("dates", date_thread, NULL);
+        status("reading photo dates in the background; the grid regroups when done");
+    }
+    else if (on && A.date_thr) {
+        status("still reading photo dates; the grid regroups when done");
+    }
+    else {
+        regroup();
+        status(on ? "grid grouped by photo date" : "grid in file order");
+    }
+}
+
+/* "by date" button. */
+static void on_btn_sort(GtkToggleButton *b, gpointer d) {
+    if (!sort_guard)
+        set_date_sort(gtk_toggle_button_get_active(b));
 }
 
 /* Grid resized: refit the scroll range. */
@@ -2140,18 +2380,20 @@ static void on_gsize(GtkRange *r, gpointer d) {
     long lo, hi;
     grid_range(&lo, &hi);
     long target;
-    if (A.cur >= lo && A.cur <= hi) {
+    if (A.cur >= 0 && A.L.pos[A.cur] >= lo && A.L.pos[A.cur] <= hi) {
         target = A.cur;
     }
     else {
         int cols, cw, ch, lab;
         grid_geom(&cols, &cw, &ch, &lab);
         double mid = gtk_adjustment_get_value(A.gadj) + gtk_widget_get_allocated_height(A.grid_area) / 2.0;
-        target     = (long)(mid / ch) * cols;
+        long   l2, h2;
+        layout_visible(&A.L, ch, mid, mid + ch, &l2, &h2);
+        target = A.L.ord[l2 <= h2 ? l2 : (lo <= hi ? lo : 0)];
     }
     A.gsize = ns;
     grid_adjust();
-    grid_center(target < (long)A.pl->n ? target : (long)A.pl->n - 1);
+    grid_center(target);
     gtk_widget_queue_draw(A.grid_area);
 }
 
@@ -2160,9 +2402,10 @@ static gboolean grid_key(guint k, GdkModifierType m) {
     int cols, cw, ch, lab;
     grid_geom(&cols, &cw, &ch, &lab);
     gboolean sh   = m & GDK_SHIFT_MASK;
-    long     page = (long)(gtk_widget_get_allocated_height(A.grid_area) / ch) * cols;
-    if (page < cols)
-        page = cols;
+    long     page = gtk_widget_get_allocated_height(A.grid_area) / ch; /* rows */
+    if (page < 1)
+        page = 1;
+    lay_ensure();
     if (m & GDK_CONTROL_MASK) {
         if (k == GDK_KEY_a) {
             sel_clear();
@@ -2175,28 +2418,31 @@ static gboolean grid_key(guint k, GdkModifierType m) {
     }
     switch (k) {
         case GDK_KEY_Left:
-            grid_move(A.cur - 1, sh);
+            grid_move(neigh(A.cur, -1), sh);
             return TRUE;
         case GDK_KEY_Right:
-            grid_move(A.cur + 1, sh);
+            grid_move(neigh(A.cur, 1), sh);
             return TRUE;
         case GDK_KEY_Up:
-            grid_move(A.cur - cols, sh);
+            grid_move(vneigh(A.cur, -1), sh);
             return TRUE;
         case GDK_KEY_Down:
-            grid_move(A.cur + cols, sh);
+            grid_move(vneigh(A.cur, 1), sh);
             return TRUE;
         case GDK_KEY_Page_Up:
-            grid_move(A.cur - page, sh);
+            grid_move(vneigh(A.cur, -page), sh);
             return TRUE;
         case GDK_KEY_Page_Down:
-            grid_move(A.cur + page, sh);
+            grid_move(vneigh(A.cur, page), sh);
             return TRUE;
         case GDK_KEY_Home:
-            grid_move(0, sh);
+            grid_move(A.L.ord[0], sh);
             return TRUE;
         case GDK_KEY_End:
-            grid_move((long)A.pl->n - 1, sh);
+            grid_move(A.L.ord[A.L.n - 1], sh);
+            return TRUE;
+        case GDK_KEY_s:
+            set_date_sort(!A.date_sort);
             return TRUE;
         case GDK_KEY_space:
             sel_toggle(A.cur);
@@ -2332,6 +2578,7 @@ static void delete_photos(void) {
             if (!gone[r])
                 A.pl->paths[w++] = A.pl->paths[r];
         A.pl->n = w;
+        lay_invalidate();
         cache_clear(A.cache);
         thumbs_reset(A.thumbs);
         tagcache_clear();
@@ -2593,6 +2840,7 @@ static gboolean restore_done(gpointer p) {
         ok++;
     }
     if (ok) {
+        lay_invalidate();
         cache_clear(A.cache);
         thumbs_reset(A.thumbs);
         tagcache_clear();
@@ -2705,13 +2953,13 @@ static gboolean nav_key(guint k, GdkModifierType m) {
     switch (k) {
         case GDK_KEY_Page_Down:
             if (A.grid_mode)
-                grid_move(A.cur + 1, FALSE);
+                grid_move(neigh(A.cur, 1), FALSE);
             else
                 show_photo(A.cur + 1);
             return TRUE;
         case GDK_KEY_Page_Up:
             if (A.grid_mode)
-                grid_move(A.cur - 1, FALSE);
+                grid_move(neigh(A.cur, -1), FALSE);
             else
                 show_photo(A.cur - 1);
             return TRUE;
@@ -3482,9 +3730,14 @@ static void start_rename(const char *oldname, const char *newname) {
 static void do_quit(void) {
     flush();
     g_atomic_int_set(&A.scan_cancel, 1);
+    g_atomic_int_set(&A.date_cancel, 1);
     if (A.scan_thr) {
         g_thread_join(A.scan_thr);
         A.scan_thr = NULL;
+    }
+    if (A.date_thr) {
+        g_thread_join(A.date_thr);
+        A.date_thr = NULL;
     }
     save_cache_ui();
     gtk_main_quit();
@@ -3569,6 +3822,15 @@ static gboolean tick(gpointer d) {
         }
     }
 
+    if (A.date_thr && g_atomic_int_get(&A.date_done) && !A.date_applied) {
+        A.date_applied = TRUE;
+        g_thread_join(A.date_thr);
+        A.date_thr = NULL;
+        if (A.date_sort) {
+            regroup();
+            status("photo dates read; grid grouped by date");
+        }
+    }
     int pos = g_atomic_int_get(&A.scan_pos), nt = vocab_used();
     if (g_atomic_int_get(&A.scan_done)) {
         if (!built_final) {
@@ -3583,6 +3845,11 @@ static gboolean tick(gpointer d) {
             built_early = 1;
             build_suggestions();
         }
+    }
+    if (A.date_thr && A.date_sort) {
+        char *t = g_strdup_printf("reading dates %d / %zu  \u00B7  %s", g_atomic_int_get(&A.date_pos), A.pl->n, s);
+        g_free(s);
+        s = t;
     }
     gtk_label_set_text(GTK_LABEL(A.lbl_scan), s);
     g_free(s);
@@ -3669,9 +3936,11 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     A.gsize      = 140;
     A.anchor     = -1;
     A.sel        = g_malloc0(pl->n);
-    tagcache     = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
-    A.collapsed  = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    A.cache      = cache_new(pl);
+    A.dates      = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    g_mutex_init(&A.dates_lock);
+    tagcache    = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+    A.collapsed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    A.cache     = cache_new(pl);
     if (cache_path)
         tagfile_load(cache_path);
     load_css();
@@ -3780,6 +4049,11 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
     g_signal_connect(A.grid_scale, "value-changed", G_CALLBACK(on_gsize), NULL);
     gtk_widget_set_no_show_all(A.grid_scale, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.grid_scale, FALSE, FALSE, 0);
+    A.btn_sort = nofocus(gtk_toggle_button_new_with_label("by date"));
+    gtk_widget_set_tooltip_text(A.btn_sort, "Group the grid by photo date, with a divider per day  (s)");
+    g_signal_connect(A.btn_sort, "toggled", G_CALLBACK(on_btn_sort), NULL);
+    gtk_widget_set_no_show_all(A.btn_sort, TRUE);
+    gtk_box_pack_start(GTK_BOX(navl), A.btn_sort, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(nav), navl, FALSE, FALSE, 0);
     GtkWidget *navc = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget *bp = A.btn_prev = nofocus(gtk_button_new_with_label("◀ Prev"));
@@ -3946,7 +4220,7 @@ int ui_run(PhotoList *pl, long start, const char *cache_path) {
 
     GtkWidget *help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
-        "g grid   e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
+        "g grid   s sort grid by date   e panel   c columns   p copy previous tags   u next untagged   Del trash\n"
         "[ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);
     gtk_style_context_add_class(gtk_widget_get_style_context(help), "dim");
