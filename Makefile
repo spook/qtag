@@ -46,6 +46,10 @@ test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test
 tidy:
 	perl tools/tidy-c.pl
 
+# Debian package: build/qtag_VERSION_ARCH.deb, dependencies found by dpkg-shlibdeps
+deb: $(BIN)
+	perl tools/make-deb.pl
+
 install: $(BIN)
 	install -D -m 755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
 
@@ -53,4 +57,4 @@ clean:
 	rm -rf build $(BIN)
 
 -include $(OBJ:.o=.d)
-.PHONY: all test tidy install clean
+.PHONY: all test tidy deb install clean

@@ -19,6 +19,8 @@ Debian / Ubuntu package names:
 
     sudo apt install build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libjpeg-turbo-progs
     sudo apt install libimage-exiftool-perl groff-base      # only for make test
+
+`make deb` builds `build/qtag_VERSION_ARCH.deb` (needs `dpkg-dev fakeroot`); its `Depends` are worked out from the binary by `dpkg-shlibdeps`, so `sudo apt install ./build/qtag_*.deb` pulls the libraries in, with `libjpeg-turbo-progs` as a recommended package.
     make
     make test
 
