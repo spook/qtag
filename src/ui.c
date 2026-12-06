@@ -5023,9 +5023,16 @@ static void request_quit(void) {
 /* A click that nothing else took (the window's background, a label, an empty part of a bar): keyboard focus
  * leaves a text box and goes back to the photo or grid, so the single-key shortcuts work again. */
 static gboolean on_win_press(GtkWidget *w, GdkEventButton *e, gpointer d) {
-    GtkWidget *f = gtk_window_get_focus(GTK_WINDOW(A.win));
-    if (f && (f == A.comment_view || f == A.date_entry || f == A.entry || f == A.fentry))
-        focus_main();
+    GtkWidget *f = gtk_window_get_focus(GTK_WINDOW(A.win)), *hit = gtk_get_event_widget((GdkEvent *)e);
+    GtkWidget *boxes[] = {A.comment_view, A.date_entry, A.entry, A.fentry};
+    if (!f)
+        return FALSE;
+    for (guint i = 0; i < G_N_ELEMENTS(boxes); i++)
+        if (boxes[i] && hit && (hit == boxes[i] || gtk_widget_is_ancestor(hit, boxes[i])))
+            return FALSE; /* the click was in a text box: it keeps (or takes) the focus */
+    for (guint i = 0; i < G_N_ELEMENTS(boxes); i++)
+        if (f == boxes[i])
+            focus_main();
     return FALSE;
 }
 

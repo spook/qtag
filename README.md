@@ -323,3 +323,5 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
 - A click on the window's background (or any label or empty part of a bar) takes keyboard focus out of the date,
   comment and tag boxes and back to the photo or grid, so the single-key shortcuts work again.
 - `-k FILE` is short for `--cache=FILE`, `-c FILE` for `--config=FILE` (`-kFILE` works too).
+- 0.16.2: clicking into the comment, date, Add Tags or filter box gives it the focus again (0.16.1 took it
+  straight back out).
