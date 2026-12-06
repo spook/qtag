@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.15.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.16.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view JPEG photos and tag them, with the tags stored in the photos
 .SH SYNOPSIS
@@ -56,6 +56,22 @@ see
 .TP
 .B \-\-no\-policy
 Do not enforce the tagging policy this session.
+.TP
+.B \-\-check
+Report, without changing anything, every tag that breaks the tagging policy (a
+group on its own; a name the policy writes differently, with what it would write),
+tags that hold several tags separated by commas, untidy tags (stray spaces or
+punctuation), tags that are on a photo twice, and tags spelled in different case
+on different photos.
+One line per problem,
+.IB path ": \(dq" tag "\(dq: " problem ,
+then a summary; the exit status is 1 when anything was found.
+Every photo is read (the index is not used), at normal speed for a full scan.
+Honours
+.BR \-n ,
+.B \-\-config
+and
+.BR \-\-no\-policy .
 .TP
 .B \-\-split\-commas
 Rewrite tags such as "Dogs, cats" (written by other software as one tag) as
@@ -307,7 +323,9 @@ The X display (qtag is a GTK 3 program).
 OK.
 .TP
 .B 1
-No photos were found, a file could not be read, or the policy file is wrong.
+No photos were found, a file could not be read, the policy file is wrong, or
+.B \-\-check
+found problems.
 .TP
 .B 2
 The command line is wrong.

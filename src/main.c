@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "check.h"
 #include "policy.h"
 #include "retag.h"
 #include "scan.h"
@@ -26,6 +27,8 @@ static void usage(void) {
         "      --no-cache        do not read or write a photo index\n"
         "      --config=FILE     read the tagging policy from FILE\n"
         "      --no-policy       do not enforce the tagging policy this session\n"
+        "      --check           report tags that break the tagging policy or are untidy,\n"
+        "                          then exit (nothing is changed)\n"
         "      --split-commas    rewrite tags like \"Dogs, cats\" as separate tags, then exit\n"
         "  -h, --help            display this help and exit\n"
         "      --version         output version information and exit\n"
@@ -37,7 +40,8 @@ static void usage(void) {
         "\n"
         "Exit status:\n"
         " 0  if OK,\n"
-        " 1  if there are no photos, a file cannot be read, or the policy file is wrong,\n"
+        " 1  if there are no photos, a file cannot be read, the policy file is wrong,\n"
+        "    or --check found problems,\n"
         " 2  if the command line is wrong.\n",
         stdout);
 }
@@ -62,7 +66,7 @@ static const char *opt_value(int argc, char **argv, int *i, const char *opt) {
 int main(int argc, char **argv) {
     const char *arg       = NULL;
     const char *cache_opt = NULL, *config_opt = NULL, *v;
-    int         no_policy = 0, no_cache = 0, split = 0, recurse = 1, only_args = 0;
+    int         no_policy = 0, no_cache = 0, split = 0, recurse = 1, only_args = 0, check = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (only_args || a[0] != '-' || !a[1]) {
@@ -86,6 +90,8 @@ int main(int argc, char **argv) {
             recurse = 0;
         else if (!strcmp(a, "--split-commas"))
             split = 1;
+        else if (!strcmp(a, "--check"))
+            check = 1;
         else if (!strcmp(a, "--version")) {
             printf("qtag %s\nCopyright (c) 2026 Uncle Spook.\nLicense MIT: <https://opensource.org/licenses/MIT>.\n",
                    QTAG_VERSION);
@@ -164,6 +170,9 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+
+    if (check)
+        return check_run(&pl, root, policy, stdout) ? 1 : 0;
 
     gtk_init(&argc, &argv);
     return ui_run(&pl, start, cache, root, recurse, policy, cfg);

@@ -26,9 +26,11 @@
 #include "vocab.h"
 #include "xmp.h"
 
-#define NSUG     60 /* suggestion buttons */
-#define NREC     16 /* recently used tags shown */
-#define PREFETCH 3  /* photos prefetched ahead */
+#define NSUG     60  /* suggestion buttons */
+#define NREC     16  /* recently used tags shown */
+#define MINCOLS  3   /* tag columns at the least */
+#define COLW     170 /* about this many px per tag column */
+#define PREFETCH 3   /* photos prefetched ahead */
 #define ZOOM_MAX 16.0
 #define PANEL_W  560
 
@@ -85,7 +87,7 @@ typedef struct {
     GtkWidget *fentry, *fchips, *fhint, *fcount, *btn_fany, *btn_funt; /* grid filter bar */
     GPtrArray *m_names;                                                /* tags matching the typed piece, best first */
     int       *m_lev, m_sel;                                           /* their match levels; highlighted row or -1 */
-    GtkWidget *date_entry, *comment_view, *lbl_taken, *btn_cols, *btn_path;
+    GtkWidget *date_entry, *comment_view, *lbl_taken, *btn_path;
     GtkWidget *panel, *stack, *grid_area, *grid_scale, *btn_grid, *btn_sort, *lbl_tags_head;
     GtkWidget *det_tab, *det_content, *restore_dlg;
     gboolean   det_open, restoring;
@@ -130,7 +132,8 @@ typedef struct {
     gint           info_done; /* photos read so far */
     gboolean       show_path;
     GtkTextBuffer *comment_buf;
-    int            ncols;     /* tag columns, 1..3 */
+    int            ncols;     /* suggestion columns: follows the panel width, at least MINCOLS */
+    int            ccols;     /* columns for the photo's own tag chips (wider: fewer) */
     GHashTable    *collapsed; /* "c:Group" / "s:Group" -> collapsed */
     gboolean       meta_dirty, meta_updating;
     char          *orig_date;
@@ -229,6 +232,7 @@ static void status(const char *fmt, ...) {
     char *s = g_strdup_vprintf(fmt, ap);
     va_end(ap);
     gtk_label_set_text(GTK_LABEL(A.lbl_status), s);
+    gtk_widget_set_tooltip_text(A.lbl_status, s); /* the whole message when the bar cuts it short */
     g_free(s);
 }
 
@@ -1094,6 +1098,15 @@ static gboolean on_group_press(GtkWidget *w, GdkEventButton *e, gpointer d) {
     return TRUE;
 }
 
+/* A long label on button b may be cut short with "…" when space is tight (its tooltip has the full name). */
+static void shrinkable(GtkWidget *b) {
+    GtkWidget *l = gtk_bin_get_child(GTK_BIN(b));
+    if (GTK_IS_LABEL(l)) {
+        gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
+        gtk_label_set_width_chars(GTK_LABEL(l), 6);
+    }
+}
+
 /* One tag button in the grouped view. */
 static GtkWidget *tag_button(int mode, guint i, const char *full, const char *base) {
     GtkWidget *b;
@@ -1141,6 +1154,7 @@ static GtkWidget *tag_button(int mode, guint i, const char *full, const char *ba
     g_object_set_data(G_OBJECT(b), "i", GUINT_TO_POINTER(i));
     g_object_set_data_full(G_OBJECT(b), "fkey", g_strdup_printf("t:%s", full), g_free);
     g_signal_connect(b, "button-press-event", G_CALLBACK(on_tag_press), NULL);
+    shrinkable(b);
     return b;
 }
 
@@ -1150,7 +1164,7 @@ static void flow_add(GtkWidget *f, GtkWidget *b) {
     gtk_widget_set_can_focus(gtk_widget_get_parent(b), FALSE);
 }
 
-/* Draw names into box, grouped by hierarchy, in A.ncols columns. */
+/* Draw names into box, grouped by hierarchy, in columns (A.ncols for suggestions, A.ccols for chips). */
 typedef struct {
     const char *key;
     GtkWidget  *found;
@@ -1182,9 +1196,10 @@ static void render_groups(GtkWidget *box, GPtrArray *names, int mode) {
     GPtrArray *groups = build_groups(names);
     GtkWidget *cols   = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_set_homogeneous(GTK_BOX(cols), TRUE);
-    GtkWidget *colv[3];
-    int        weight[3] = {0, 0, 0};
-    for (int c = 0; c < A.ncols; c++) {
+    GtkWidget *colv[8];
+    int        weight[8] = {0};
+    int        ncols     = mode == 1 ? A.ncols : A.ccols;
+    for (int c = 0; c < ncols; c++) {
         colv[c] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
         gtk_widget_set_valign(colv[c], GTK_ALIGN_START);
         gtk_box_pack_start(GTK_BOX(cols), colv[c], TRUE, TRUE, 0);
@@ -1194,6 +1209,8 @@ static void render_groups(GtkWidget *box, GPtrArray *names, int mode) {
         Group *g = groups->pdata[gi];
         if (!*g->name) { /* flat tags across the full width */
             GtkWidget *f = flow();
+            if (mode == 1)
+                gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(f), MINCOLS);
             for (guint k = 0; k < g->idx->len; k++) {
                 guint i = GPOINTER_TO_UINT(g->idx->pdata[k]);
                 flow_add(f, tag_button(mode, i, names->pdata[i], names->pdata[i]));
@@ -1209,6 +1226,7 @@ static void render_groups(GtkWidget *box, GPtrArray *names, int mode) {
         char      *hl = g_strdup_printf("%s %s  (%u)", coll ? "▸" : "▾", g->name, g->idx->len);
         GtkWidget *h  = focusable(gtk_button_new_with_label(hl));
         g_free(hl);
+        shrinkable(h);
         gtk_widget_set_halign(h, GTK_ALIGN_START);
         gtk_style_context_add_class(gtk_widget_get_style_context(h), "grp");
         gtk_widget_set_tooltip_text(h, "Click: collapse / expand");
@@ -1228,7 +1246,7 @@ static void render_groups(GtkWidget *box, GPtrArray *names, int mode) {
             gtk_box_pack_start(GTK_BOX(gv), f, FALSE, FALSE, 0);
         }
         int w = 1 + (coll ? 0 : (int)g->idx->len / 2 + 1), best = 0;
-        for (int c = 1; c < A.ncols; c++)
+        for (int c = 1; c < ncols; c++)
             if (weight[c] < weight[best])
                 best = c;
         weight[best] += w;
@@ -1270,6 +1288,7 @@ static void sync_sug(void) {
         char *num = i < 10 ? g_strdup_printf("%d ", (i + 1) % 10) : g_strdup("");
         char *lab = g_strdup_printf("%s%s%s", st == 2 ? "✓ " : st == 1 ? "◐ " : "", num, base);
         gtk_button_set_label(GTK_BUTTON(A.sug_btn[i]), lab);
+        shrinkable(A.sug_btn[i]); /* setting the label made a new GtkLabel */
         g_free(lab);
         g_free(num);
     }
@@ -1370,6 +1389,7 @@ static GtkWidget *rec_button(const char *tag, int key) {
     g_object_set_data_full(G_OBJECT(b), "fkey", g_strdup_printf("r:%s", tag), g_free);
     g_signal_connect(b, "toggled", G_CALLBACK(on_rec), NULL);
     g_signal_connect(b, "button-press-event", G_CALLBACK(on_tag_press), NULL);
+    shrinkable(b);
     if (key >= 0) {
         char *tt = g_strdup_printf("%s\nkey %d toggles it (the key stays with this tag)", tag, (key + 1) % 10);
         gtk_widget_set_tooltip_text(b, tt);
@@ -1427,6 +1447,7 @@ static void sync_recent(void) {
             g_snprintf(num, sizeof num, "%d ", (key + 1) % 10);
         char *lab = g_strdup_printf("%s%s%s", st == 2 ? "✓ " : st == 1 ? "◐ " : "", num, t);
         gtk_button_set_label(GTK_BUTTON(A.rec_btn[i]), lab);
+        shrinkable(A.rec_btn[i]);
         g_free(lab);
     }
     A.updating = FALSE;
@@ -1561,16 +1582,6 @@ static void suggest_new(const char *name) {
         if (tag_same(A.sug->pdata[i], name))
             return;
     g_ptr_array_add(A.sug, g_strdup(name));
-    layout_sug();
-}
-
-/* Cycle the number of tag columns (1, 2, 3). */
-static void cycle_cols(void) {
-    A.ncols = A.ncols % 3 + 1;
-    char *l = g_strdup_printf("columns: %d  (c)", A.ncols);
-    gtk_button_set_label(GTK_BUTTON(A.btn_cols), l);
-    g_free(l);
-    layout_chips();
     layout_sug();
 }
 
@@ -3936,9 +3947,6 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
         case GDK_KEY_KP_Subtract:
             zoom_center(0.8);
             return TRUE;
-        case GDK_KEY_c:
-            cycle_cols();
-            return TRUE;
         case GDK_KEY_g:
             set_grid_mode(!A.grid_mode);
             return TRUE;
@@ -5112,6 +5120,8 @@ static gboolean first_show(gpointer start) {
 /* Section heading label. */
 static GtkWidget *heading(const char *t) {
     GtkWidget *l = gtk_label_new(t);
+    gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
     gtk_widget_set_halign(l, GTK_ALIGN_START);
     gtk_style_context_add_class(gtk_widget_get_style_context(l), "head");
     return l;
@@ -5128,6 +5138,29 @@ static GtkWidget *flow(void) {
     gtk_widget_set_can_focus(f, FALSE);
     gtk_widget_set_valign(f, GTK_ALIGN_START);
     return f;
+}
+
+/* Rebuild the tag groups for a new column count. */
+static gboolean recolumn_idle(gpointer d) {
+    layout_chips();
+    layout_sug();
+    return G_SOURCE_REMOVE;
+}
+
+/* The panel was resized: as many tag columns as fit (at least MINCOLS). */
+static void on_sug_size(GtkWidget *w, GdkRectangle *r, gpointer d) {
+    int n = r->width / COLW;
+    if (n < MINCOLS)
+        n = MINCOLS;
+    if (n > 8)
+        n = 8;
+    int cc = r->width / (COLW * 3 / 2);
+    cc     = cc < 2 ? 2 : cc > 6 ? 6 : cc;
+    if (n != A.ncols || cc != A.ccols) {
+        A.ncols = n;
+        A.ccols = cc;
+        g_idle_add(recolumn_idle, NULL);
+    }
 }
 
 /* Look and feel. */
@@ -5187,7 +5220,8 @@ int ui_run(PhotoList  *pl,
     A.policy_path = policy_path;
     A.tags        = g_ptr_array_new_with_free_func(g_free);
     A.renames     = g_array_new(FALSE, TRUE, sizeof(RenameRec));
-    A.ncols       = 2;
+    A.ncols       = MINCOLS;
+    A.ccols       = 2;
     A.trashed     = g_ptr_array_new();
     A.gsize       = 140;
     A.anchor      = -1;
@@ -5471,6 +5505,7 @@ int ui_run(PhotoList  *pl,
     gtk_box_pack_start(GTK_BOX(tbox), A.btn_clear, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(tbox), A.btn_undo, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(tbox), A.btn_reset, FALSE, FALSE, 0);
+    gtk_widget_set_valign(tbox, GTK_ALIGN_START);
     gtk_box_pack_end(GTK_BOX(hrow), tbox, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(panel), hrow, FALSE, FALSE, 0);
     A.cur_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
@@ -5510,15 +5545,12 @@ int ui_run(PhotoList  *pl,
     GtkWidget *rv = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_box_pack_start(GTK_BOX(rv), heading("RECENT  (keys 1-9, 0; a key stays with its tag)"), FALSE, FALSE, 0);
     A.rec_box = flow();
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(A.rec_box), MINCOLS);
     gtk_box_pack_start(GTK_BOX(rv), A.rec_box, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(panel), rv, FALSE, FALSE, 0);
 
     GtkWidget *sh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_box_pack_start(GTK_BOX(sh), heading("SUGGESTED  (Alt+1-9, 0)"), FALSE, FALSE, 0);
-    A.btn_cols = nofocus(gtk_button_new_with_label("columns: 2  (c)"));
-    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_cols), "tiny");
-    g_signal_connect_swapped(A.btn_cols, "clicked", G_CALLBACK(cycle_cols), NULL);
-    gtk_box_pack_end(GTK_BOX(sh), A.btn_cols, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(panel), sh, FALSE, FALSE, 0);
     GtkWidget *sc = gtk_scrolled_window_new(NULL, NULL);
     gtk_widget_set_can_focus(sc, FALSE); /* Tab goes to the buttons inside, not the scroller */
@@ -5528,6 +5560,7 @@ int ui_run(PhotoList  *pl,
     gtk_container_set_focus_vadjustment(GTK_CONTAINER(A.sug_box),
                                         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sc)));
     gtk_box_pack_start(GTK_BOX(panel), sc, TRUE, TRUE, 0);
+    g_signal_connect(sc, "size-allocate", G_CALLBACK(on_sug_size), NULL);
 
     GtkWidget *detwrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0); /* details pane: tab strip + content */
     GtkWidget *dstrip  = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -5562,7 +5595,7 @@ int ui_run(PhotoList  *pl,
     gtk_box_pack_start(GTK_BOX(det), drow, FALSE, FALSE, 0);
     GtkWidget *csc = gtk_scrolled_window_new(NULL, NULL);
     gtk_widget_set_can_focus(csc, FALSE);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(csc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(csc), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(csc), 48);
     gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(csc), GTK_SHADOW_IN);
     A.comment_view = gtk_text_view_new();
@@ -5577,11 +5610,12 @@ int ui_run(PhotoList  *pl,
     GtkWidget *help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
         "g grid   in the grid: s by date, f filter, a all/any, u untagged, x clear, r refilter\n"
-        "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel   c columns\n"
+        "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel\n"
         "p copy previous tags   u next untagged   Del trash   "
         "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "
         "fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);
+    gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(help), "dim");
     gtk_box_pack_start(GTK_BOX(det), help, FALSE, FALSE, 0);
 
@@ -5589,7 +5623,10 @@ int ui_run(PhotoList  *pl,
     gtk_style_context_add_class(gtk_widget_get_style_context(bar), "bar");
     A.lbl_status = gtk_label_new("");
     A.lbl_scan   = gtk_label_new("");
-    gtk_box_pack_start(GTK_BOX(bar), A.lbl_status, FALSE, FALSE, 0);
+    gtk_label_set_ellipsize(GTK_LABEL(A.lbl_status), PANGO_ELLIPSIZE_END); /* long messages never widen the window */
+    gtk_label_set_ellipsize(GTK_LABEL(A.lbl_scan), PANGO_ELLIPSIZE_START);
+    gtk_label_set_xalign(GTK_LABEL(A.lbl_status), 0);
+    gtk_box_pack_start(GTK_BOX(bar), A.lbl_status, TRUE, TRUE, 0);
     gtk_box_pack_end(GTK_BOX(bar), A.lbl_scan, FALSE, FALSE, 0);
     A.btn_queue = nofocus(gtk_button_new_with_label("queue: 0"));
     gtk_button_set_relief(GTK_BUTTON(A.btn_queue), GTK_RELIEF_NONE);

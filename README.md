@@ -282,3 +282,21 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
   to or from the grid, or clicking or moving to other photos in the grid (it goes to the photo or selection
   you typed it for). If it cannot be added as it stands (several tags match and none is picked, or it is a
   group on its own), qtag stays where it is and says so, so nothing typed is lost.
+
+## v0.16: qtag --check, a window that shrinks
+
+- **`qtag --check [DIR]`** reports, without changing anything, tags that break the tagging policy (a group on
+  its own; a name the policy writes differently, with what it would write), tags holding several tags
+  separated by commas, untidy tags, tags on a photo twice, and tags spelled in different case on different
+  photos. One line per problem (`path: "tag": problem`), then a summary; exit status 1 when anything was found.
+  It reads every photo (not the index), so on a big library it takes as long as a full scan.
+
+      2008/wedding-235.jpg: "People": a group on its own; needs a tag under it (People/…)
+      spelled 2 ways: "barn" (6), "Barn" (1); rename the others to "barn"
+      checked 121 photos: 18 problems in 15 photos
+
+- **Resizable window:** the window's minimum width went from about 1660 px to about 920 px. Suggestion
+  columns follow the panel width (at least 3, more as you widen the panel by dragging its divider); long tag
+  names are shortened with "…" when space is tight (the tooltip has the whole name). The key help and the
+  comment box wrap, and long status messages are cut short (hover for the whole message). The **columns**
+  button and the `c` key are gone.
