@@ -184,3 +184,10 @@ can be filtered without reading files. The **Filter** bar above the grid:
   them; **↻** (`r`) applies it again. Photos not indexed yet do not match; the filter is reapplied when
   indexing finishes.
 - The single-photo view and its Prev/Next still go through all photos in file order.
+
+## v0.12.1: recently used tags
+
+Between Add Tags and Suggested, a **RECENT** row shows the last 16 tags you added (typed, clicked or added to a
+set), most recent first. Click one, or press Alt+1 … Alt+9, Alt+0 for the first ten, to toggle it on the photo
+(or the selection). The row reorders only when you move to another photo, so it never shifts under the mouse.
+It lasts for the session; it is not saved.
