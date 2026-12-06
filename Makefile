@@ -42,6 +42,10 @@ build/fix_test: t/fix_test.c src/fix.c | build
 test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test
 	prove -v t/
 
+# Format the sources: split strings after embedded newlines, then clang-format (~/.clang-format)
+tidy:
+	perl tools/tidy-c.pl
+
 install: $(BIN)
 	install -D -m 755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
 
@@ -49,4 +53,4 @@ clean:
 	rm -rf build $(BIN)
 
 -include $(OBJ:.o=.d)
-.PHONY: all test install clean
+.PHONY: all test tidy install clean

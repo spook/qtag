@@ -346,7 +346,8 @@ static char *fresh_packet(const char *elem, const char *e2, const char *e3) {
         elem,
         e2,
         e3,
-        "</rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end=\"w\"?>",
+        "</rdf:Description></rdf:RDF></x:xmpmeta>\n"
+        "<?xpacket end=\"w\"?>",
         NULL);
 }
 

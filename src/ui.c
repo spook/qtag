@@ -1131,7 +1131,8 @@ static GtkWidget *tag_button(int mode, guint i, const char *full, const char *ba
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "chip");
         if (policy_bare_group(A.policy, full)) {
             char *tt = g_strdup_printf(
-                "%s\nA group tag on its own (tagging policy): replace it with a tag under it. "
+                "%s\n"
+                "A group tag on its own (tagging policy): replace it with a tag under it. "
                 "It stays until you remove or edit it.",
                 full);
             gtk_widget_set_tooltip_text(b, tt);
@@ -1391,7 +1392,11 @@ static GtkWidget *rec_button(const char *tag, int key) {
     g_signal_connect(b, "button-press-event", G_CALLBACK(on_tag_press), NULL);
     shrinkable(b);
     if (key >= 0) {
-        char *tt = g_strdup_printf("%s\nkey %d toggles it (the key stays with this tag)", tag, (key + 1) % 10);
+        char *tt = g_strdup_printf(
+            "%s\n"
+            "key %d toggles it (the key stays with this tag)",
+            tag,
+            (key + 1) % 10);
         gtk_widget_set_tooltip_text(b, tt);
         g_free(tt);
     }
@@ -4182,7 +4187,12 @@ static void update_matches(const char *txt) {
         hint = h2;
     }
     if (dups->len) {
-        char *h2 = g_strdup_printf("%s\n\"%s\" also exists under: %s", hint, leaf_of(seg), dups->str);
+        char *h2 = g_strdup_printf(
+            "%s\n"
+            "\"%s\" also exists under: %s",
+            hint,
+            leaf_of(seg),
+            dups->str);
         g_free(hint);
         hint = h2;
     }
@@ -5061,13 +5071,15 @@ static gboolean tick(gpointer d) {
         char       *p   = job_progress();
         guint       w   = g_queue_get_length(A.queue);
         const char *why = queue_blocked();
-        char       *t   = g_strdup_printf("%s%s%u more waiting%s%s%s.\nqtag quits as soon as the queue is empty.",
-                                  p,
-                                  *p ? "\n" : "",
-                                  w,
-                                  why ? " (" : "",
-                                  why ? why : "",
-                                  why ? ")" : "");
+        char       *t   = g_strdup_printf(
+            "%s%s%u more waiting%s%s%s.\n"
+                    "qtag quits as soon as the queue is empty.",
+            p,
+            *p ? "\n" : "",
+            w,
+            why ? " (" : "",
+            why ? why : "",
+            why ? ")" : "");
         gtk_label_set_text(GTK_LABEL(A.quit_lbl), t);
         g_free(t);
         g_free(p);

@@ -35,7 +35,10 @@ int main(void) {
     norm("/Noella Novotny", "Noella Novotny");
     norm("  a   b  ", "a b");
     norm("#barn,", "barn");
-    norm("a\tb\nc", "a b c"); /* tabs and newlines become spaces */
+    norm(
+        "a\tb\n"
+        "c",
+        "a b c"); /* tabs and newlines become spaces */
     norm("", NULL);
     norm("///", NULL);
     norm(" , ; ", NULL);
@@ -112,7 +115,15 @@ int main(void) {
     char path[] = "/tmp/qtag-unit-XXXXXX";
     int  fd     = g_mkstemp(path);
     close(fd);
-    g_file_set_contents(path, "zebra\n  /Apple \nbanana\nAPPLE\n\n\xff\xfe\n", -1, NULL);
+    g_file_set_contents(path,
+                        "zebra\n"
+                        "  /Apple \n"
+                        "banana\n"
+                        "APPLE\n"
+                        "\n"
+                        "\xff\xfe\n",
+                        -1,
+                        NULL);
     vocab_reset();
     int n = tagfile_load(path);
     ok(n >= 3, "load reads unsorted, messy lines");
@@ -225,12 +236,14 @@ int main(void) {
         ok(strstr(itxt, "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n") != NULL,
            "index line is plain CSV");
         g_free(itxt);
-        g_file_set_contents(
-            ipath,
-            "# comment\n\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n"
-            "nofields\nb.jpg,-5,1,\nc.jpg,7,1.2,\n",
-            -1,
-            NULL);
+        g_file_set_contents(ipath,
+                            "# comment\n"
+                            "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n"
+                            "nofields\n"
+                            "b.jpg,-5,1,\n"
+                            "c.jpg,7,1.2,\n",
+                            -1,
+                            NULL);
         int         bad = 0;
         GHashTable *t   = index_load(ipath, &bad);
         IndexRow   *a   = t ? g_hash_table_lookup(t, "sub dir/a, b.jpg") : NULL;
@@ -273,15 +286,29 @@ int main(void) {
         ok(!strcmp(r, "Events/Christmas Party") && !rule, "no rule: unchanged");
         g_free(r);
         policy_free(p);
-        p = policy_parse("[rewrite]\nA = X\nA/B = Y/YYYY\n", perr, sizeof perr);
+        p = policy_parse(
+            "[rewrite]\n"
+            "A = X\n"
+            "A/B = Y/YYYY\n",
+            perr,
+            sizeof perr);
         r = policy_rewrite(p, "a/b/c", 1999, NULL);
         ok(!strcmp(r, "Y/1999/c"), "the most specific rule wins");
         g_free(r);
         policy_free(p);
-        ok(!policy_parse("[colours]\nred =\n", perr, sizeof perr) && strstr(perr, "unknown section"),
+        ok(!policy_parse("[colours]\n"
+                         "red =\n",
+                         perr,
+                         sizeof perr) &&
+               strstr(perr, "unknown section"),
            "unknown section rejected");
         ok(!policy_parse("[groups\n", perr, sizeof perr), "broken INI rejected");
-        ok(!policy_parse("[rewrite]\nA =\n", perr, sizeof perr) && strstr(perr, "target"), "empty target rejected");
+        ok(!policy_parse("[rewrite]\n"
+                         "A =\n",
+                         perr,
+                         sizeof perr) &&
+               strstr(perr, "target"),
+           "empty target rejected");
     }
 
     printf("1..%d\n", tests);

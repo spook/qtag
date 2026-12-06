@@ -58,7 +58,10 @@ static const char *opt_value(int argc, char **argv, int *i, const char *opt) {
     if (argv[*i][n] == 0 && *i + 1 < argc)
         return argv[++*i];
     if (argv[*i][n] == 0) {
-        fprintf(stderr, "qtag: option '%s' requires an argument\nTry 'qtag --help' for more information.\n", opt);
+        fprintf(stderr,
+                "qtag: option '%s' requires an argument\n"
+                "Try 'qtag --help' for more information.\n",
+                opt);
         exit(2);
     }
     return NULL;
@@ -95,8 +98,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--check"))
             check = 1;
         else if (!strcmp(a, "--version")) {
-            printf("qtag %s\nCopyright (c) 2026 Uncle Spook.\nLicense MIT: <https://opensource.org/licenses/MIT>.\n",
-                   QTAG_VERSION);
+            printf(
+                "qtag %s\n"
+                "Copyright (c) 2026 Uncle Spook.\n"
+                "License MIT: <https://opensource.org/licenses/MIT>.\n",
+                QTAG_VERSION);
             return 0;
         }
         else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
@@ -104,7 +110,10 @@ int main(int argc, char **argv) {
             return 0;
         }
         else {
-            fprintf(stderr, "qtag: unrecognized option '%s'\nTry 'qtag --help' for more information.\n", a);
+            fprintf(stderr,
+                    "qtag: unrecognized option '%s'\n"
+                    "Try 'qtag --help' for more information.\n",
+                    a);
             return 2;
         }
     }
@@ -168,7 +177,11 @@ int main(int argc, char **argv) {
         char perr[300] = "";
         policy         = policy_load(cfg, perr, sizeof perr);
         if (!policy) {
-            fprintf(stderr, "qtag: %s: %s\n  (fix it, or run with --no-policy)\n", cfg, perr);
+            fprintf(stderr,
+                    "qtag: %s: %s\n"
+                    "  (fix it, or run with --no-policy)\n",
+                    cfg,
+                    perr);
             return 1;
         }
     }
