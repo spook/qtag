@@ -283,7 +283,7 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
 ## v0.15: synonyms, sticky recent keys, --help, man pages
 
 - **Synonyms:** `qtag.cfg` has a `[synonyms]` section: `Critters = Animals` writes `Animals` (and
-  `Critters/Dogs` becomes `Animals/Dogs`) for tags added, renamed to and filtered by. `Animals` is a group tag;
+  `Critters/Dogs` becomes `Animals/Dogs`) for tags added and renamed to (since 0.17.3 not for the grid filter). `Animals` is a group tag;
   `Critters` is no longer one (it becomes `Animals`, which is). Order: synonyms, then rewrite rules, then the
   group check.
 - **Keys swapped:** plain `1`–`9`, `0` toggle the RECENT tags; `Alt+1`–`Alt+0` toggle the SUGGESTED ones.
@@ -346,3 +346,6 @@ path also refuses in the code, not just in the controls. `-r` cannot be combined
   the photo now is clearly separate from what you can add.
 - 0.17.2: the divider under the photo's own tags is 4 px thick, so the line between "on the photo" and "add" is
   easy to see.
+- 0.17.3: the grid filter no longer maps typed names to synonyms: it filters on what you type.
+- 0.17.4: a photo queued for the Trash is greyed out in the photo view (with "Moving to the Trash") until the delete
+  finishes or you move to another photo.

@@ -1,5 +1,5 @@
 .\" qtag.cfg(5): the qtag tagging policy file. Format with: man -l doc/qtag.cfg.5
-.TH QTAG.CFG 5 "December 2026" "qtag 0.17.2" "File Formats"
+.TH QTAG.CFG 5 "December 2026" "qtag 0.17.4" "File Formats"
 .SH NAME
 qtag.cfg \- tagging policy for qtag: group tags, synonyms and rewrite rules
 .SH SYNOPSIS
@@ -11,7 +11,7 @@ qtag.cfg \- tagging policy for qtag: group tags, synonyms and rewrite rules
 reads a tagging policy when it starts: which tags are only groups (and so always
 need a subtag), which names are synonyms of others, and which tags are rewritten
 into a longer form.
-The policy is applied when a tag is added, typed in the grid filter, or chosen as
+The policy is applied when a tag is added or chosen as
 the new name of a tag; tags already on photos are left alone until they are edited.
 .PP
 qtag uses the first of:
@@ -60,7 +60,7 @@ The other name, and anything under it, becomes the written name
 .RB ( Critters/Dogs
 becomes
 .BR Animals/Dogs ).
-Applies to tags that are added, renamed to and filtered by.
+Applies to tags that are added and renamed to; the grid filter uses the names as typed.
 A synonym of a group is that group, so it needs a subtag too.
 .SS [rewrite]
 .IB "typed tag" " = " "tag stored"

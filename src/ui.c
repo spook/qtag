@@ -1801,7 +1801,19 @@ static gboolean on_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
     cairo_scale(cr, s, s);
     gdk_cairo_set_source_pixbuf(cr, A.pb, 0, 0);
     cairo_pattern_set_filter(cairo_get_source(cr), s >= 1.0 ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
-    cairo_paint(cr);
+    gboolean gone = A.cur >= 0 && g_hash_table_contains(A.pending_del, A.pl->paths[A.cur]);
+    cairo_paint_with_alpha(cr, gone ? 0.25 : 1.0); /* queued for the Trash: greyed out until you move on */
+    if (gone) {
+        cairo_identity_matrix(cr);
+        cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+        cairo_set_font_size(cr, 22);
+        const char*          msg = "Moving to the Trash";
+        cairo_text_extents_t te;
+        cairo_text_extents(cr, msg, &te);
+        cairo_set_source_rgba(cr, 0.85, 0.85, 0.85, 0.9);
+        cairo_move_to(cr, (vw - te.width) / 2 - te.x_bearing, vh / 2);
+        cairo_show_text(cr, msg);
+    }
     return TRUE;
 }
 
@@ -3124,8 +3136,7 @@ static void filter_add_list(const char* txt) {
         char* t0 = tag_normalize(*b);
         if (!t0)
             continue;
-        char* t = policy_synonym(A.policy, t0, NULL);
-        g_free(t0);
+        char* t = t0; /* typed names are used as they are: no synonyms in the filter */
         char* c = vocab_canon(t);
         if (c) {
             g_free(t);
@@ -3497,6 +3508,7 @@ static void delete_photos(void) {
     g_free(b0);
     j->ok = g_malloc0(j->total);
     update_name_label();
+    gtk_widget_queue_draw(A.canvas);
     gtk_widget_queue_draw(A.grid_area);
     queue_add(j);
 }
@@ -3622,6 +3634,7 @@ static void delete_finish(Job* j) {
     else {
         update_name_label();
         gtk_widget_queue_draw(A.grid_area);
+        gtk_widget_queue_draw(A.canvas);
     }
     if (bad) {
         status("%d moved to the Trash, %d FAILED: %s", ok, bad, j->first_err);
@@ -5029,6 +5042,7 @@ static gboolean queue_cancel(Job* j) {
         for (guint k = 0; k < j->paths->len; k++)
             g_hash_table_remove(A.pending_del, j->paths->pdata[k]);
         update_name_label();
+        gtk_widget_queue_draw(A.canvas);
         gtk_widget_queue_draw(A.grid_area);
     }
     else if (j->kind == JOB_SET)
