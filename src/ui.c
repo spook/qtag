@@ -1807,7 +1807,7 @@ static gboolean on_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
         cairo_identity_matrix(cr);
         cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
         cairo_set_font_size(cr, 22);
-        const char*          msg = "Moving to the Trash";
+        const char*          msg = "Moving to Trash";
         cairo_text_extents_t te;
         cairo_text_extents(cr, msg, &te);
         cairo_set_source_rgba(cr, 0.85, 0.85, 0.85, 0.9);

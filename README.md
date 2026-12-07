@@ -347,5 +347,5 @@ path also refuses in the code, not just in the controls. `-r` cannot be combined
 - 0.17.2: the divider under the photo's own tags is 4 px thick, so the line between "on the photo" and "add" is
   easy to see.
 - 0.17.3: the grid filter no longer maps typed names to synonyms: it filters on what you type.
-- 0.17.4: a photo queued for the Trash is greyed out in the photo view (with "Moving to the Trash") until the delete
+- 0.17.4: a photo queued for the Trash is greyed out in the photo view (with "Moving to Trash") until the delete
   finishes or you move to another photo.
