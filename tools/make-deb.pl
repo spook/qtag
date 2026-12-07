@@ -21,7 +21,7 @@ The C<Depends> line is not written by hand: C<dpkg-shlibdeps> reads the
 libraries the binary is linked against and names the packages that supply them,
 so the package manager pulls them in on install.  C<jpegtran> is run as a
 program (the rotate keys), so its package is added as a C<Recommends>, and so
-are the GStreamer plugins that decode and play videos (loaded at run time, so
+are the GStreamer plugins that decode and play videos and the WebP image loader (loaded at run time, so
 C<dpkg-shlibdeps> cannot see them).
 
 Set C<QTAG_MAINTAINER> to change the Maintainer line.
@@ -167,7 +167,7 @@ Section: graphics
 Priority: optional
 Architecture: $arch
 Depends: $depends
-Recommends: libjpeg-turbo-progs, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-gtk3
+Recommends: libjpeg-turbo-progs, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-gtk3, webp-pixbuf-loader
 Installed-Size: $size
 Maintainer: $maint
 Description: quick photo tagger: view JPEG photos and tag them

@@ -13,12 +13,13 @@ Debian / Ubuntu package names:
 | Needed for | Packages |
 |---|---|
 | building | `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libgstreamer1.0-dev` |
-| running | `libgtk-3-0 libjpeg-turbo8` (pulled in by the above), and `libjpeg-turbo-progs` (`jpegtran`, used by the rotate buttons and keys); for videos `gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3` |
+| running | `libgtk-3-0 libjpeg-turbo8` (pulled in by the above), and `libjpeg-turbo-progs` (`jpegtran`, used by the rotate buttons and keys); for videos `gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3`, for WebP images `webp-pixbuf-loader` |
 | `make test` | `perl` (`prove`, in a default install), `libimage-exiftool-perl` (`exiftool`), `groff-base` (the man page checks); tests skip what is missing |
 | working on the source | `clang-format` and `perl`: `make tidy` formats the sources (strings split after each embedded newline, one variable per declaration, clang-format with your `~/.clang-format`, numeric initializers right-aligned); `xvfb` if you want to try the window without a display |
 
     sudo apt install build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libgstreamer1.0-dev libjpeg-turbo-progs
-    sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3   # video frames and playback
+    sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3   # video frames and playback
+    sudo apt install webp-pixbuf-loader                                                                         # WebP images
     sudo apt install libimage-exiftool-perl groff-base      # only for make test
 
 `make deb` builds `build/qtag_VERSION_ARCH.deb` (needs `dpkg-dev fakeroot`); its `Depends` are worked out from the binary by `dpkg-shlibdeps`, so `sudo apt install ./build/qtag_*.deb` pulls the libraries in, with `libjpeg-turbo-progs` and the GStreamer video plugins as recommended packages.
@@ -371,6 +372,7 @@ grid, the filter and the index.
 - The index notices sidecar edits made by other programs (a sidecar file's change time is part of the stamp).
 - Rotate and Fix work on JPEG photos only.
 - Video frames and playback use GStreamer (`gstreamer-1.0` at build time). At run time it needs
-  gstreamer1.0-plugins-good, gstreamer1.0-libav and gstreamer1.0-gtk3; `make deb` recommends them. Frames are
+  gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav and gstreamer1.0-gtk3 (and webp-pixbuf-loader for WebP images); `make deb` recommends them. Frames are
   decoded into plain memory, so a hardware decoder (NVIDIA's) cannot leave a video without a picture.
 - 0.18.1: the grid filter has a stills / videos / both choice (`v`), which combines with the tag filter.
+- 0.18.2: the deb also recommends gstreamer1.0-plugins-base (playbin, videoconvert) and webp-pixbuf-loader (WebP images).

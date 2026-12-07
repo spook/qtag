@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.18.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.18.2" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -383,9 +383,10 @@ found problems.
 .B 2
 The command line is wrong.
 .SH NOTES
-Video frames and playback need GStreamer's plugins: gstreamer1.0-plugins-good,
+Video frames and playback need GStreamer's plugins: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
 gstreamer1.0-libav (most video formats) and gstreamer1.0-gtk3 (playback).
 Without them videos are listed but show no picture or do not play.
+WebP images need webp-pixbuf-loader.
 Rotation needs
 .BR jpegtran (1)
 (package libjpeg-turbo-progs).
