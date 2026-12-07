@@ -2,7 +2,7 @@
 CC      ?= gcc
 CFLAGS  ?= -O2 -g
 CFLAGS  += -std=gnu11 -Wall -Wextra -Wshadow -Wno-unused-parameter
-GTK      = gtk+-3.0
+GTK      = gtk+-3.0 gstreamer-1.0
 GTKC     = $(shell pkg-config --cflags $(GTK))
 GTKL     = $(shell pkg-config --libs $(GTK))
 LDLIBS   = $(GTKL) -ljpeg -lpthread -lm
@@ -24,8 +24,8 @@ build:
 	mkdir -p build
 
 # Unit test helper: xmp round trip, no GUI needed.
-build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c | build
-	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/retag.c src/tagname.c $(GTKL) -ljpeg
+build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c src/media.c src/jpeg.c src/index.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/retag.c src/tagname.c src/media.c src/jpeg.c src/index.c $(GTKL) -ljpeg -lm
 
 # Unit test helper: tag names, vocabulary, tag cache file.
 build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c | build

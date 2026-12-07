@@ -12,4 +12,8 @@
  */
 GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* full_h);
 
+/* The same for a JPEG in memory (a raw file's preview); orientation (1..8) is used when the JPEG has none. */
+GdkPixbuf*
+jpeg_load_mem(const unsigned char* buf, size_t len, int orientation, int box_w, int box_h, int* full_w, int* full_h);
+
 #endif

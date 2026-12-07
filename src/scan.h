@@ -1,4 +1,4 @@
-/* scan.h: list of JPEG files, naturally sorted. */
+/* scan.h: list of photo and video files, naturally sorted. */
 #ifndef QTAG_SCAN_H
 #define QTAG_SCAN_H
 
@@ -9,7 +9,8 @@ typedef struct {
     size_t n;
 } PhotoList;
 
-/* Fill pl with every .jpg/.jpeg in root (a directory), and in its subdirectories if recurse; sorted. Returns count. */
+/* Fill pl with every photo and video (media_kind) in root (a directory), and in its subdirectories if recurse; sorted.
+ * Returns count. */
 size_t photolist_scan(PhotoList* pl, const char* root, int recurse);
 
 /* Index of path in pl, or -1. */

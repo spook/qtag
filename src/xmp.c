@@ -9,9 +9,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "media.h"
+
 #define XMP_HDR     "http://ns.adobe.com/xap/1.0/"
 #define XMP_HDR_LEN 29 /* includes the trailing NUL */
 #define DC_NS       "http://purl.org/dc/elements/1.1/"
+#define LR_NS       "http://ns.adobe.com/lightroom/1.0/"
 
 /* Is this APP1 payload an XMP packet? */
 static int is_xmp(const unsigned char* p, size_t len) {
@@ -199,16 +202,15 @@ static char* ifd_ascii(const unsigned char* t, size_t n, unsigned off, int le, u
     return res;
 }
 
-/* "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DD HH:MM:SS"; NULL for blank or zero dates. */
-static char* exif_date(const unsigned char* d, size_t len) {
-    if (len < 14 || memcmp(d, "Exif\0\0", 6))
+/* Date taken from a TIFF structure (EXIF block or raw file): "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DD HH:MM:SS";
+ * NULL for blank or zero dates. */
+static char* tiff_date(const unsigned char* t, size_t n) {
+    if (n < 8 || (t[0] != 'I' && t[0] != 'M') || t[1] != t[0])
         return NULL;
-    const unsigned char* t  = d + 6;
-    size_t               n  = len - 6;
-    int                  le = t[0] == 'I';
-    unsigned             ex = 0;
-    char*                v  = ifd_ascii(t, n, rd32(t + 4, le), le, 0x0132, &ex);
-    char*                o  = ex ? ifd_ascii(t, n, ex, le, 0x9003, NULL) : NULL;
+    int      le = t[0] == 'I';
+    unsigned ex = 0;
+    char*    v  = ifd_ascii(t, n, rd32(t + 4, le), le, 0x0132, &ex);
+    char*    o  = ex ? ifd_ascii(t, n, ex, le, 0x9003, NULL) : NULL;
     if (o) {
         g_free(v);
         v = o;
@@ -223,8 +225,69 @@ static char* exif_date(const unsigned char* d, size_t len) {
     return v;
 }
 
-/* Read comment, date and EXIF date from the header segments. */
+/* Date taken from an APP1 EXIF payload. */
+static char* exif_date(const unsigned char* d, size_t len) {
+    if (len < 14 || memcmp(d, "Exif\0\0", 6))
+        return NULL;
+    return tiff_date(d + 6, len - 6);
+}
+
+/* Date taken from a raw file's own TIFF header (NULL for other files). */
+static char* raw_date(const char* path) {
+    if (media_kind(path) != MEDIA_RAW)
+        return NULL;
+    FILE* fp = fopen(path, "rb");
+    if (!fp)
+        return NULL;
+    unsigned char* b = g_malloc(256 * 1024);
+    size_t         n = fread(b, 1, 256 * 1024, fp);
+    fclose(fp);
+    char* d = tiff_date(b, n);
+    g_free(b);
+    return d;
+}
+
+/* The sidecar's XMP text: g_malloc'd, or NULL when there is no sidecar yet (or it cannot be read). */
+static char* sidecar_text(const char* path, size_t* len) {
+    char* side = media_sidecar(path);
+    char* txt  = NULL;
+    gsize n    = 0;
+    if (!g_file_get_contents(side, &txt, &n, NULL))
+        txt = NULL;
+    g_free(side);
+    *len = txt ? n : 0;
+    return txt;
+}
+
+/* Tags, comment and dates of a file whose tags live in a sidecar (any out pointer may be NULL). 0 if the file
+ * itself is there, with or without a sidecar. */
+static int sidecar_read(const char* path, GPtrArray* tags, XmpMeta* m, char** date, char** taken) {
+    if (access(path, R_OK) != 0)
+        return -1;
+    size_t len = 0;
+    char*  x   = sidecar_text(path, &len);
+    if (x) {
+        if (tags)
+            parse_subject(x, len, tags);
+        if (m) {
+            m->comment = parse_text(x, len, "dc:description");
+            m->date    = parse_text(x, len, "photoshop:DateCreated");
+        }
+        if (date && !*date)
+            *date = parse_text(x, len, "photoshop:DateCreated");
+        g_free(x);
+    }
+    if (m)
+        m->taken = raw_date(path);
+    if (taken && !*taken)
+        *taken = raw_date(path);
+    return 0;
+}
+
+/* Read comment, date and EXIF date from the header segments (or the sidecar). */
 int xmp_read_meta(const char* path, XmpMeta* m) {
+    if (media_uses_sidecar(path))
+        return sidecar_read(path, NULL, m, NULL, NULL);
     FILE* fp = fopen(path, "rb");
     if (!fp)
         return -1;
@@ -280,6 +343,8 @@ void xmp_meta_clear(XmpMeta* m) {
 
 /* Read tags (and, when asked, the XMP and EXIF dates) from the header segments in one pass. */
 int xmp_read_index(const char* path, GPtrArray* out, char** date, char** taken) {
+    if (media_uses_sidecar(path))
+        return sidecar_read(path, out, NULL, date, taken);
     FILE* fp = fopen(path, "rb");
     if (!fp)
         return -1;
@@ -338,6 +403,23 @@ static char* subject_element(char** tags, int n) {
         g_string_append(g, "</rdf:li>");
     }
     g_string_append(g, "</rdf:Bag></dc:subject>");
+    return g_string_free(g, FALSE);
+}
+
+/* Build the lr:hierarchicalSubject element (Lightroom and digiKam: "|" between levels) for these tags. */
+static char* hier_element(char** tags, int n) {
+    if (n <= 0)
+        return g_strdup("");
+    GString* g = g_string_new("<lr:hierarchicalSubject xmlns:lr=\"" LR_NS "\"><rdf:Bag>");
+    for (int i = 0; i < n; i++) {
+        char* bar = g_strdup(tags[i]);
+        g_strdelimit(bar, "/", '|');
+        g_string_append(g, "<rdf:li>");
+        xml_escape_append(g, bar);
+        g_string_append(g, "</rdf:li>");
+        g_free(bar);
+    }
+    g_string_append(g, "</rdf:Bag></lr:hierarchicalSubject>");
     return g_string_free(g, FALSE);
 }
 
@@ -439,9 +521,17 @@ static char* text_elem(const char* kind, const char* text) {
 }
 
 /* Edit an existing packet. NULL if it is unusable. */
-static char* edit_packet(const char* old, const char* subj, const char* desc, const char* date, int set_meta) {
+static char* edit_packet(const char* old,
+                         const char* subj,
+                         const char* hier,
+                         const char* desc,
+                         const char* date,
+                         int         set_meta) {
     GString* g  = g_string_new(old);
     gboolean ok = !subj || set_elem(g, "<dc:subject", "</dc:subject>", subj);
+    /* a packet that also has the hierarchical list (digiKam, Lightroom, exiftool) keeps it in step */
+    if (ok && subj && hier && strstr(g->str, "<lr:hierarchicalSubject"))
+        ok = set_elem(g, "<lr:hierarchicalSubject", "</lr:hierarchicalSubject>", hier);
     if (ok && set_meta) {
         strip_attr(g, "photoshop:DateCreated");
         ok = set_elem(g, "<dc:description", "</dc:description>", desc) &&
@@ -495,6 +585,72 @@ int xmp_write_tags(const char* path, char** tags, int n, char* err, size_t errle
     return xmp_write_all(path, tags, n, NULL, NULL, 0, err, errlen);
 }
 
+/* Write tags (n < 0: leave them), and when set_meta comment and date, to the sidecar of path, creating it when
+ * there is none. The file itself is not touched. Atomic. */
+static int sidecar_write(const char* path,
+                         char**      tags,
+                         int         n,
+                         const char* comment,
+                         const char* date,
+                         int         set_meta,
+                         char*       err,
+                         size_t      errlen) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        g_strlcpy(err, "cannot read file", errlen);
+        return -1;
+    }
+    size_t len   = 0;
+    char*  old   = sidecar_text(path, &len);
+    char*  side  = media_sidecar(path);
+    char*  elem  = n < 0 ? NULL : subject_element(tags, n);
+    char*  hier  = n < 0 ? NULL : hier_element(tags, n);
+    char*  delem = text_elem("desc", set_meta ? comment : NULL);
+    char*  telem = text_elem("date", set_meta ? date : NULL);
+    char*  packet =
+        old ? edit_packet(old, elem, hier, delem, telem, set_meta) : fresh_packet(elem ? elem : "", delem, telem);
+    char*       dir = g_path_get_dirname(side);
+    char*       tmp = g_build_filename(dir, ".qtag-XXXXXX", NULL);
+    int         rc  = -1;
+    struct stat ss;
+    mode_t      mode = stat(side, &ss) == 0 ? (ss.st_mode & 07777) : (st.st_mode & 0666);
+    if (!packet) {
+        g_strlcpy(err, "existing sidecar XMP not editable", errlen);
+    }
+    else {
+        int fd = mkstemp(tmp);
+        if (fd < 0) {
+            g_strlcpy(err, "cannot create temp file (directory not writable?)", errlen);
+        }
+        else if (write_all(fd, packet, strlen(packet)) || write_all(fd, "\n", old ? 0 : 1) || fchmod(fd, mode) ||
+                 fsync(fd)) {
+            close(fd);
+            unlink(tmp);
+            g_strlcpy(err, "write failed", errlen);
+        }
+        else {
+            close(fd);
+            if (rename(tmp, side) != 0) {
+                unlink(tmp);
+                g_strlcpy(err, "rename failed", errlen);
+            }
+            else {
+                rc = 0;
+            }
+        }
+    }
+    g_free(old);
+    g_free(side);
+    g_free(elem);
+    g_free(hier);
+    g_free(delem);
+    g_free(telem);
+    g_free(packet);
+    g_free(dir);
+    g_free(tmp);
+    return rc;
+}
+
 /* Rewrite tags, and optionally comment and date. */
 int xmp_write_all(const char* path,
                   char**      tags,
@@ -504,11 +660,14 @@ int xmp_write_all(const char* path,
                   int         set_meta,
                   char*       err,
                   size_t      errlen) {
+    if (media_uses_sidecar(path))
+        return sidecar_write(path, tags, n, comment, date, set_meta, err, errlen);
     size_t         size = 0;
     struct stat    st;
     unsigned char* b      = slurp(path, &size, &st);
     int            rc     = -1;
     char*          elem   = NULL;
+    char*          hier   = NULL;
     char*          packet = NULL;
     char*          tmp    = NULL;
     char*          dir    = NULL;
@@ -551,12 +710,13 @@ int xmp_write_all(const char* path,
     }
 
     elem  = n < 0 ? NULL : subject_element(tags, n);
+    hier  = n < 0 ? NULL : hier_element(tags, n);
     delem = text_elem("desc", set_meta ? comment : NULL);
     telem = text_elem("date", set_meta ? date : NULL);
     if (xe) {
         size_t plen = xe - xs - 4 - XMP_HDR_LEN;
         char*  old  = g_strndup((char*)b + xs + 4 + XMP_HDR_LEN, plen);
-        packet      = edit_packet(old, elem, delem, telem, set_meta);
+        packet      = edit_packet(old, elem, hier, delem, telem, set_meta);
         g_free(old);
         if (!packet)
             FAIL("existing XMP not editable");
@@ -600,6 +760,7 @@ int xmp_write_all(const char* path,
 out:
     g_free(b);
     g_free(elem);
+    g_free(hier);
     g_free(delem);
     g_free(telem);
     g_free(packet);

@@ -7,7 +7,10 @@
 #include <jpeglib.h> /* needs stdio.h first; keep this order */
 // clang-format on
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include "../src/media.h"
 #include "../src/retag.h"
 
 static int fails = 0;
@@ -57,6 +60,114 @@ static int tags_are(const char* path, char** want, int n) {
         good = strcmp(a->pdata[i], want[i]) == 0;
     g_ptr_array_free(a, TRUE);
     return good;
+}
+
+/* Does the file hold this text? */
+static int file_has(const char* path, const char* text) {
+    char* s    = NULL;
+    int   good = g_file_get_contents(path, &s, NULL, NULL) && strstr(s, text);
+    g_free(s);
+    return good;
+}
+
+/* Files whose tags live in a sidecar (name.ext.xmp): a video beside the scratch JPEG at jpg. */
+static void sidecar_tests(const char* jpg) {
+    char  err[128] = "";
+    char* dir      = g_path_get_dirname(jpg);
+    char* v        = g_build_filename(dir, "clip.MP4", NULL);
+    char* side     = g_build_filename(dir, "clip.MP4.xmp", NULL);
+    g_file_set_contents(v, "not really a video", -1, NULL);
+    struct stat before;
+    stat(v, &before);
+
+    ok(media_kind(v) == MEDIA_VIDEO && media_kind(jpg) == MEDIA_JPEG && media_kind("a/b.CR2") == MEDIA_RAW &&
+           media_kind("x.png") == MEDIA_IMAGE && media_kind("x.xmp") == MEDIA_NONE && media_kind("dir.mp4/x") == 0,
+       "media kinds by extension");
+    ok(media_uses_sidecar(v) && !media_uses_sidecar(jpg), "only non-JPEGs use sidecars");
+    ok(tags_are(v, NULL, 0), "video without a sidecar reads as untagged");
+    char* s0 = media_stamp(v, &before);
+
+    char* t1[] = {"Places/Ireland", "People/Jane Doe"};
+    ok(xmp_write_tags(v, t1, 2, err, sizeof err) == 0, "write tags: sidecar created");
+    ok(g_file_test(side, G_FILE_TEST_EXISTS) && tags_are(v, t1, 2), "read back from the new sidecar");
+    struct stat after;
+    stat(v, &after);
+    ok(after.st_size == before.st_size && after.st_mtim.tv_sec == before.st_mtim.tv_sec &&
+           after.st_mtim.tv_nsec == before.st_mtim.tv_nsec,
+       "the video itself is untouched");
+    char* s1 = media_stamp(v, &after);
+    ok(strcmp(s0, s1) != 0, "index stamp changes when only the sidecar changes");
+    g_free(s0);
+    g_free(s1);
+
+    /* a sidecar as exiftool and digiKam write it: hierarchical list and other properties */
+    g_file_set_contents(side,
+                        "<?xpacket begin='\xEF\xBB\xBF' id='W5M0MpCehiHzreSzNTczkc9d'?>\n"
+                        "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n"
+                        "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n"
+                        " <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'>\n"
+                        "  <dc:subject><rdf:Bag><rdf:li>Places/Ireland</rdf:li></rdf:Bag></dc:subject>\n"
+                        " </rdf:Description>\n"
+                        " <rdf:Description rdf:about='' xmlns:lr='http://ns.adobe.com/lightroom/1.0/'>\n"
+                        "  <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Ireland</rdf:li></rdf:Bag>"
+                        "</lr:hierarchicalSubject>\n"
+                        " </rdf:Description>\n"
+                        " <rdf:Description rdf:about='' xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/'>\n"
+                        "  <xmpMM:PreservedFileName>VID_0001.mp4</xmpMM:PreservedFileName>\n"
+                        " </rdf:Description>\n"
+                        "</rdf:RDF>\n"
+                        "</x:xmpmeta>\n"
+                        "<?xpacket end='w'?>\n",
+                        -1,
+                        NULL);
+    ok(tags_are(v, (char*[]){"Places/Ireland"}, 1), "reads an exiftool sidecar");
+    char* t2[] = {"Places/US/CO/USAFA", "Events/Views"};
+    ok(xmp_write_tags(v, t2, 2, err, sizeof err) == 0 && tags_are(v, t2, 2), "rewrite an exiftool sidecar");
+    ok(file_has(side, "<rdf:li>Places|US|CO|USAFA</rdf:li>") && file_has(side, "<rdf:li>Events|Views</rdf:li>") &&
+           !file_has(side, "Places|Ireland"),
+       "lr:hierarchicalSubject kept in step");
+    ok(file_has(side, "<xmpMM:PreservedFileName>VID_0001.mp4</xmpMM:PreservedFileName>"), "other properties kept");
+    ok(retag_file(v, "Places/US/CO", "Places/US/Colorado", err, sizeof err) == 1 &&
+           tags_are(v, (char*[]){"Places/US/Colorado/USAFA", "Events/Views"}, 2) &&
+           file_has(side, "Places|US|Colorado|USAFA"),
+       "rename a tag in a sidecar");
+
+    ok(xmp_write_all(v, NULL, -1, "Fog rolling in", "2011-08-03", 1, err, sizeof err) == 0, "comment and date");
+    XmpMeta m = {0};
+    ok(xmp_read_meta(v, &m) == 0 && m.comment && !strcmp(m.comment, "Fog rolling in") && m.date &&
+           !strcmp(m.date, "2011-08-03") && !m.taken,
+       "read comment and date from the sidecar");
+    xmp_meta_clear(&m);
+    char*      date  = NULL;
+    char*      taken = NULL;
+    GPtrArray* a     = g_ptr_array_new_with_free_func(g_free);
+    ok(xmp_read_index(v, a, &date, &taken) == 0 && a->len == 2 && date && !strcmp(date, "2011-08-03"),
+       "index read: tags and date in one pass");
+    g_ptr_array_free(a, TRUE);
+    g_free(date);
+    g_free(taken);
+
+    ok(xmp_write_tags(v, NULL, 0, err, sizeof err) == 0 && tags_are(v, NULL, 0) &&
+           !file_has(side, "hierarchicalSubject") && file_has(side, "PreservedFileName"),
+       "clearing the tags keeps the sidecar and its other properties");
+    unlink(side);
+    unlink(v);
+    ok(xmp_read_tags(v, NULL) != 0, "a missing file is an error, sidecar or not");
+    char* k = g_build_filename(dir, "keep.MOV", NULL); /* left for 10-xmp.t to check with exiftool */
+    g_file_set_contents(k, "x", -1, NULL);
+    ok(xmp_write_all(k,
+                     (char*[]){"Places/US/CO", "Haunts/Haunted Mines"},
+                     2,
+                     "a & b",
+                     "2012-10-31",
+                     1,
+                     err,
+                     sizeof err) == 0,
+       "fresh sidecar with tags, comment and date");
+    g_free(k);
+    g_free(dir);
+    g_free(v);
+    g_free(side);
 }
 
 /* Entry point. */
@@ -138,6 +249,8 @@ int main(int argc, char** argv) {
            tags_are(p, (char*[]){"Pets/Rex", "Animals/Cats", "barn", "Crittersville", "new"}, 5),
        "n<0 leaves tags alone");
     xmp_write_all(p, (char*[]){"NOELLA", "barn"}, 2, "keep me", "2001-02-03T04:05:06", 1, err, sizeof err);
+
+    sidecar_tests(p);
 
     printf("1..%d\n", tests);
     return fails ? 1 : 0;

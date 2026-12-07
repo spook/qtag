@@ -100,12 +100,10 @@ static GdkPixbuf* orient(GdkPixbuf* src, int o) {
     return a;
 }
 
-/* Decode, scaled to cover the box, upright. */
-GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* full_h) {
-    FILE* fp = fopen(path, "rb");
-    if (!fp)
-        return NULL;
-
+/* Decode from the open file fp or, when fp is NULL, from mem; scaled to cover the box, upright. o_def is the
+ * orientation used when the JPEG has none of its own. Closes fp. */
+static GdkPixbuf*
+load(FILE* fp, const unsigned char* mem, size_t len, int o_def, int box_w, int box_h, int* full_w, int* full_h) {
     struct jpeg_decompress_struct ci;
     struct qerr                   er;
     GdkPixbuf* volatile pb = NULL;
@@ -116,18 +114,24 @@ GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* f
     er.pub.output_message = qerr_msg;
     if (setjmp(er.jb)) {
         jpeg_destroy_decompress(&ci);
-        fclose(fp);
+        if (fp)
+            fclose(fp);
         if (pb)
             g_object_unref(pb);
         return NULL;
     }
 
     jpeg_create_decompress(&ci);
-    jpeg_stdio_src(&ci, fp);
+    if (fp)
+        jpeg_stdio_src(&ci, fp);
+    else
+        jpeg_mem_src(&ci, mem, len);
     jpeg_save_markers(&ci, JPEG_APP0 + 1, 0xFFFF);
     jpeg_read_header(&ci, TRUE);
 
-    int o    = exif_orientation(ci.marker_list);
+    int o = exif_orientation(ci.marker_list);
+    if (o == 1 && o_def >= 1 && o_def <= 8)
+        o = o_def;
     int swap = o >= 5;
     int dw   = swap ? ci.image_height : ci.image_width;
     int dh   = swap ? ci.image_width : ci.image_height;
@@ -161,7 +165,24 @@ GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* f
     }
     jpeg_finish_decompress(&ci);
     jpeg_destroy_decompress(&ci);
-    fclose(fp);
+    if (fp)
+        fclose(fp);
 
     return orient(pb, o);
+}
+
+/* Decode a file, scaled to cover the box, upright. */
+GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* full_h) {
+    FILE* fp = fopen(path, "rb");
+    if (!fp)
+        return NULL;
+    return load(fp, NULL, 0, 1, box_w, box_h, full_w, full_h);
+}
+
+/* Decode a JPEG held in memory. */
+GdkPixbuf*
+jpeg_load_mem(const unsigned char* buf, size_t len, int orientation, int box_w, int box_h, int* full_w, int* full_h) {
+    if (!buf || len < 4)
+        return NULL;
+    return load(NULL, buf, len, orientation, box_w, box_h, full_w, full_h);
 }

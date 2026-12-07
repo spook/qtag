@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "jpeg.h"
+#include "media.h"
 
 #define MAX_BYTES (256u << 20)
 #define MARGIN    40 /* photos beyond the window still worth loading */
@@ -176,7 +176,7 @@ static void worker(gpointer data, gpointer d) {
     }
     g_mutex_unlock(&t->lock);
 
-    GdkPixbuf* pb = jpeg_load(t->pl->paths[idx], bucket, bucket, NULL, NULL);
+    GdkPixbuf* pb = media_load(t->pl->paths[idx], bucket, bucket, NULL, NULL);
     if (pb) {
         int w = gdk_pixbuf_get_width(pb);
         int h = gdk_pixbuf_get_height(pb);

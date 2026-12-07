@@ -12,7 +12,7 @@ is( $? >> 8, 0, 'xmp_test exits 0' ) or diag $out;
 unlike( $out, qr/^not ok/m, 'no failing checks' );
 
 SKIP: {
-    skip 'exiftool not installed', 3 unless system('which exiftool >/dev/null 2>&1') == 0;
+    skip 'exiftool not installed', 4 unless system('which exiftool >/dev/null 2>&1') == 0;
     my $kw = `exiftool -s3 -Subject $jpg`;
     chomp $kw;
     is( $kw, 'NOELLA, barn', 'exiftool reads the same dc:subject' );
@@ -22,5 +22,8 @@ SKIP: {
     my $dc = `exiftool -s3 -DateCreated $jpg`;
     chomp $dc;
     like( $dc, qr/^2001:02:03/, 'exiftool reads photoshop:DateCreated' );
+    my @sc = `exiftool -s3 -Subject -Description -DateCreated $dir/keep.MOV.xmp`;
+    chomp @sc;
+    is_deeply( \@sc, [ 'Places/US/CO, Haunts/Haunted Mines', 'a & b', '2012:10:31' ], 'exiftool reads a sidecar qtag wrote' );
 }
 done_testing;

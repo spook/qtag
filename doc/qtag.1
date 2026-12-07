@@ -1,13 +1,13 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.17.4" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.18.0" "User Commands"
 .SH NAME
-qtag \- quick photo tagger: view JPEG photos and tag them, with the tags stored in the photos
+qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
 .B qtag
 [\fIOPTION\fR]... [\fIDIR\fR | \fIPHOTO\fR]
 .SH DESCRIPTION
 .B qtag
-shows the JPEG photos under
+shows the photos and videos under
 .I DIR
 (the current directory by default, including its subdirectories) one at a time or
 as a thumbnail grid, and lets you add and remove tags quickly with the keyboard and
@@ -25,6 +25,27 @@ Tags are matched ignoring case and are cleaned up when typed (spaces trimmed and
 collapsed, stray punctuation at the ends removed); a tag that matches a known one
 takes that tag's spelling.
 Photos are rewritten atomically, keeping their permissions and modification time.
+If the XMP also has the Lightroom/digiKam list
+.B lr:hierarchicalSubject
+("People|Jane Doe"), it is rewritten to match.
+.PP
+Besides JPEG photos, qtag shows other images (PNG, TIFF, BMP, GIF, WebP), camera raw
+files (CR2, NEF, DNG, ARW and others, by their embedded preview) and videos (MP4, MOV,
+3GP, AVI, MPG, MKV, WebM, WMV, FLV and others).
+These keep their tags, comment and date in an XMP sidecar beside them, named as
+digiKam and exiftool name it:
+.I clip.mp4.xmp
+for
+.IR clip.mp4 .
+The sidecar is created when the first tag is added; the file itself is never
+changed.
+Deleting such a file moves its sidecar to the Trash with it, and restoring brings
+both back.
+Rotate and Fix work on JPEG photos only.
+A video shows a frame from about a second in, with a play sign;
+.B v
+or a click plays it, with its sound, in place of the photo.
+Videos are decoded by GStreamer.
 .PP
 A background scan reads every photo's tags and date at startup, at the lowest CPU
 and I/O priority, to build the tag list, the suggestions and the grid's date groups.
@@ -115,6 +136,11 @@ Zoom (the wheel zooms about the pointer).
 .BR f ", " z
 Fit the photo to the window; show it at 1:1.
 Double-click toggles between the two.
+.TP
+.B v
+Play a video (also a click on its frame); pause and carry on.
+The bar below it seeks.
+Moving to another photo or to the grid stops it.
 .TP
 .B drag, middle button
 Pan.
@@ -356,7 +382,9 @@ found problems.
 .B 2
 The command line is wrong.
 .SH NOTES
-Only JPEG files are read.
+Video frames and playback need GStreamer's plugins: gstreamer1.0-plugins-good,
+gstreamer1.0-libav (most video formats) and gstreamer1.0-gtk3 (playback).
+Without them videos are listed but show no picture or do not play.
 Rotation needs
 .BR jpegtran (1)
 (package libjpeg-turbo-progs).

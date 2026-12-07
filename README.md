@@ -12,20 +12,21 @@ Debian / Ubuntu package names:
 
 | Needed for | Packages |
 |---|---|
-| building | `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev` |
-| running | `libgtk-3-0 libjpeg-turbo8` (pulled in by the above), and `libjpeg-turbo-progs` (`jpegtran`, used by the rotate buttons and keys) |
+| building | `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libgstreamer1.0-dev` |
+| running | `libgtk-3-0 libjpeg-turbo8` (pulled in by the above), and `libjpeg-turbo-progs` (`jpegtran`, used by the rotate buttons and keys); for videos `gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3` |
 | `make test` | `perl` (`prove`, in a default install), `libimage-exiftool-perl` (`exiftool`), `groff-base` (the man page checks); tests skip what is missing |
 | working on the source | `clang-format` and `perl`: `make tidy` formats the sources (strings split after each embedded newline, one variable per declaration, clang-format with your `~/.clang-format`, numeric initializers right-aligned); `xvfb` if you want to try the window without a display |
 
-    sudo apt install build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libjpeg-turbo-progs
+    sudo apt install build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libgstreamer1.0-dev libjpeg-turbo-progs
+    sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3   # video frames and playback
     sudo apt install libimage-exiftool-perl groff-base      # only for make test
 
-`make deb` builds `build/qtag_VERSION_ARCH.deb` (needs `dpkg-dev fakeroot`); its `Depends` are worked out from the binary by `dpkg-shlibdeps`, so `sudo apt install ./build/qtag_*.deb` pulls the libraries in, with `libjpeg-turbo-progs` as a recommended package.
+`make deb` builds `build/qtag_VERSION_ARCH.deb` (needs `dpkg-dev fakeroot`); its `Depends` are worked out from the binary by `dpkg-shlibdeps`, so `sudo apt install ./build/qtag_*.deb` pulls the libraries in, with `libjpeg-turbo-progs` and the GStreamer video plugins as recommended packages.
     make
     make test
 
     ./qtag [DIR | photo.jpg]     # recursive; a photo starts on that photo
-    ./qtag --no-recurse [DIR]    # only the JPEGs in DIR itself (-n)
+    ./qtag --no-recurse [DIR]    # only the files in DIR itself (-n)
     ./qtag --help                # all options; man -l doc/qtag.1 for everything
 
 Deleting moves photos to the desktop Trash through GIO, so it needs no extra package on a normal desktop.
@@ -349,3 +350,24 @@ path also refuses in the code, not just in the controls. `-r` cannot be combined
 - 0.17.3: the grid filter no longer maps typed names to synonyms: it filters on what you type.
 - 0.17.4: a photo queued for the Trash is greyed out in the photo view (with "Moving to Trash") until the delete
   finishes or you move to another photo.
+
+## v0.18: videos, raw files and sidecars
+
+qtag now shows videos (MP4, MOV, 3GP, AVI, MPG, MKV, WebM, WMV, FLV and others), camera raw files (CR2, NEF,
+DNG, ARW and others) and other images (PNG, TIFF, BMP, GIF, WebP) alongside the JPEGs, in the photo view, the
+grid, the filter and the index.
+- Their tags, comment and date live in an XMP sidecar beside the file, named the digiKam and exiftool way:
+  `clip.mp4.xmp` for `clip.mp4`. qtag reads it, writes it atomically, and creates it on the first tag; the file
+  itself is never touched. Everything else in an existing sidecar is kept.
+- Where the XMP (sidecar or JPEG) also holds Lightroom/digiKam's `lr:hierarchicalSubject` (`People|Jane Doe`),
+  it is rewritten to match the tags, so the two lists never disagree.
+- A video shows a frame from about a second in, with a ▶ sign (in the grid too). `v` or a click plays it with
+  its sound, in place of the photo, with a play/pause button and a seek bar; `v` pauses and carries on. Moving
+  to another photo or to the grid stops it.
+- A raw file shows its largest embedded JPEG preview, upright; its date taken comes from its own EXIF.
+- Delete moves the sidecar to the Trash with its file, and Restore brings both back.
+- The index notices sidecar edits made by other programs (a sidecar file's change time is part of the stamp).
+- Rotate and Fix work on JPEG photos only.
+- Video frames and playback use GStreamer (`gstreamer-1.0` at build time). At run time it needs
+  gstreamer1.0-plugins-good, gstreamer1.0-libav and gstreamer1.0-gtk3; `make deb` recommends them. Frames are
+  decoded into plain memory, so a hardware decoder (NVIDIA's) cannot leave a video without a picture.

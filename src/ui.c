@@ -15,10 +15,11 @@
 #include "cache.h"
 #include "fix.h"
 #include "index.h"
-#include "jpeg.h"
 #include "layout.h"
 #include "lowprio.h"
+#include "media.h"
 #include "orient.h"
+#include "player.h"
 #include "retag.h"
 #include "tagname.h"
 #include "thumbs.h"
@@ -121,6 +122,7 @@ typedef struct {
     GtkWidget*     btn_path;
     GtkWidget*     panel;
     GtkWidget*     stack;
+    Player*        player; /* video playback, NULL without GStreamer's GTK sink */
     GtkWidget*     grid_area;
     GtkWidget*     grid_scale;
     GtkWidget*     btn_grid;
@@ -941,7 +943,10 @@ static GtkWidget* focusable(GtkWidget* w) {
 
 /* Keyboard focus back to the image (or the grid). */
 static void focus_main(void) {
-    gtk_widget_grab_focus(A.grid_mode ? A.grid_area : A.canvas);
+    if (!A.grid_mode && player_active(A.player))
+        gtk_widget_grab_focus(player_widget(A.player));
+    else
+        gtk_widget_grab_focus(A.grid_mode ? A.grid_area : A.canvas);
 }
 
 /* Empty the Add Tags box (when moving to another image). */
@@ -1775,12 +1780,65 @@ static void ensure_resolution(void) {
     double have = (double)gdk_pixbuf_get_width(A.pb) / A.ow;
     if (have + 1e-9 >= fmin(A.z, 1.0))
         return;
-    GdkPixbuf* full = jpeg_load(A.pl->paths[A.cur], 0, 0, NULL, NULL);
+    GdkPixbuf* full = media_load(A.pl->paths[A.cur], 0, 0, NULL, NULL);
     if (!full)
         return;
     g_object_unref(A.pb);
     A.pb      = full;
     A.pb_full = TRUE;
+}
+
+/* A play sign: a dark disc of radius r with a white triangle, centred on (cx, cy). */
+static void draw_play_badge(cairo_t* cr, double cx, double cy, double r) {
+    cairo_save(cr);
+    cairo_arc(cr, cx, cy, r, 0, 2 * G_PI);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
+    cairo_fill(cr);
+    cairo_move_to(cr, cx - r * 0.35, cy - r * 0.5);
+    cairo_line_to(cr, cx + r * 0.55, cy);
+    cairo_line_to(cr, cx - r * 0.35, cy + r * 0.5);
+    cairo_close_path(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+/* Is the file on screen a video? */
+static gboolean cur_is_video(void) {
+    return A.cur >= 0 && media_kind(A.pl->paths[A.cur]) == MEDIA_VIDEO;
+}
+
+/* Player errors go to the status bar. */
+static void player_msg(const char* text) {
+    status("%s", text);
+}
+
+/* Stop any video and show the photo canvas again. */
+static void video_stop(void) {
+    if (!player_active(A.player))
+        return;
+    player_stop(A.player);
+    if (!A.grid_mode) {
+        gtk_stack_set_visible_child_name(GTK_STACK(A.stack), "single");
+        gtk_widget_grab_focus(A.canvas);
+    }
+}
+
+/* v: play the video on screen; once it is playing, pause or carry on. */
+static void video_play(void) {
+    if (A.grid_mode || !cur_is_video())
+        return;
+    if (!A.player) {
+        status("cannot play videos: GStreamer's GTK video sink is missing (package gstreamer1.0-gtk3)");
+        return;
+    }
+    if (player_active(A.player)) {
+        player_toggle(A.player);
+        return;
+    }
+    gtk_stack_set_visible_child_name(GTK_STACK(A.stack), "video");
+    gtk_widget_grab_focus(player_widget(A.player)); /* the canvas is hidden: keep the keys on the viewer */
+    player_play(A.player, A.pl->paths[A.cur]);
 }
 
 /* Paint the photo. */
@@ -1813,6 +1871,10 @@ static gboolean on_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
         cairo_set_source_rgba(cr, 0.85, 0.85, 0.85, 0.9);
         cairo_move_to(cr, (vw - te.width) / 2 - te.x_bearing, vh / 2);
         cairo_show_text(cr, msg);
+    }
+    else if (cur_is_video()) { /* a frame of the video: v or a click plays it */
+        cairo_identity_matrix(cr);
+        draw_play_badge(cr, vw / 2.0, vh / 2.0, 40);
     }
     return TRUE;
 }
@@ -1860,7 +1922,10 @@ static gboolean on_scroll(GtkWidget* w, GdkEventScroll* e, gpointer d) {
 /* MB2 starts a pan; side buttons page; double click toggles fit / 1:1. */
 static gboolean on_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
     gtk_widget_grab_focus(w);
-    if (e->type == GDK_2BUTTON_PRESS && e->button == 1) {
+    if (e->type == GDK_BUTTON_PRESS && e->button == 1 && cur_is_video() && A.fit_mode) {
+        video_play(); /* a click on a video's frame plays it */
+    }
+    else if (e->type == GDK_2BUTTON_PRESS && e->button == 1) {
         if (A.fit_mode)
             zoom_at(1.0, e->x, e->y);
         else
@@ -2077,7 +2142,7 @@ static void load_photo_data(long idx) {
 static GdkPixbuf* load_image(long idx, int bw, int bh, int* fw, int* fh) {
     GdkPixbuf* pb = cache_get(A.cache, idx, bw, bh, fw, fh);
     if (!pb)
-        pb = jpeg_load(A.pl->paths[idx], bw, bh, fw, fh);
+        pb = media_load(A.pl->paths[idx], bw, bh, fw, fh);
     if (A.pb)
         g_object_unref(A.pb);
     A.pb       = pb;
@@ -2148,6 +2213,8 @@ static void show_photo(long idx) {
     if (idx != A.cur && !commit_add_box())
         return;
     fix_reject();
+    if (idx != A.cur)
+        video_stop();
     int bw = gtk_widget_get_allocated_width(A.canvas);
     int bh = gtk_widget_get_allocated_height(A.canvas);
     if (bw < 2 || bh < 2)
@@ -2170,7 +2237,9 @@ static void show_photo(long idx) {
 
     load_photo_data(idx);
     if (!pb)
-        status("cannot decode this file");
+        status(cur_is_video() ? "cannot read a frame of this video" : "cannot decode this file");
+    else if (cur_is_video())
+        status("video, %d x %d: v or a click plays it", fw, fh);
     else
         status("%d x %d", fw, fh);
     refresh_tag_ui();
@@ -2184,6 +2253,10 @@ static void rotate_photo(int dir) {
         return;
     if (A.cur < 0 || A.grid_mode || no_target())
         return;
+    if (media_kind(A.pl->paths[A.cur]) != MEDIA_JPEG) {
+        status("only JPEG photos can be rotated here");
+        return;
+    }
     flush();
     char err[200] = "";
     g_mutex_lock(&write_lock);
@@ -2238,6 +2311,10 @@ static void fix_start(void) {
         return;
     if (A.cur < 0 || A.grid_mode || !A.pb || A.fix_orig || no_target())
         return;
+    if (media_kind(A.pl->paths[A.cur]) != MEDIA_JPEG) {
+        status("Fix works on JPEG photos only");
+        return;
+    }
     if (g_hash_table_contains(A.pending_del, A.pl->paths[A.cur])) {
         status("this photo is queued for the Trash");
         return;
@@ -2395,7 +2472,7 @@ static Info* info_read(const char* path, GPtrArray* norm) {
     Info* in = info_make(nt,
                          layout_date_key(date) ? date : taken,
                          have_st ? (gint64)st.st_size : -1,
-                         have_st ? index_stamp(&st) : g_strdup(""));
+                         have_st ? media_stamp(path, &st) : g_strdup(""));
     g_ptr_array_free(t, TRUE);
     g_free(date);
     g_free(taken);
@@ -2415,7 +2492,7 @@ static Info* info_from_index(const char* path, GPtrArray* norm) {
     struct stat st;
     if (!r || stat(path, &st) != 0 || st.st_size != r->size)
         return NULL;
-    char* sp = index_stamp(&st);
+    char* sp = media_stamp(path, &st);
     if (strcmp(sp, r->stamp)) {
         g_free(sp);
         return NULL;
@@ -2822,6 +2899,8 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
             cairo_rectangle(cr, x, y, S, S);
             cairo_fill(cr);
         }
+        if (media_kind(A.pl->paths[i]) == MEDIA_VIDEO)
+            draw_play_badge(cr, x + S / 2.0, y + S / 2.0, MAX(8, S / 8));
         if (g_hash_table_contains(A.pending_del, A.pl->paths[i])) { /* queued for the Trash: a red cross */
             cairo_set_source_rgba(cr, 0.85, 0.15, 0.1, 0.85);
             cairo_set_line_width(cr, 4);
@@ -3004,6 +3083,7 @@ static void set_grid_mode(gboolean on) {
         return;
     }
     fix_reject();
+    video_stop();
     flush();
     A.grid_mode = on;
     if (A.coll_timer) {
@@ -3446,6 +3526,7 @@ static void on_btn_grid(GtkToggleButton* b, gpointer d) {
 
 /* Move the photo (or every selected photo) to the Trash. */
 static void delete_photos(void) {
+    video_stop();
     if (ro_refuse())
         return;
     if (A.cur < 0)
@@ -3513,6 +3594,19 @@ static void delete_photos(void) {
     queue_add(j);
 }
 
+/* The sidecar of a file just moved to the Trash goes after it (any thread; nothing to do for a JPEG). */
+static void trash_sidecar(const char* path) {
+    if (!media_uses_sidecar(path))
+        return;
+    char* side = media_sidecar(path);
+    if (g_file_test(side, G_FILE_TEST_EXISTS)) {
+        GFile* f = g_file_new_for_path(side);
+        g_file_trash(f, NULL, NULL);
+        g_object_unref(f);
+    }
+    g_free(side);
+}
+
 /* Background: move each file of a delete job to the Trash. No UI or photo-list access here. */
 static gpointer delete_thread(gpointer p) {
     Job* j = p;
@@ -3525,6 +3619,7 @@ static gpointer delete_thread(gpointer p) {
         if (ok) {
             j->ok[k] = 1;
             g_atomic_int_inc(&j->changed);
+            trash_sidecar(j->paths->pdata[k]);
         }
         else {
             g_atomic_int_inc(&j->failed);
@@ -3756,6 +3851,20 @@ static GHashTable* trash_enumerate(void) {
 
 static gboolean restore_done(gpointer p);
 
+/* Bring back the sidecar of a file just restored, if it went to the home Trash with it (any thread). */
+static void restore_sidecar(const char* path) {
+    if (!media_uses_sidecar(path))
+        return;
+    char* side = media_sidecar(path);
+    char* info = NULL;
+    char* file = g_file_test(side, G_FILE_TEST_EXISTS) ? NULL : trash_find_home(side, &info);
+    if (file && g_rename(file, side) == 0)
+        g_unlink(info);
+    g_free(file);
+    g_free(info);
+    g_free(side);
+}
+
 /* Background: move each file back out of the Trash. No UI or photo-list access here. */
 static gpointer restore_thread(gpointer p) {
     RestoreJob* j    = p;
@@ -3815,6 +3924,8 @@ static gpointer restore_thread(gpointer p) {
                 j->first_err = g_strdup("not found in the Trash (already restored or emptied?)");
             }
         }
+        if (done)
+            restore_sidecar(path);
         if (done)
             j->ok[k] = 1;
         else if (err) {
@@ -4203,6 +4314,9 @@ static gboolean on_key(GtkWidget* w, GdkEventKey* e, gpointer d) {
             return TRUE;
         case GDK_KEY_u:
             next_untagged();
+            return TRUE;
+        case GDK_KEY_v:
+            video_play();
             return TRUE;
         case GDK_KEY_q:
             request_quit();
@@ -5190,6 +5304,7 @@ static void queue_ui(void) {
 
 /* Stop background work, save the cache, leave. */
 static void do_quit(void) {
+    player_stop(A.player);
     flush();
     g_atomic_int_set(&A.scan_cancel, 1);
     if (A.scan_thr) {
@@ -5638,6 +5753,9 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.canvas, "motion-notify-event", G_CALLBACK(on_motion), NULL);
     A.stack = gtk_stack_new();
     gtk_stack_add_named(GTK_STACK(A.stack), A.canvas, "single");
+    A.player = player_new(player_msg);
+    if (A.player)
+        gtk_stack_add_named(GTK_STACK(A.stack), player_widget(A.player), "video");
     GtkWidget* gbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     A.grid_area     = gtk_drawing_area_new();
     gtk_widget_set_can_focus(A.grid_area, TRUE);
@@ -5972,7 +6090,7 @@ int ui_run(PhotoList*  pl,
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
         "g grid   in the grid: s by date, f filter, a all/any, u untagged, x clear, r refilter\n"
         "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel\n"
-        "p copy previous tags   u next untagged   Del trash   "
+        "p copy previous tags   u next untagged   v play video   Del trash   "
         "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "
         "fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);

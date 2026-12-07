@@ -1,4 +1,4 @@
-/* scan.c: directory walk for JPEG files. */
+/* scan.c: directory walk for photos and videos (see media.h for the kinds). */
 #define _GNU_SOURCE
 #include "scan.h"
 
@@ -7,10 +7,11 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-/* Case-insensitive .jpg / .jpeg test. */
-static int is_jpeg_name(const char* n) {
-    const char* dot = strrchr(n, '.');
-    return dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg"));
+#include "media.h"
+
+/* A file qtag shows: a JPEG, another image, a raw file or a video. */
+static int is_media_name(const char* n) {
+    return media_kind(n) != MEDIA_NONE;
 }
 
 /* Walk dir, appending matches; skips hidden entries and symlinked dirs. Goes into subdirectories only if recurse. */
@@ -29,7 +30,7 @@ static void walk(const char* dir, GPtrArray* out, int recurse) {
                 walk(p, out, recurse);
             g_free(p);
         }
-        else if (is_jpeg_name(name) && stat(p, &st) == 0 && S_ISREG(st.st_mode)) {
+        else if (is_media_name(name) && stat(p, &st) == 0 && S_ISREG(st.st_mode)) {
             g_ptr_array_add(out, p);
         }
         else {

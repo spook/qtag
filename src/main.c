@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "check.h"
+#include "media.h"
 #include "policy.h"
 #include "retag.h"
 #include "scan.h"
@@ -17,9 +18,10 @@
 static void usage(void) {
     fputs(
         "Usage: qtag [OPTION]... [DIR | PHOTO]\n"
-        "Tag the JPEG photos under DIR (the current directory by default), recursively.\n"
+        "Tag the photos and videos under DIR (the current directory by default), recursively.\n"
         "Given a PHOTO, browse its directory and start on that photo.\n"
-        "Tags are stored in each photo's own XMP metadata (dc:subject); there is no database.\n"
+        "Tags are stored in each photo's own XMP metadata (dc:subject), or for videos, raw\n"
+        "and other images in an XMP sidecar beside the file (clip.mp4.xmp); there is no database.\n"
         "\n"
         "Mandatory arguments to long options are mandatory for short options too.\n"
         "  -n, --no-recurse      browse only the photos in DIR itself, not its subdirectories\n"
@@ -149,7 +151,7 @@ int main(int argc, char** argv) {
     PhotoList pl;
     photolist_scan(&pl, root, recurse);
     if (pl.n == 0) {
-        fprintf(stderr, "qtag: no JPEG files %s %s\n", recurse ? "under" : "in", root);
+        fprintf(stderr, "qtag: no photos or videos %s %s\n", recurse ? "under" : "in", root);
         return 1;
     }
     if (split) {
@@ -213,5 +215,7 @@ int main(int argc, char** argv) {
         return check_run(&pl, root, policy, stdout) ? 1 : 0;
 
     gtk_init(&argc, &argv);
+    if (!media_init(&argc, &argv))
+        fprintf(stderr, "qtag: GStreamer did not start: videos show no picture and do not play\n");
     return ui_run(&pl, start, cache, root, recurse, policy, cfg, read_only);
 }

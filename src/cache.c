@@ -3,6 +3,8 @@
 
 #include <stdlib.h>
 
+#include "media.h"
+
 typedef struct {
     GdkPixbuf* pb;
     int        bw;
@@ -50,7 +52,7 @@ static void worker(gpointer data, gpointer user) {
     if (!skip) {
         int        fw = 0;
         int        fh = 0;
-        GdkPixbuf* pb = jpeg_load(c->pl->paths[t->idx], t->bw, t->bh, &fw, &fh);
+        GdkPixbuf* pb = media_load(c->pl->paths[t->idx], t->bw, t->bh, &fw, &fh);
         if (pb) {
             e     = g_new0(Entry, 1);
             e->pb = pb;
