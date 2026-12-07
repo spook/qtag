@@ -112,6 +112,7 @@ typedef struct {
     GtkWidget* fcount;
     GtkWidget* btn_fany;
     GtkWidget* btn_funt;
+    GtkWidget* btn_fkind;
     GPtrArray* m_names; /* tags matching the typed piece, best first */
     /* their match levels; highlighted row or -1 */
     int*           m_lev;
@@ -173,6 +174,7 @@ typedef struct {
     GPtrArray*     filt;          /* chips: tags (a parent also matches everything under it) */
     gboolean       filt_any;      /* match any chip instead of all */
     gboolean       filt_untagged; /* the "untagged" criterion */
+    int            filt_kind;     /* 0 stills and videos, 1 stills only, 2 videos only */
     long*          filt_set;      /* photos shown (ascending indexes), when filtering */
     long           filt_m;
     gboolean       filt_dirty; /* recompute filt_set at the next layout */
@@ -2541,11 +2543,15 @@ static long long date_key_of(const char* path) {
 
 /* Is the grid filter on? */
 static gboolean filter_on(void) {
-    return (A.filt && A.filt->len) || A.filt_untagged;
+    return (A.filt && A.filt->len) || A.filt_untagged || A.filt_kind;
 }
 
 /* Does photo `path` pass the filter? Photos not indexed yet do not. ff: the chips, case-folded. */
 static gboolean filter_match(const char* path, char** ff, int nf) {
+    if (A.filt_kind && (media_kind(path) == MEDIA_VIDEO) != (A.filt_kind == 2))
+        return FALSE;
+    if (!nf && !A.filt_untagged) /* only the stills / videos choice is on */
+        return TRUE;
     info_need(path);
     g_mutex_lock(&A.info_lock);
     Info*    in = g_hash_table_lookup(A.info, path);
@@ -3198,6 +3204,8 @@ static void filter_changed(void) {
 static void filter_clear(void) {
     g_ptr_array_set_size(A.filt, 0);
     A.filt_untagged = FALSE;
+    A.filt_kind     = 0;
+    gtk_button_set_label(GTK_BUTTON(A.btn_fkind), "stills + videos");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_funt), FALSE); /* its handler refilters */
     filter_changed();
 }
@@ -3281,6 +3289,14 @@ static void on_funt(GtkToggleButton* b, gpointer d) {
     if (on == A.filt_untagged)
         return;
     A.filt_untagged = on;
+    filter_changed();
+}
+
+/* The stills / videos choice: both, then stills only, then videos only. */
+static void filter_kind_next(void) {
+    A.filt_kind = (A.filt_kind + 1) % 3;
+    gtk_button_set_label(GTK_BUTTON(A.btn_fkind),
+                         (const char*[]){"stills + videos", "stills only", "videos only"}[A.filt_kind]);
     filter_changed();
 }
 
@@ -3434,6 +3450,9 @@ static gboolean grid_key(guint k, GdkModifierType m) {
             break;
         case GDK_KEY_u:
             gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_funt), !A.filt_untagged);
+            return TRUE;
+        case GDK_KEY_v:
+            filter_kind_next();
             return TRUE;
         case GDK_KEY_x:
             filter_clear();
@@ -5806,12 +5825,16 @@ int ui_run(PhotoList*  pl,
     A.btn_funt = nofocus(gtk_toggle_button_new_with_label("untagged"));
     gtk_widget_set_tooltip_text(A.btn_funt, "Photos with no tags at all  (u)");
     g_signal_connect(A.btn_funt, "toggled", G_CALLBACK(on_funt), NULL);
+    A.btn_fkind = nofocus(gtk_button_new_with_label("stills + videos"));
+    gtk_widget_set_tooltip_text(A.btn_fkind, "Show stills and videos, only stills, or only videos  (v)");
+    g_signal_connect_swapped(A.btn_fkind, "clicked", G_CALLBACK(filter_kind_next), NULL);
     A.fcount = gtk_label_new("");
     gtk_style_context_add_class(gtk_widget_get_style_context(A.fcount), "dim");
-    for (GtkWidget** w = (GtkWidget*[]){fclr, fref, A.btn_fany, A.btn_funt, NULL}; *w; w++)
+    for (GtkWidget** w = (GtkWidget*[]){fclr, fref, A.btn_fany, A.btn_funt, A.btn_fkind, NULL}; *w; w++)
         gtk_style_context_add_class(gtk_widget_get_style_context(*w), "tiny");
     gtk_label_set_ellipsize(GTK_LABEL(A.fcount), PANGO_ELLIPSIZE_END);
     gtk_box_pack_start(GTK_BOX(fb2), A.fcount, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(fb2), A.btn_fkind, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(fb2), A.btn_funt, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(fb2), A.btn_fany, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(fb2), fref, FALSE, FALSE, 0);

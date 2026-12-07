@@ -196,6 +196,8 @@ can be filtered without reading files. The **Filter** bar above the grid:
 - Type a tag in the filter box (`f` in the grid) and press Enter; it becomes a chip. It uses the same drop-down
   as Add Tags, plus whole groups: `People` matches `People` and every `People/...` tag. Case is ignored.
 - Several chips: **match all** (default) or **match any** (`a`). **untagged** (`u`) matches photos with no tags.
+- **stills + videos / stills only / videos only** (`v` cycles): which kinds of file are shown. It combines with the
+  tags (videos tagged `Holidays`), and **Clear** resets it.
 - Click a chip's × (or Backspace in the empty box) to remove it; **Clear** (`x`) shows everything again.
 - "212 of 100000 shown" beside it. Arrow keys, Ctrl+A and set editing work on the photos shown.
 - The filter is worked out when you change it, not after every edit, so photos do not vanish while you tag
@@ -371,3 +373,4 @@ grid, the filter and the index.
 - Video frames and playback use GStreamer (`gstreamer-1.0` at build time). At run time it needs
   gstreamer1.0-plugins-good, gstreamer1.0-libav and gstreamer1.0-gtk3; `make deb` recommends them. Frames are
   decoded into plain memory, so a hardware decoder (NVIDIA's) cannot leave a video without a picture.
+- 0.18.1: the grid filter has a stills / videos / both choice (`v`), which combines with the tag filter.
