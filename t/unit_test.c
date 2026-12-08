@@ -265,6 +265,26 @@ int main(void) {
         char    perr[200] = "";
         Policy* p         = policy_parse(policy_default_text(), perr, sizeof perr);
         ok(p && policy_ngroups(p) == 6 && policy_nrules(p) == 1 && policy_nsynonyms(p) == 1, "default policy parses");
+        const GPtrArray* pls = policy_places(p);
+        ok(pls && pls->len == 15 && !strcmp(pls->pdata[0], "~/Pictures/library") && !strcmp(pls->pdata[5], "~/Pics") &&
+               !strcmp(pls->pdata[10], "~/Dropbox/Camera Uploads"),
+           "default places, in order");
+        Policy* p2 = policy_parse(
+            "[places]\n"
+            "/mnt/big photos =\n"
+            "~/x =\n",
+            perr,
+            sizeof perr);
+        ok(p2 && policy_places(p2)->len == 2 && !strcmp(policy_places(p2)->pdata[0], "/mnt/big photos"),
+           "custom places");
+        policy_free(p2);
+        p2 = policy_parse(
+            "[groups]\n"
+            "People =\n",
+            perr,
+            sizeof perr);
+        ok(p2 && !policy_places(p2), "no [places]: none");
+        policy_free(p2);
         ok(policy_bare_group(p, "people") && policy_bare_group(p, "Events/Holidays") &&
                !policy_bare_group(p, "People/Jane Doe") && !policy_bare_group(p, "Barn"),
            "bare group tags, ignoring case");

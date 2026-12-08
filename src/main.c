@@ -14,11 +14,72 @@
 #include "ui.h"
 #include "version.h"
 
+/* Where qtag looks for the photos when no path is given, unless the config file has a [places] section. */
+static const char* const default_places[] = {
+    "~/Pictures/library",
+    "~/Pictures",
+    "~/Photos/library",
+    "~/Photos",
+    "~/Pics/library",
+    "~/Pics",
+    "~/Pictures/Photos",
+    "~/Documents/Pictures",
+    "~/Documents/Photos",
+    "~/DCIM",
+    "~/Dropbox/Camera Uploads",
+    "~/Nextcloud/Photos",
+    "~/Images",
+    "~/Camera",
+    "~/Phone",
+    NULL,
+};
+
+/* A place as a path: ~ is the home folder, a relative one is under it. */
+static char* place_path(const char* place) {
+    if (place[0] == '~' && (place[1] == '/' || !place[1]))
+        return g_build_filename(g_get_home_dir(), place + 1, NULL);
+    if (place[0] == '/')
+        return g_strdup(place);
+    return g_build_filename(g_get_home_dir(), place, NULL);
+}
+
+/* Scan the places in order (the policy's [places], else the built-in list); the first with media is left in pl and
+ * its real path returned (g_free). NULL when none has any. */
+static char* default_root(PhotoList* pl, int recurse, const Policy* policy) {
+    GPtrArray*       cand   = g_ptr_array_new_with_free_func(g_free);
+    const GPtrArray* places = policy_places(policy);
+    if (places) {
+        for (guint i = 0; i < places->len; i++)
+            g_ptr_array_add(cand, place_path(places->pdata[i]));
+    }
+    else {
+        for (const char* const* d = default_places; *d; d++)
+            g_ptr_array_add(cand, place_path(*d));
+    }
+    char* found = NULL;
+    for (guint i = 0; i < cand->len && !found; i++) {
+        char* real = realpath(cand->pdata[i], NULL);
+        if (!real)
+            continue;
+        struct stat st;
+        if (stat(real, &st) == 0 && S_ISDIR(st.st_mode) && photolist_scan(pl, real, recurse) > 0)
+            found = g_strdup(real);
+        else
+            photolist_free(pl);
+        free(real);
+    }
+    g_ptr_array_free(cand, TRUE);
+    return found;
+}
+
 /* Usage text, in the style of GNU --help. */
 static void usage(void) {
     fputs(
         "Usage: qtag [OPTION]... [DIR | PHOTO]\n"
-        "Tag the photos and videos under DIR (the current directory by default), recursively.\n"
+        "Tag the photos and videos under DIR, recursively. Without a DIR, qtag opens the first of\n"
+        "~/Pictures/library, ~/Pictures, ~/Photos/library, ~/Photos, ~/Pics/library, ~/Pics and a few\n"
+        "more that has photos (the [places] list in ~/.config/qtag/qtag.cfg; see qtag.cfg(5)),\n"
+        "else the current directory.\n"
         "Given a PHOTO, browse its directory and start on that photo.\n"
         "Tags are stored in each photo's own XMP metadata (dc:subject), or for videos, raw\n"
         "and other images in an XMP sidecar beside the file (clip.mp4.xmp); there is no database.\n"
@@ -131,8 +192,6 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (!arg)
-        arg = ".";
     if (read_only && split) {
         fprintf(stderr,
                 "qtag: --split-commas changes photos, so it cannot be used with --read-only\n"
@@ -140,16 +199,45 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    struct stat st;
-    if (stat(arg, &st) != 0) {
-        fprintf(stderr, "qtag: cannot open %s\n", arg);
-        return 1;
+    PhotoList pl   = {0};
+    char*     root = NULL;
+    if (!arg &&
+        !no_policy) { /* the places come from the user's config (or --config), read before any folder is known */
+        char* ucfg =
+            config_opt ? g_strdup(config_opt) : g_build_filename(g_get_user_config_dir(), "qtag", "qtag.cfg", NULL);
+        char    perr[300] = "";
+        Policy* up        = g_file_test(ucfg, G_FILE_TEST_EXISTS) ? policy_load(ucfg, perr, sizeof perr) : NULL;
+        if (*perr) {
+            fprintf(stderr,
+                    "qtag: %s: %s\n"
+                    "  (fix it, or run with --no-policy)\n",
+                    ucfg,
+                    perr);
+            return 1;
+        }
+        root = default_root(&pl, recurse, up);
+        policy_free(up);
+        g_free(ucfg);
     }
-    char* real = realpath(arg, NULL);
-    char* root = S_ISDIR(st.st_mode) ? g_strdup(real) : g_path_get_dirname(real);
-
-    PhotoList pl;
-    photolist_scan(&pl, root, recurse);
+    else if (!arg) {
+        root = default_root(&pl, recurse, NULL);
+    }
+    char*       real = root ? g_strdup(root) : NULL;
+    struct stat st;
+    if (root) {
+        stat(root, &st);
+    }
+    else {
+        if (!arg)
+            arg = ".";
+        if (stat(arg, &st) != 0) {
+            fprintf(stderr, "qtag: cannot open %s\n", arg);
+            return 1;
+        }
+        real = realpath(arg, NULL);
+        root = S_ISDIR(st.st_mode) ? g_strdup(real) : g_path_get_dirname(real);
+        photolist_scan(&pl, root, recurse);
+    }
     if (pl.n == 0) {
         fprintf(stderr, "qtag: no photos or videos %s %s\n", recurse ? "under" : "in", root);
         return 1;
@@ -174,7 +262,7 @@ int main(int argc, char** argv) {
     if (start < 0)
         start = 0;
     char* cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-index.csv", NULL);
-    free(real);
+    g_free(real);
 
     Policy* policy = NULL;
     char*   cfg    = NULL;

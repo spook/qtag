@@ -1,9 +1,0 @@
-#!/bin/sh
-# qtag-open [DIR|PHOTO]: start qtag from a menu or "Open with".
-# With nothing given it opens the Pictures folder, or the home folder if there is none.
-d="$1"
-if [ -z "$d" ]; then
-    d=$(xdg-user-dir PICTURES 2>/dev/null)
-    [ -d "$d" ] || d="$HOME"
-fi
-exec qtag "$d"

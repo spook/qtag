@@ -13,6 +13,8 @@ struct Policy {
     /* [rewrite] */
     GPtrArray* from;
     GPtrArray* to;
+    /* [places]: where to look for photos when no path is given; NULL when the file has no such section */
+    GPtrArray* places;
 };
 
 static const char DEFAULT_TEXT[] =
@@ -39,7 +41,27 @@ static const char DEFAULT_TEXT[] =
     "# typed tag = the tag stored instead. Anything under the typed tag moves along\n"
     "# (Events/Christmas/Morning -> Events/Holidays/Christmas/2026/Morning).\n"
     "# A YYYY part becomes the photo's year (from its date); it is left out when the photo has no date.\n"
-    "Events/Christmas = Events/Holidays/Christmas/YYYY\n";
+    "Events/Christmas = Events/Holidays/Christmas/YYYY\n"
+    "\n"
+    "[places]\n"
+    "# Where qtag looks for your photos when it is started without a folder: the first of these that has\n"
+    "# photos or videos is opened (else the current directory). ~ is your home folder. Read from this file\n"
+    "# in ~/.config/qtag (or the one given with --config), never from a library's own qtag.cfg.\n"
+    "~/Pictures/library =\n"
+    "~/Pictures =\n"
+    "~/Photos/library =\n"
+    "~/Photos =\n"
+    "~/Pics/library =\n"
+    "~/Pics =\n"
+    "~/Pictures/Photos =\n"
+    "~/Documents/Pictures =\n"
+    "~/Documents/Photos =\n"
+    "~/DCIM =\n"
+    "~/Dropbox/Camera Uploads =\n"
+    "~/Nextcloud/Photos =\n"
+    "~/Images =\n"
+    "~/Camera =\n"
+    "~/Phone =\n";
 
 /* Default text. */
 const char* policy_default_text(void) {
@@ -55,6 +77,8 @@ void policy_free(Policy* p) {
     g_ptr_array_free(p->syn_to, TRUE);
     g_ptr_array_free(p->from, TRUE);
     g_ptr_array_free(p->to, TRUE);
+    if (p->places)
+        g_ptr_array_free(p->places, TRUE);
     g_free(p);
 }
 
@@ -85,15 +109,26 @@ static Policy* from_keyfile(GKeyFile* kf, char* err, size_t errlen) {
         gboolean grp = !g_ascii_strcasecmp(secs[s], "groups");
         gboolean syn = !g_ascii_strcasecmp(secs[s], "synonyms");
         gboolean rw  = !g_ascii_strcasecmp(secs[s], "rewrite");
-        if (!grp && !syn && !rw) {
-            g_snprintf(err, errlen, "unknown section [%s] (known: [groups], [synonyms], [rewrite])", secs[s]);
+        gboolean pls = !g_ascii_strcasecmp(secs[s], "places");
+        if (!grp && !syn && !rw && !pls) {
+            g_snprintf(err, errlen, "unknown section [%s] (known: [groups], [synonyms], [rewrite], [places])", secs[s]);
             policy_free(p);
             p = NULL;
             break;
         }
         gsize  nk;
         char** keys = g_key_file_get_keys(kf, secs[s], &nk, NULL);
+        if (pls && !p->places)
+            p->places = g_ptr_array_new_with_free_func(g_free);
         for (gsize k = 0; k < nk; k++) {
+            if (pls) { /* a folder, not a tag: kept as written */
+                char* d = g_strstrip(g_strdup(keys[k]));
+                if (*d)
+                    g_ptr_array_add(p->places, d);
+                else
+                    g_free(d);
+                continue;
+            }
             char* t = tag_normalize(keys[k]);
             if (!t) {
                 g_snprintf(err, errlen, "[%s]: \"%s\" is not a valid tag", secs[s], keys[k]);
@@ -224,4 +259,9 @@ int policy_nrules(const Policy* p) {
 }
 int policy_nsynonyms(const Policy* p) {
     return p ? (int)p->syn_from->len : 0;
+}
+
+/* The [places] folders. */
+const GPtrArray* policy_places(const Policy* p) {
+    return p ? p->places : NULL;
 }

@@ -28,6 +28,10 @@ char* policy_synonym(const Policy* p, const char* tag, const char** rule);
  */
 char* policy_rewrite(const Policy* p, const char* tag, int year, const char** rule);
 
+/* The folders of the [places] section, in file order, as written (g_free'd with the policy); NULL when there is none.
+ */
+const GPtrArray* policy_places(const Policy* p);
+
 /* Counts, for messages. */
 int policy_ngroups(const Policy* p);
 int policy_nrules(const Policy* p);

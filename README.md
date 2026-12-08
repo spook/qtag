@@ -376,4 +376,6 @@ grid, the filter and the index.
   decoded into plain memory, so a hardware decoder (NVIDIA's) cannot leave a video without a picture.
 - 0.18.1: the grid filter has a stills / videos / both choice (`v`), which combines with the tag filter.
 - 0.18.2: the deb also recommends gstreamer1.0-plugins-base (playbin, videoconvert) and webp-pixbuf-loader (WebP images).
-- 0.18.3: menu entry (Graphics) and icon: `data/qtag.desktop`, `data/qtag.svg` and the small launcher `qtag-open`, installed by `make install` and the deb, so qtag shows in the MATE and GNOME (Ubuntu) menus and in "Open with". From the menu it opens your Pictures folder (your home folder if there is none); with a file it opens that photo's folder.
+- 0.18.3: menu entry (Graphics) and icon: `data/qtag.desktop` and `data/qtag.svg`, installed by `make install` and the deb, so qtag shows in the MATE and GNOME (Ubuntu) menus and in "Open with".
+- 0.19.0: started without a folder, qtag opens the first of `~/Pictures/library`, `~/Pictures`, `~/Photos/library`, `~/Photos`, `~/Pics/library`, `~/Pics` and nine more (`~/Pictures/Photos`, `~/Documents/Pictures`, `~/Documents/Photos`, `~/DCIM`, `~/Dropbox/Camera Uploads`, `~/Nextcloud/Photos`, `~/Images`, `~/Camera`, `~/Phone`) that has photos or videos (else the current directory). The list is the `[places]` section of `~/.config/qtag/qtag.cfg` (or the `--config` file); without the section the built-in list is used. To browse the current directory, run `qtag .`.
+- 0.19.1: nine more default places (listed above), after your six.

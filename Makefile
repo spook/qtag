@@ -52,7 +52,6 @@ deb: $(BIN)
 
 install: $(BIN)
 	install -D -m 755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
-	install -D -m 755 data/qtag-open $(DESTDIR)$(PREFIX)/bin/qtag-open
 	install -D -m 644 data/qtag.desktop $(DESTDIR)$(PREFIX)/share/applications/qtag.desktop
 	install -D -m 644 data/qtag.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/qtag.svg
 

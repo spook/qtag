@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.18.3" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.19.1" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -9,9 +9,17 @@ qtag \- quick photo tagger: view photos and videos and tag them, with the tags s
 .B qtag
 shows the photos and videos under
 .I DIR
-(the current directory by default, including its subdirectories) one at a time or
+(including its subdirectories) one at a time or
 as a thumbnail grid, and lets you add and remove tags quickly with the keyboard and
 the mouse together.
+Without a
+.I DIR
+qtag opens the first of the places in the
+.B [places]
+section of the configuration file (by default ~/Pictures/library, ~/Pictures,
+~/Photos/library, ~/Photos, ~/Pics/library, ~/Pics and nine more) that has photos or videos,
+else the current directory; see
+.BR qtag.cfg (5).
 Given a
 .IR PHOTO ,
 it browses that photo's directory and starts on it.
@@ -390,11 +398,6 @@ WebP images need webp-pixbuf-loader.
 Rotation needs
 .BR jpegtran (1)
 (package libjpeg-turbo-progs).
-.PP
-.B qtag\-open
-[\fIDIR\fR | \fIPHOTO\fR]
-starts qtag from the desktop menu and "Open with": with nothing given it opens the
-Pictures folder (the home folder if there is none).
 .SH AUTHOR
 Written by Uncle Spook.
 .SH COPYRIGHT

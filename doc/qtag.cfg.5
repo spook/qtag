@@ -1,5 +1,5 @@
 .\" qtag.cfg(5): the qtag tagging policy file. Format with: man -l doc/qtag.cfg.5
-.TH QTAG.CFG 5 "December 2026" "qtag 0.18.3" "File Formats"
+.TH QTAG.CFG 5 "December 2026" "qtag 0.19.1" "File Formats"
 .SH NAME
 qtag.cfg \- tagging policy for qtag: group tags, synonyms and rewrite rules
 .SH SYNOPSIS
@@ -10,7 +10,7 @@ qtag.cfg \- tagging policy for qtag: group tags, synonyms and rewrite rules
 .BR qtag (1)
 reads a tagging policy when it starts: which tags are only groups (and so always
 need a subtag), which names are synonyms of others, and which tags are rewritten
-into a longer form.
+into a longer form, and where to look for photos when no folder is given.
 The policy is applied when a tag is added or chosen as
 the new name of a tag; tags already on photos are left alone until they are edited.
 .PP
@@ -72,6 +72,25 @@ becomes the photo's year (from its date, see
 .BR qtag (1));
 it is left out when the photo has no date.
 On a selection of photos each photo gets its own year.
+.SS [places]
+Folders to look for the photos in when qtag is started without a folder, one per
+line with nothing after the
+.BR = ,
+in the order to try them.
+The first that holds a photo or video (anywhere below it) is opened; when none
+does, qtag opens the current directory.
+.B ~
+is the home folder, and a name that is not absolute is under it.
+These are read only from the user's file
+.RI ( ~/.config/qtag/qtag.cfg )
+or the one given with
+.BR \-\-config ,
+never from a library's own
+.IR qtag.cfg ,
+which is not known yet.
+Without the section, or with
+.BR \-\-no\-policy ,
+the default list below is used.
 .SS Order
 Synonyms are applied first, then the first matching rewrite rule (the most
 specific one, the longest name, wins), then the group check.
@@ -90,6 +109,23 @@ Critters = Animals
 
 [rewrite]
 Events/Christmas = Events/Holidays/Christmas/YYYY
+
+[places]
+~/Pictures/library =
+~/Pictures =
+~/Photos/library =
+~/Photos =
+~/Pics/library =
+~/Pics =
+~/Pictures/Photos =
+~/Documents/Pictures =
+~/Documents/Photos =
+~/DCIM =
+~/Dropbox/Camera Uploads =
+~/Nextcloud/Photos =
+~/Images =
+~/Camera =
+~/Phone =
 .EE
 .SH EXAMPLES
 With the defaults, on a photo dated 2026\-12\-25:
