@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=qtag
+GenericName=Photo Tagger
+Comment=View photos and videos and tag them quickly
+Exec=qtag-open %f
+Icon=qtag
+Terminal=false
+Categories=Graphics;Photography;Viewer;GTK;
+Keywords=photo;picture;tag;keyword;XMP;JPEG;video;
+MimeType=image/jpeg;image/png;image/tiff;image/gif;image/webp;video/mp4;video/quicktime;video/x-matroska;video/webm;
+StartupNotify=true
+StartupWMClass=Qtag

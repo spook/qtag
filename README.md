@@ -376,3 +376,4 @@ grid, the filter and the index.
   decoded into plain memory, so a hardware decoder (NVIDIA's) cannot leave a video without a picture.
 - 0.18.1: the grid filter has a stills / videos / both choice (`v`), which combines with the tag filter.
 - 0.18.2: the deb also recommends gstreamer1.0-plugins-base (playbin, videoconvert) and webp-pixbuf-loader (WebP images).
+- 0.18.3: menu entry (Graphics) and icon: `data/qtag.desktop`, `data/qtag.svg` and the small launcher `qtag-open`, installed by `make install` and the deb, so qtag shows in the MATE and GNOME (Ubuntu) menus and in "Open with". From the menu it opens your Pictures folder (your home folder if there is none); with a file it opens that photo's folder.

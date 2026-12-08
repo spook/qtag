@@ -103,6 +103,14 @@ for my $m (['doc/qtag.1', 'man1', 'qtag.1'], ['doc/qtag.cfg.5', 'man5', 'qtag.cf
     run('gzip', '-9n', $dest);
 }
 
+# Menu entry and icon (every freedesktop desktop: MATE, GNOME, KDE, Xfce ...).
+put('data/qtag-open',    "$stage/usr/bin/qtag-open",                              0755);
+put('data/qtag.desktop', "$stage/usr/share/applications/qtag.desktop",            0644);
+put('data/qtag.svg',     "$stage/usr/share/icons/hicolor/scalable/apps/qtag.svg", 0644);
+
+# qtag-open has no page of its own: it is described in qtag(1).
+symlink('qtag.1.gz', "$stage/usr/share/man/man1/qtag-open.1.gz") or die "symlink: $!\n";
+
 # Documentation: README, copyright, changelog.
 my $docdir = "$stage/usr/share/doc/qtag";
 put('README.md', "$docdir/README.md", 0644);

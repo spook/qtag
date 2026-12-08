@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.18.2" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.18.3" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -390,6 +390,11 @@ WebP images need webp-pixbuf-loader.
 Rotation needs
 .BR jpegtran (1)
 (package libjpeg-turbo-progs).
+.PP
+.B qtag\-open
+[\fIDIR\fR | \fIPHOTO\fR]
+starts qtag from the desktop menu and "Open with": with nothing given it opens the
+Pictures folder (the home folder if there is none).
 .SH AUTHOR
 Written by Uncle Spook.
 .SH COPYRIGHT
