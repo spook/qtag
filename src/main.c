@@ -11,6 +11,7 @@
 #include "policy.h"
 #include "retag.h"
 #include "scan.h"
+#include "state.h"
 #include "ui.h"
 #include "version.h"
 
@@ -90,6 +91,7 @@ static void usage(void) {
         "                          index file or default config); what cannot be used is dimmed\n"
         "  -k, --cache=FILE      keep the photo index in FILE instead of DIR/qtag-index.csv\n"
         "      --no-cache        do not read or write a photo index\n"
+        "      --no-state        do not remember the last photo and view (grid or photo) for next time\n"
         "  -c, --config=FILE     read the tagging policy from FILE\n"
         "      --no-policy       do not enforce the tagging policy this session\n"
         "      --check           report tags that break the tagging policy or are untidy,\n"
@@ -145,6 +147,7 @@ int main(int argc, char** argv) {
     int         only_args = 0;
     int         check     = 0;
     int         read_only = 0;
+    int         no_state  = 0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (only_args || a[0] != '-' || !a[1]) {
@@ -162,6 +165,8 @@ int main(int argc, char** argv) {
             config_opt = v;
         else if (!strcmp(a, "--no-policy"))
             no_policy = 1;
+        else if (!strcmp(a, "--no-state"))
+            no_state = 1;
         else if (!strcmp(a, "--no-cache"))
             no_cache = 1;
         else if (!strcmp(a, "--no-recurse") || !strcmp(a, "-n"))
@@ -258,9 +263,24 @@ int main(int argc, char** argv) {
         printf("split commas: %d files changed, %d errors\n", changed, bad);
         return bad ? 1 : 0;
     }
-    long start = S_ISDIR(st.st_mode) ? 0 : photolist_find(&pl, real);
+    long start      = S_ISDIR(st.st_mode) ? 0 : photolist_find(&pl, real);
+    int  start_grid = 0;
     if (start < 0)
         start = 0;
+    if (S_ISDIR(st.st_mode) && !no_state && !split && !check) { /* a folder: go back to where you were in it */
+        char* rel = NULL;
+        int   gr  = 0;
+        if (state_load(root, &rel, &gr)) {
+            char* full = g_build_filename(root, rel, NULL);
+            long  at   = photolist_find(&pl, full);
+            if (at >= 0) {
+                start      = at;
+                start_grid = gr;
+            }
+            g_free(full);
+            g_free(rel);
+        }
+    }
     char* cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-index.csv", NULL);
     g_free(real);
 
@@ -305,5 +325,5 @@ int main(int argc, char** argv) {
     gtk_init(&argc, &argv);
     if (!media_init(&argc, &argv))
         fprintf(stderr, "qtag: GStreamer did not start: videos show no picture and do not play\n");
-    return ui_run(&pl, start, cache, root, recurse, policy, cfg, read_only);
+    return ui_run(&pl, start, cache, root, recurse, policy, cfg, read_only, start_grid, !no_state);
 }

@@ -28,8 +28,8 @@ build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c src/media.c src
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/retag.c src/tagname.c src/media.c src/jpeg.c src/index.c $(GTKL) -ljpeg -lm
 
 # Unit test helper: tag names, vocabulary, tag cache file.
-build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c | build
-	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c $(GTKL)
+build/unit_test: t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c src/state.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c src/state.c $(GTKL)
 
 # Unit test helper: lossless rotation driver.
 build/orient_test: t/orient_test.c src/orient.c | build
@@ -46,6 +46,10 @@ test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test
 tidy:
 	perl tools/tidy-c.pl
 
+# RPM package (Fedora, RHEL, openSUSE): build/rpm/RPMS/ARCH/qtag-VERSION-1.ARCH.rpm; needs rpmbuild
+rpm:
+	perl tools/make-rpm.pl
+
 # Debian package: build/qtag_VERSION_ARCH.deb, dependencies found by dpkg-shlibdeps
 deb: $(BIN)
 	perl tools/make-deb.pl
@@ -54,9 +58,11 @@ install: $(BIN)
 	install -D -m 755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
 	install -D -m 644 data/qtag.desktop $(DESTDIR)$(PREFIX)/share/applications/qtag.desktop
 	install -D -m 644 data/qtag.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/qtag.svg
+	install -D -m 644 doc/qtag.1 $(DESTDIR)$(PREFIX)/share/man/man1/qtag.1
+	install -D -m 644 doc/qtag.cfg.5 $(DESTDIR)$(PREFIX)/share/man/man5/qtag.cfg.5
 
 clean:
 	rm -rf build $(BIN)
 
 -include $(OBJ:.o=.d)
-.PHONY: all test tidy deb install clean
+.PHONY: all test tidy rpm deb install clean

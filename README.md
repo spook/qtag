@@ -23,6 +23,8 @@ Debian / Ubuntu package names:
     sudo apt install libimage-exiftool-perl groff-base      # only for make test
 
 `make deb` builds `build/qtag_VERSION_ARCH.deb` (needs `dpkg-dev fakeroot`); its `Depends` are worked out from the binary by `dpkg-shlibdeps`, so `sudo apt install ./build/qtag_*.deb` pulls the libraries in, with `libjpeg-turbo-progs` and the GStreamer video plugins as recommended packages.
+
+`make rpm` builds `build/rpm/RPMS/ARCH/qtag-VERSION-1.ARCH.rpm` from `packaging/qtag.spec` (needs `rpmbuild`). The one spec serves Fedora / RHEL and openSUSE (it tests `suse_version` for the package names); build on the system you are building for. Not yet built or tried on either.
     make
     make test
 
@@ -379,3 +381,5 @@ grid, the filter and the index.
 - 0.18.3: menu entry (Graphics) and icon: `data/qtag.desktop` and `data/qtag.svg`, installed by `make install` and the deb, so qtag shows in the MATE and GNOME (Ubuntu) menus and in "Open with".
 - 0.19.0: started without a folder, qtag opens the first of `~/Pictures/library`, `~/Pictures`, `~/Photos/library`, `~/Photos`, `~/Pics/library`, `~/Pics` and nine more (`~/Pictures/Photos`, `~/Documents/Pictures`, `~/Documents/Photos`, `~/DCIM`, `~/Dropbox/Camera Uploads`, `~/Nextcloud/Photos`, `~/Images`, `~/Camera`, `~/Phone`) that has photos or videos (else the current directory). The list is the `[places]` section of `~/.config/qtag/qtag.cfg` (or the `--config` file); without the section the built-in list is used. To browse the current directory, run `qtag .`.
 - 0.19.1: nine more default places (listed above), after your six.
+- 0.20.0: qtag remembers, per library, the last photo and whether the grid or the single view was showing, in `~/.local/state/qtag/state.ini` (`$XDG_STATE_HOME`). The next start in that folder goes back there; a photo named on the command line opens in the single view. Written every few seconds when it changes and on quit; not with `-r` or `--no-state`.
+- 0.20.0 also adds `make rpm` (`packaging/qtag.spec`, `tools/make-rpm.pl`) and installs the man pages with `make install`.

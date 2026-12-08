@@ -21,6 +21,7 @@
 #include "orient.h"
 #include "player.h"
 #include "retag.h"
+#include "state.h"
 #include "tagname.h"
 #include "thumbs.h"
 #include "version.h"
@@ -80,9 +81,13 @@ typedef struct {
     PhotoList*  pl;
     long        cur;
     Cache*      cache;
-    const char* cache_path; /* index file, or NULL */
-    Policy*     policy;     /* tagging policy, NULL when off */
-    gboolean    read_only;  /* -r: a viewer only; nothing is ever written */
+    const char* cache_path;  /* index file, or NULL */
+    Policy*     policy;      /* tagging policy, NULL when off */
+    gboolean    read_only;   /* -r: a viewer only; nothing is ever written */
+    gboolean    start_grid;  /* begin in the grid */
+    gboolean    save_state;  /* remember the last photo and view (never in read-only) */
+    char*       state_photo; /* what was last written to the state file: the photo (relative) ... */
+    gboolean    state_grid;  /* ... and whether the grid was showing */
     const char* policy_path;
     const char* root; /* the browsed directory */
     size_t      rootlen;
@@ -5321,10 +5326,31 @@ static void queue_ui(void) {
     }
 }
 
+/* Write the state file if the photo or the view changed since it was last written. */
+static void state_remember(void) {
+    if (!A.save_state || A.read_only || A.cur < 0 || A.cur >= (long)A.pl->n)
+        return;
+    const char* p   = A.pl->paths[A.cur];
+    const char* rel = !strncmp(p, A.root, A.rootlen) && p[A.rootlen] == '/' ? p + A.rootlen + 1 : NULL;
+    if (!rel || (A.state_photo && !strcmp(A.state_photo, rel) && A.state_grid == A.grid_mode))
+        return;
+    state_save(A.root, rel, A.grid_mode);
+    g_free(A.state_photo);
+    A.state_photo = g_strdup(rel);
+    A.state_grid  = A.grid_mode;
+}
+
+/* Every few seconds: remember where you are, so a crash or a kill loses little. */
+static gboolean state_tick(gpointer d) {
+    state_remember();
+    return G_SOURCE_CONTINUE;
+}
+
 /* Stop background work, save the cache, leave. */
 static void do_quit(void) {
     player_stop(A.player);
     flush();
+    state_remember();
     g_atomic_int_set(&A.scan_cancel, 1);
     if (A.scan_thr) {
         g_thread_join(A.scan_thr);
@@ -5534,6 +5560,8 @@ static gboolean first_show(gpointer start) {
         return G_SOURCE_CONTINUE;
     gtk_widget_grab_focus(A.canvas);
     show_photo(GPOINTER_TO_SIZE(start));
+    if (A.start_grid)
+        set_grid_mode(TRUE);
     return G_SOURCE_REMOVE;
 }
 
@@ -5666,9 +5694,13 @@ int ui_run(PhotoList*  pl,
            int         recurse,
            Policy*     policy,
            const char* policy_path,
-           int         read_only) {
+           int         read_only,
+           int         start_grid,
+           int         save_state) {
     memset(&A, 0, sizeof A);
     A.read_only   = read_only;
+    A.start_grid  = start_grid;
+    A.save_state  = save_state && !read_only;
     A.pl          = pl;
     A.cur         = -1;
     A.cache_path  = cache_path;
@@ -6160,6 +6192,8 @@ int ui_run(PhotoList*  pl,
     else
         status("tagging policy off (--no-policy)");
     g_idle_add(first_show, GSIZE_TO_POINTER(start));
+    if (A.save_state)
+        g_timeout_add_seconds(5, state_tick, NULL);
     A.scan_thr = g_thread_new("scan", scan_thread, NULL);
     g_timeout_add(250, tick, NULL);
     g_unix_signal_add(SIGHUP, on_signal, GINT_TO_POINTER(SIGHUP));

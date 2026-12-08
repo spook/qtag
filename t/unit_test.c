@@ -1,6 +1,7 @@
 /* unit_test.c: tagname, vocab and tagfile tests (no GUI). */
 #define _GNU_SOURCE
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -8,6 +9,7 @@
 #include "../src/index.h"
 #include "../src/layout.h"
 #include "../src/policy.h"
+#include "../src/state.h"
 #include "../src/tagfile.h"
 #include "../src/tagname.h"
 #include "../src/vocab.h"
@@ -258,6 +260,29 @@ int main(void) {
         g_ptr_array_free(rows, TRUE);
         unlink(ipath);
         ok(index_load("/nonexistent/qtag-index.csv", NULL) == NULL, "missing index file");
+    }
+
+    /* remembered view */
+    {
+        char* tmp = g_dir_make_tmp("qtag-state-XXXXXX", NULL);
+        g_setenv("XDG_STATE_HOME", tmp, TRUE);
+        char* ph = NULL;
+        int   gr = 7;
+        ok(!state_load("/lib/a", &ph, &gr), "nothing remembered yet");
+        state_save("/lib/a", "2019/img 01.jpg", 1);
+        state_save("/lib/b", "x.jpg", 0);
+        ok(state_load("/lib/a", &ph, &gr) && !strcmp(ph, "2019/img 01.jpg") && gr == 1, "library a remembered");
+        g_free(ph);
+        ok(state_load("/lib/b", &ph, &gr) && !strcmp(ph, "x.jpg") && gr == 0, "library b kept beside it");
+        g_free(ph);
+        char* sp = state_path();
+        g_remove(sp);
+        g_free(sp);
+        char* sd = g_build_filename(tmp, "qtag", NULL);
+        g_rmdir(sd);
+        g_rmdir(tmp);
+        g_free(sd);
+        g_free(tmp);
     }
 
     /* tagging policy */

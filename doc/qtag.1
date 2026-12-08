@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.19.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.20.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -82,6 +82,10 @@ instead of
 .TP
 .B \-\-no\-cache
 Do not read or write a photo index; every photo is read at startup.
+.TP
+.B \-\-no\-state
+Do not remember the last photo and view for next time (see
+.BR FILES ).
 .TP
 .BR \-c ", " \-\-config =\fIFILE\fR
 Read the tagging policy from
@@ -349,6 +353,20 @@ Lines starting with # are comments; fields are quoted only when they contain a c
 The file is saved when the scan finishes and on quit.
 It can be deleted at any time; the next start reads every photo again.
 .RE
+.TP
+.I ~/.local/state/qtag/state.ini
+What qtag remembers: for each library, the photo you were on and whether the grid or
+the single photo was showing (\fBphoto\fR and \fBgrid\fR under a section named
+after the library's folder).
+The next start in that library goes back there; a photo given on the command line
+opens in the single view instead.
+Written a few seconds after a change and on quit; not written with
+.B \-r
+or
+.BR \-\-no\-state .
+It is under
+.B $XDG_STATE_HOME
+if that is set.
 .TP
 .IR DIR /qtag.cfg
 The tagging policy for this library, if present; see
