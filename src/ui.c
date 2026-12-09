@@ -210,6 +210,8 @@ typedef struct {
     long           anchor;
     guint          coll_timer; /* deferred "click on a member collapses the set" */
     gint           sel_gen;    /* bumps whenever the selection changes */
+    gboolean       date_gen_set;
+    guint64        date_sig; /* the selection a date being typed for a set belongs to (see sel_signature) */
     guint          info_timer;
     SetInfo*       sinfo;     /* tag counts over the selection, when ready */
     gint           info_done; /* photos read so far */
@@ -1766,12 +1768,14 @@ static void refresh_tag_ui(void) {
     if (A.date_entry) {
         gtk_widget_set_sensitive(A.date_entry, !(A.read_only && sm));
         gtk_widget_set_sensitive(A.comment_view, !sm);
-        gtk_widget_set_tooltip_text(A.date_entry,
-                                    sm ? "Set the date of every selected photo: type it and press Enter. A part you "
-                                         "type replaces that part, a part you leave out stays: 2007 keeps month and "
-                                         "day, 2007-06 keeps the day, 2007-06-15 replaces all, 00 clears a part "
-                                         "(2007-00-00 leaves just the year)"
-                                       : "YYYY, YYYY-MM or YYYY-MM-DD, with an optional time (HH:MM[:SS])");
+        gtk_entry_set_placeholder_text(GTK_ENTRY(A.date_entry), sm ? "date for all (Enter or Tab)" : "YYYY-MM-DD");
+        gtk_widget_set_tooltip_text(
+            A.date_entry,
+            sm ? "Set the date of every selected photo: type it and press Enter or Tab. A part you "
+                 "type replaces that part, a part you leave out stays: 2007 keeps month and "
+                 "day, 2007-06 keeps the day, 2007-06-15 replaces all, 00 clears a part "
+                 "(2007-00-00 leaves just the year)"
+               : "YYYY, YYYY-MM or YYYY-MM-DD, with an optional time (HH:MM[:SS])");
     }
     layout_chips();
     sync_sug();
@@ -2119,6 +2123,15 @@ static void load_meta(long idx) {
     xmp_meta_clear(&m);
 }
 
+/* A number that is the same for the same set of selected photos (and different, in practice, for another set). */
+static guint64 sel_signature(void) {
+    guint64 h = 1469598103934665603ULL ^ (guint64)A.sel_n;
+    for (size_t i = 0; i < A.pl->n; i++)
+        if (A.sel[i])
+            h = (h ^ (guint64)(i + 1)) * 1099511628211ULL;
+    return h;
+}
+
 /* Date or comment edited. */
 static void on_meta_changed(GtkEditable* e, gpointer d) {
     if (A.meta_updating)
@@ -2127,6 +2140,10 @@ static void on_meta_changed(GtkEditable* e, gpointer d) {
     char* n = set_mode() ? (*t ? date_merge(t, "2000-01-01") : g_strdup("")) : *t ? date_normalize(t) : g_strdup("");
     if (!set_mode())
         A.meta_dirty = TRUE; /* with a set selected the box is typed into, not loaded from a photo */
+    else if (!A.date_gen_set) {
+        A.date_sig     = sel_signature();
+        A.date_gen_set = TRUE;
+    }
     GtkStyleContext* sc = gtk_widget_get_style_context(A.date_entry);
     if (n)
         gtk_style_context_remove_class(sc, "bad");
@@ -2144,6 +2161,7 @@ static void on_comment_changed(GtkTextBuffer* b, gpointer d) {
 /* Set the date of every selected photo, in the background: the parts typed replace the photo's, the parts left out
  * stay (date_merge). */
 static void set_date_apply(const char* text) {
+    A.date_gen_set = FALSE;
     if (ro_refuse())
         return;
     char* typed = g_strstrip(g_strdup(text));
@@ -2171,6 +2189,26 @@ static void set_date_apply(const char* text) {
     j->desc  = g_strdup_printf("set the date of %ld photos to %s", j->total, typed);
     gtk_entry_set_text(GTK_ENTRY(A.date_entry), "");
     queue_add(j);
+}
+
+/* Leaving the date box with a date typed for a set (Tab or a click elsewhere) applies it, as Enter does, unless the
+ * selection changed since it was typed. */
+static gboolean on_date_focus_out(GtkWidget* w, GdkEvent* ev, gpointer d) {
+    if (!set_mode() || !A.date_gen_set)
+        return FALSE;
+    const char* t = gtk_entry_get_text(GTK_ENTRY(w));
+    if (!*t) {
+        A.date_gen_set = FALSE;
+    }
+    else if (A.date_sig != sel_signature()) {
+        A.date_gen_set = FALSE;
+        gtk_entry_set_text(GTK_ENTRY(w), "");
+        status("date not applied: the selection changed after it was typed (type it again, then Enter)");
+    }
+    else {
+        set_date_apply(t);
+    }
+    return FALSE;
 }
 
 /* Enter in the date box: tidy it and return to the photo (with a set selected: set the date on all of them). */
@@ -7218,6 +7256,7 @@ int ui_run(PhotoList*  pl,
     gtk_widget_set_valign(A.date_entry, GTK_ALIGN_CENTER);
     g_signal_connect(A.date_entry, "changed", G_CALLBACK(on_meta_changed), NULL);
     g_signal_connect(A.date_entry, "activate", G_CALLBACK(on_date_activate), NULL);
+    g_signal_connect(A.date_entry, "focus-out-event", G_CALLBACK(on_date_focus_out), NULL);
     gtk_box_pack_start(GTK_BOX(drow), A.date_entry, FALSE, FALSE, 0);
     GtkWidget* syncs = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     A.chk_name       = nofocus(gtk_check_button_new_with_label("keep filename in sync with date"));

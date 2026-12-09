@@ -484,7 +484,7 @@ A rating as simple as it gets: liked, disliked, or neither.
 ## v0.25: set the date of a whole selection
 
 With two or more photos selected in the grid the Date box is live again (it was dimmed): type a date and press
-Enter. It applies to every selected photo as a queued background job, and then renames and moves the photos to
+Enter or Tab (or click elsewhere, as long as the selected photos are the same). It applies to every selected photo as a queued background job, and then renames and moves the photos to
 match (the two check boxes, as for one photo). The box keeps its text empty while a set is selected.
 
 What you type replaces only the parts you type; a part you leave out stays as each photo has it (its Date field,
