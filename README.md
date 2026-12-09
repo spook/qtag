@@ -86,7 +86,7 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
   - `+ (3/7)` chip / `◐` suggestion = only some have it; click adds it to the rest.
   - The add box adds to every selected photo. Right-click: Edit everywhere, Add to all,
     Remove from all.
-  - Date and comment editing is off while a set is selected.
+  - Comment editing is off while a set is selected. The Date box sets the date of every selected photo, see v0.25.
 - Editing a parent tag (right-click a tag or a group header > Edit) renames it and every tag
   beneath it in the hierarchy, in every photo.
 
@@ -480,3 +480,25 @@ A rating as simple as it gets: liked, disliked, or neither.
 - **`--reindex[=auto|all]`:** brings the index file up to date without a window, for batch jobs. `auto` (also
   plain `--reindex`) reads only photos that changed; `all` (or `force`) reads every photo again. The value must be
   attached with `=`. Prints a summary; exit status 1 if the file cannot be written. Not with `-r` or `--no-cache`.
+
+## v0.25: set the date of a whole selection
+
+With two or more photos selected in the grid the Date box is live again (it was dimmed): type a date and press
+Enter. It applies to every selected photo as a queued background job, and then renames and moves the photos to
+match (the two check boxes, as for one photo). The box keeps its text empty while a set is selected.
+
+What you type replaces only the parts you type; a part you leave out stays as each photo has it (its Date field,
+else its camera date):
+
+| typed | each photo's date becomes |
+|---|---|
+| `2007` | year 2007; its month, day and time stay |
+| `2007-06` | year 2007, month June; its day and time stay |
+| `2007-06-15` | exactly that day (time dropped unless typed) |
+| `2007-06-00` | June 2007, day unknown |
+| `2007-00-00` (or `2007-00`) | the year only |
+| `2007-06-15 08:30` | that day and time |
+
+A kept day that does not exist in the new month (31 kept into June) is not changed and is counted as failed. The
+`TODO/Fix Dates` tag, or any other, is left alone. Comments, tags and ratings are not touched. Photos whose name
+does not fit the `[naming]` pattern, or whose new name is taken, keep their name; the status bar says how many.

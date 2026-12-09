@@ -188,3 +188,94 @@ const char* tag_under(const char* t, const char* parent) {
     }
     return NULL;
 }
+
+/* A date taken apart; -1 for a part that is not there (as opposed to 0: unknown, written 00). */
+typedef struct {
+    int y;
+    int mo;
+    int d;
+    int hh;
+    int mi;
+    int ss;
+} DateParts;
+
+/* Take YYYY[-MM[-DD[ THH:MM[:SS]]]] apart (00 allowed for a month or day); 0 if it is not that. */
+static int date_parts(const char* raw, DateParts* o) {
+    char*       t  = g_strstrip(g_strdup(raw ? raw : ""));
+    const char* p  = t;
+    int         ok = 0;
+    o->y = o->mo = o->d = o->hh = o->mi = o->ss = -1;
+    if (num(&p, 4, &o->y) != 4 || o->y < 1000 || o->y > 2999)
+        goto done;
+    if (*p && strchr("-/:.", *p)) {
+        p++;
+        if (!num(&p, 2, &o->mo) || o->mo > 12)
+            goto done;
+        if (*p && strchr("-/:.", *p)) {
+            p++;
+            if (!num(&p, 2, &o->d) || o->d > 31 || (o->d && !o->mo) || (o->d && !g_date_valid_dmy(o->d, o->mo, o->y)))
+                goto done;
+            while (*p == ' ' || *p == 'T')
+                p++;
+            if (*p) {
+                if (!o->d || !num(&p, 2, &o->hh) || o->hh > 23 || *p != ':')
+                    goto done;
+                p++;
+                if (!num(&p, 2, &o->mi) || o->mi > 59)
+                    goto done;
+                if (*p == ':') {
+                    p++;
+                    if (!num(&p, 2, &o->ss) || o->ss > 59)
+                        goto done;
+                }
+            }
+        }
+    }
+    ok = !*p;
+done:
+    g_free(t);
+    return ok;
+}
+
+/* Typed parts replace the date's parts; the parts not typed stay. See tagname.h. */
+char* date_merge(const char* typed, const char* current) {
+    DateParts t;
+    DateParts c;
+    if (!date_parts(typed, &t))
+        return NULL;
+    if (!current || !date_parts(current, &c))
+        c.y = c.mo = c.d = c.hh = c.mi = c.ss = -1;
+    DateParts r;
+    r.y  = t.y;
+    r.mo = t.mo >= 0 ? t.mo : c.mo >= 0 ? c.mo : 0;
+    r.d  = t.d >= 0 ? t.d : (t.mo == 0 ? 0 : c.d >= 0 ? c.d : 0); /* month forced unknown: no day either */
+    if (!r.mo)
+        r.d = 0;
+    if (r.d && !g_date_valid_dmy(r.d, r.mo, r.y))
+        return NULL; /* the kept day does not exist in the new month */
+    r.hh = -1;
+    r.mi = r.ss = 0;
+    if (r.d) {
+        if (t.hh >= 0) {
+            r.hh = t.hh;
+            r.mi = t.mi;
+            r.ss = t.ss;
+        }
+        else if (t.d < 0 && c.hh >= 0) { /* the day stays, so does its time */
+            r.hh = c.hh;
+            r.mi = c.mi;
+            r.ss = c.ss;
+        }
+    }
+    GString* g = g_string_new(NULL);
+    g_string_printf(g, "%04d", r.y);
+    if (r.mo)
+        g_string_append_printf(g, "-%02d", r.mo);
+    if (r.d)
+        g_string_append_printf(g, "-%02d", r.d);
+    if (r.hh >= 0)
+        g_string_append_printf(g, "T%02d:%02d", r.hh, r.mi);
+    if (r.hh >= 0 && r.ss >= 0)
+        g_string_append_printf(g, ":%02d", r.ss);
+    return g_string_free(g, FALSE);
+}

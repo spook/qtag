@@ -1,6 +1,6 @@
 # qtag.spec: RPM for Fedora, RHEL and derivatives, and for openSUSE / SUSE. Built by tools/make-rpm.pl (make rpm).
 # The version comes from src/version.h through --define "qtag_version X".
-%{!?qtag_version: %global qtag_version 0.24.0}
+%{!?qtag_version: %global qtag_version 0.25.0}
 
 Name:           qtag
 Version:        %{qtag_version}

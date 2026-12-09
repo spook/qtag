@@ -45,7 +45,7 @@ typedef struct {
 } RenameRec;
 
 /* A queued operation. */
-enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE };
+enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE, JOB_DATE };
 typedef struct Job {
     int kind;
     /* rename */
@@ -61,6 +61,7 @@ typedef struct Job {
     guint8*    conv;    /* move: 1 where the photo is converted to JPEG (NULL: none) */
     int        rate;    /* rating job: the xmp:Rating to write (0 removes it) */
     int        dir;     /* rotate job: +1 right, -1 left */
+    char*      typed;   /* date job: the date as typed; its parts replace the photos' (date_merge) */
     gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
     char*      first_err;
     long       total;
@@ -88,14 +89,15 @@ typedef struct {
     PhotoList*  pl;
     long        cur;
     Cache*      cache;
-    const char* cache_path;  /* index file, or NULL */
-    Policy*     policy;      /* tagging policy, NULL when off */
-    gboolean    read_only;   /* -r: a viewer only; nothing is ever written */
-    gboolean    start_grid;  /* begin in the grid */
-    gboolean    save_state;  /* remember the last photo and view (never in read-only) */
-    char*       state_photo; /* what was last written to the state file: the photo (relative) ... */
-    gboolean    state_grid;  /* ... and whether the grid was showing */
-    int         state_gsize; /* the grid thumbnail size last written to the state file */
+    const char* cache_path;     /* index file, or NULL */
+    Policy*     policy;         /* tagging policy, NULL when off */
+    gboolean    read_only;      /* -r: a viewer only; nothing is ever written */
+    gboolean    start_grid;     /* begin in the grid */
+    gboolean    save_state;     /* remember the last photo and view (never in read-only) */
+    char*       state_photo;    /* what was last written to the state file: the photo (relative) ... */
+    gboolean    state_grid;     /* ... and whether the grid was showing */
+    gboolean    set_date_shown; /* the date box is empty and sets the date of every selected photo */
+    int         state_gsize;    /* the grid thumbnail size last written to the state file */
     const char* policy_path;
     Naming*     naming;      /* the file naming pattern ([naming]); NULL when its config was wrong */
     const char* cfg_warning; /* config problems, shown once the window is up */
@@ -580,6 +582,18 @@ static void selection_changed(void) {
     update_name_label();
     if (A.grid_area)
         gtk_widget_queue_draw(A.grid_area);
+    if (A.date_entry &&
+        set_mode() != A.set_date_shown) { /* the date box is for typing a date for all, or shows one photo's */
+        A.set_date_shown = set_mode();
+        if (!A.meta_dirty) { /* an edit still waiting to be saved keeps its text */
+            A.meta_updating = TRUE;
+            if (A.set_date_shown)
+                gtk_entry_set_text(GTK_ENTRY(A.date_entry), "");
+            A.meta_updating = FALSE;
+            if (!A.set_date_shown && A.cur >= 0)
+                load_meta(A.cur);
+        }
+    }
     refresh_tag_ui();
     if (set_mode())
         A.info_timer = g_timeout_add(120, info_timer_cb, NULL);
@@ -1750,8 +1764,14 @@ static void refresh_tag_ui(void) {
         g_free(h);
     }
     if (A.date_entry) {
-        gtk_widget_set_sensitive(A.date_entry, !sm);
+        gtk_widget_set_sensitive(A.date_entry, !(A.read_only && sm));
         gtk_widget_set_sensitive(A.comment_view, !sm);
+        gtk_widget_set_tooltip_text(A.date_entry,
+                                    sm ? "Set the date of every selected photo: type it and press Enter. A part you "
+                                         "type replaces that part, a part you leave out stays: 2007 keeps month and "
+                                         "day, 2007-06 keeps the day, 2007-06-15 replaces all, 00 clears a part "
+                                         "(2007-00-00 leaves just the year)"
+                                       : "YYYY, YYYY-MM or YYYY-MM-DD, with an optional time (HH:MM[:SS])");
     }
     layout_chips();
     sync_sug();
@@ -2103,9 +2123,10 @@ static void load_meta(long idx) {
 static void on_meta_changed(GtkEditable* e, gpointer d) {
     if (A.meta_updating)
         return;
-    A.meta_dirty        = TRUE;
-    const char*      t  = gtk_entry_get_text(GTK_ENTRY(A.date_entry));
-    char*            n  = *t ? date_normalize(t) : g_strdup("");
+    const char* t = gtk_entry_get_text(GTK_ENTRY(A.date_entry));
+    char* n = set_mode() ? (*t ? date_merge(t, "2000-01-01") : g_strdup("")) : *t ? date_normalize(t) : g_strdup("");
+    if (!set_mode())
+        A.meta_dirty = TRUE; /* with a set selected the box is typed into, not loaded from a photo */
     GtkStyleContext* sc = gtk_widget_get_style_context(A.date_entry);
     if (n)
         gtk_style_context_remove_class(sc, "bad");
@@ -2120,10 +2141,46 @@ static void on_comment_changed(GtkTextBuffer* b, gpointer d) {
         A.meta_dirty = TRUE;
 }
 
-/* Enter in the date box: tidy it and return to the photo. */
+/* Set the date of every selected photo, in the background: the parts typed replace the photo's, the parts left out
+ * stay (date_merge). */
+static void set_date_apply(const char* text) {
+    if (ro_refuse())
+        return;
+    char* typed = g_strstrip(g_strdup(text));
+    if (!*typed) {
+        g_free(typed);
+        return;
+    }
+    char* ok = date_merge(typed, "2000-01-01");
+    if (!ok) {
+        status("date \"%s\" not valid: use YYYY, YYYY-MM or YYYY-MM-DD, 00 clears a part (time optional)", typed);
+        g_free(typed);
+        return;
+    }
+    g_free(ok);
+    flush();
+    Job* j   = g_new0(Job, 1);
+    j->kind  = JOB_DATE;
+    j->typed = typed;
+    j->paths = g_ptr_array_new_with_free_func(g_free);
+    for (size_t i = 0; i < A.pl->n; i++)
+        if (A.sel[i])
+            g_ptr_array_add(j->paths, g_strdup(A.pl->paths[i]));
+    j->total = j->paths->len;
+    j->ok    = g_malloc0(j->total + 1);
+    j->desc  = g_strdup_printf("set the date of %ld photos to %s", j->total, typed);
+    gtk_entry_set_text(GTK_ENTRY(A.date_entry), "");
+    queue_add(j);
+}
+
+/* Enter in the date box: tidy it and return to the photo (with a set selected: set the date on all of them). */
 static void on_date_activate(GtkEntry* e, gpointer d) {
     const char* t = gtk_entry_get_text(e);
-    char*       n = *t ? date_normalize(t) : NULL;
+    if (set_mode()) {
+        set_date_apply(t);
+        return;
+    }
+    char* n = *t ? date_normalize(t) : NULL;
     if (n) {
         gtk_entry_set_text(e, n);
         gtk_widget_grab_focus(A.canvas);
@@ -5779,6 +5836,34 @@ static gpointer job_thread(gpointer p) {
             rc = retag_file(path, j->old, j->new_name, err, sizeof err);
             g_mutex_unlock(&write_lock);
         }
+        else if (j->kind == JOB_DATE) {
+            const char* now = moved_to(path);
+            char*       cur = info_date(path);
+            char*       nd  = date_merge(j->typed, cur);
+            XmpMeta     m   = {0};
+            if (!nd) {
+                snprintf(err, sizeof err, "the day does not fit the new month");
+                rc = -1;
+            }
+            else if (cur && !strcmp(cur, nd)) {
+                rc = 0;
+            }
+            else if (xmp_read_meta(now, &m) != 0) {
+                snprintf(err, sizeof err, "cannot read the file");
+                rc = -1;
+            }
+            else {
+                g_mutex_lock(&write_lock);
+                rc =
+                    xmp_write_rated(now, NULL, -1, m.comment, nd, TRUE, XMP_RATING_KEEP, err, sizeof err) == 0 ? 1 : -1;
+                g_mutex_unlock(&write_lock);
+                if (rc > 0)
+                    j->ok[k] = 1;
+            }
+            xmp_meta_clear(&m);
+            g_free(cur);
+            g_free(nd);
+        }
         else if (j->kind == JOB_ROTATE) {
             const char* now = moved_to(path);
             if (media_kind(now) != MEDIA_JPEG) {
@@ -5847,6 +5932,7 @@ static gpointer job_thread(gpointer p) {
 static void job_free(Job* j) {
     g_free(j->old);
     g_free(j->new_name);
+    g_free(j->typed);
     g_free(j->desc);
     g_free(j->ok);
     g_free(j->first_err);
@@ -5863,6 +5949,66 @@ static void job_free(Job* j) {
         info_free(j->infos[k]);
     g_free(j->infos);
     g_free(j);
+}
+
+/* A date job is done: say how it went, redraw the date groups, and rename and move the photos to match (the two check
+ * boxes), leaving alone the ones that do not fit the pattern or whose new name is taken. */
+static void date_finish(Job* j) {
+    A.lay_ok = FALSE;
+    lay_invalidate();
+    GPtrArray* f    = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray* t    = g_ptr_array_new_with_free_func(g_free);
+    int        left = 0;
+    gboolean   ud   = !A.read_only && A.naming && naming_on(A.naming) && naming_dir_dated(A.naming) &&
+                  gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(A.chk_dir));
+    gboolean uf = !A.read_only && A.naming && naming_on(A.naming) && naming_file_dated(A.naming) &&
+                  gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(A.chk_name));
+    for (guint k = 0; (ud || uf) && k < j->paths->len; k++) {
+        if (!j->ok[k])
+            continue;
+        const char* path = j->paths->pdata[k];
+        const char* rel  = relpath(path);
+        if (rel == path)
+            continue;
+        char*     date = info_date(path);
+        char*     to   = NULL;
+        char*     why  = NULL;
+        NameCheck st   = naming_check(A.naming, rel, date, TRUE, ud, uf, NULL, &to, &why);
+        if (st == NC_FIX) {
+            char* abs = g_build_filename(A.root, to, NULL);
+            if (g_file_test(abs, G_FILE_TEST_EXISTS)) {
+                left++;
+                g_free(abs);
+            }
+            else {
+                g_ptr_array_add(f, g_strdup(path));
+                g_ptr_array_add(t, abs);
+            }
+        }
+        else if (st == NC_UNKNOWN || st == NC_CONFLICT) {
+            left++;
+        }
+        g_free(date);
+        g_free(to);
+        g_free(why);
+    }
+    char* msg = g_strdup_printf("date set on %d of %ld photos", j->changed, j->total);
+    if (j->failed)
+        status("%s, %d FAILED (the kept day does not fit the new month, or the file cannot be written)",
+               msg,
+               j->failed);
+    else if (f->len || left)
+        status("%s; %u to rename or move, %d left where they are", msg, f->len, left);
+    else
+        status("%s", msg);
+    g_free(msg);
+    if (f->len)
+        queue_move(f, t, NULL);
+    else {
+        g_ptr_array_free(f, TRUE);
+        g_ptr_array_free(t, TRUE);
+    }
+    gtk_widget_queue_draw(A.grid_area);
 }
 
 /* Collect the job thread and drop the job. */
@@ -5882,6 +6028,9 @@ static void job_finish(void) {
     }
     else if (j->kind == JOB_MOVE) {
         move_finish(j);
+    }
+    else if (j->kind == JOB_DATE) {
+        date_finish(j);
     }
     else if (j->kind == JOB_ROTATE) {
         if (j->failed)

@@ -27,6 +27,15 @@ const char* tag_under(const char* t, const char* parent);
  * separators); NULL if it is not a plausible date. g_free the result. */
 char* date_normalize(const char* raw);
 
+/*
+ * Set part of a date. typed is YYYY[-MM[-DD[ HH:MM[:SS]]]] with 00 allowed for the month or the day; current is the
+ * photo's date (may be NULL or ""). A part that is typed replaces that part; a part that is left out stays as it
+ * is: "2007" keeps month and day, "2007-06" keeps the day, "2007-06-15" replaces all. 00 forces the part to unknown:
+ * "2007-00-00" gives "2007", "2007-06-00" gives "2007-06". The time stays when the day does, unless a time is typed.
+ * NULL when typed is not a date, or the kept day does not exist in the new month (31 kept into June). g_free it.
+ */
+char* date_merge(const char* typed, const char* current);
+
 /* Split tags that contain commas into separate tags, in place (dedupes). 1 if changed. */
 int tags_split_commas(GPtrArray* tags);
 
