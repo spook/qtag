@@ -58,6 +58,7 @@ typedef struct Job {
     GPtrArray* removes;
     guint8*    ok;      /* delete: which files went to the Trash; move: which were moved */
     GPtrArray* targets; /* move: where each of paths goes */
+    guint8*    conv;    /* move: 1 where the photo is converted to JPEG (NULL: none) */
     gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
     char*      first_err;
     long       total;
@@ -97,7 +98,7 @@ typedef struct {
     const char* cfg_warning; /* config problems, shown once the window is up */
     const char* root;        /* the browsed directory */
     size_t      rootlen;
-    gboolean    recurse;
+    gboolean    whole;     /* the session holds the whole library (not some files or folders of it) */
     GHashTable* irows;     /* rows loaded from the index file (read only after startup) */
     gint        scan_read; /* photos the scan had to read (index line missing or out of date) */
 
@@ -136,6 +137,7 @@ typedef struct {
     GtkListStore*  tools_store;
     GtkWidget*     tools_sum;
     GtkWidget*     tools_fix;
+    GtkWidget*     tools_conv;
     GtkWidget*     comment_view;
     GtkWidget*     lbl_taken;
     GtkWidget*     btn_path;
@@ -4900,9 +4902,14 @@ static IndexRow* row_copy(const IndexRow* s) {
     return r;
 }
 
-/* Write the index file: every photo we know (lines not re-checked yet are kept as loaded). Browsing with
- * --no-recurse keeps the lines for photos in subdirectories, so the next full run does not have to read them.
- * Main thread only. */
+/* Index rows in natural path order. */
+static int row_order(gconstpointer a, gconstpointer b) {
+    return strverscmp((*(IndexRow* const*)a)->path, (*(IndexRow* const*)b)->path);
+}
+
+/* Write the index file: every photo we know (lines not re-checked yet are kept as loaded). A session over part of
+ * the library (some files or folders, or --no-recurse) keeps the lines of the rest whose files still exist, so the
+ * next full run does not have to read them. Main thread only. */
 static void save_cache_ui(void) {
     if (!A.cache_path || A.read_only)
         return;
@@ -4920,14 +4927,20 @@ static void save_cache_ui(void) {
         g_hash_table_add(seen, (gpointer)rel);
     }
     g_mutex_unlock(&A.info_lock);
-    if (!A.recurse && A.irows) {
+    if (!A.whole && A.irows) {
         GHashTableIter it;
         gpointer       k;
         gpointer       v;
         g_hash_table_iter_init(&it, A.irows);
-        while (g_hash_table_iter_next(&it, &k, &v))
-            if (strchr(k, '/') && !g_hash_table_contains(seen, k))
+        while (g_hash_table_iter_next(&it, &k, &v)) {
+            if (g_hash_table_contains(seen, k))
+                continue;
+            char* full = g_build_filename(A.root, k, NULL);
+            if (g_file_test(full, G_FILE_TEST_EXISTS))
                 g_ptr_array_add(rows, row_copy(v));
+            g_free(full);
+        }
+        g_ptr_array_sort(rows, row_order);
     }
     char err[160] = "";
     if (index_save(A.cache_path, rows, err, sizeof err) != 0)
@@ -4987,7 +5000,9 @@ static gpointer move_thread(gpointer p) {
         const char* to       = j->targets->pdata[k];
         g_mutex_lock(&write_lock);
         char* from = g_strdup(moved_to(j->paths->pdata[k])); /* an earlier move may have taken it already */
-        int   rc   = pathfix_move(A.root, from, to, err, sizeof err);
+        int   rc   = j->conv && j->conv[k]
+                         ? pathfix_convert(A.root, from, to, naming_jpeg_quality(A.naming), err, sizeof err)
+                         : pathfix_move(A.root, from, to, err, sizeof err);
         if (rc == 0) {
             g_hash_table_remove(moved, to); /* a real file again */
             g_hash_table_replace(moved, g_strdup(from), g_strdup(to));
@@ -5123,12 +5138,14 @@ static void move_finish(Job* j) {
         status("%d photos renamed or moved", j->changed);
 }
 
-/* Queue moving photos (absolute paths; the arrays are taken). */
-static void queue_move(GPtrArray* from, GPtrArray* to) {
+/* Queue moving photos (absolute paths; the arrays are taken). conv (may be NULL; taken): 1 where the photo is
+ * converted to JPEG rather than moved. */
+static void queue_move(GPtrArray* from, GPtrArray* to, guint8* conv) {
     Job* j     = g_new0(Job, 1);
     j->kind    = JOB_MOVE;
     j->paths   = from;
     j->targets = to;
+    j->conv    = conv;
     j->total   = from->len;
     j->ok      = g_malloc0(j->total + 1);
     j->infos   = g_new0(gpointer, j->total + 1);
@@ -5164,7 +5181,7 @@ static void name_sync(long idx, gboolean typed) {
     char*     date = info_date(path);
     char*     to   = NULL;
     char*     why  = NULL;
-    NameCheck st   = naming_check(A.naming, rel, date, typed, ud, uf, &to, &why);
+    NameCheck st   = naming_check(A.naming, rel, date, typed, ud, uf, NULL, &to, &why);
     if (st == NC_UNKNOWN)
         status("date saved; \"%s\" does not fit the naming pattern, so it keeps its name", rel);
     else if (st == NC_CONFLICT)
@@ -5180,7 +5197,7 @@ static void name_sync(long idx, gboolean typed) {
             GPtrArray* t = g_ptr_array_new_with_free_func(g_free);
             g_ptr_array_add(f, g_strdup(path));
             g_ptr_array_add(t, abs);
-            queue_move(f, t);
+            queue_move(f, t, NULL);
         }
     }
     g_free(date);
@@ -5219,7 +5236,7 @@ static void sync_boxes_init(void) {
 }
 
 /* Tools dialog columns. */
-enum { TC_TICK, TC_CAN, TC_KIND, TC_FROM, TC_TO, TC_WHY, TC_N };
+enum { TC_TICK, TC_CAN, TC_KIND, TC_FROM, TC_TO, TC_WHY, TC_CONV, TC_N };
 
 /* How many rows are ticked. */
 static int tools_ticked(void) {
@@ -5268,37 +5285,28 @@ static void tools_check(void) {
         return;
     }
     flush();
+    gboolean conv = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(A.tools_conv));
+    /* list order: fix, convert, conflict, taken, not in the pattern, animated kept */
+    static const int         order[] = {PF_FIX, PF_CONVERT, PF_CONFLICT, PF_TAKEN, PF_UNKNOWN, PF_KEPT};
+    static const char* const kname[PF_N] =
+        {"", "fix", "convert", "date conflict", "name taken", "not in pattern", "", "animated, kept"};
     GHashTable* claimed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    GPtrArray*  rows[4];
-    for (int r = 0; r < 4; r++)
+    GPtrArray*  rows[PF_N];
+    long        cnt[PF_N] = {0};
+    for (int r = 0; r < PF_N; r++)
         rows[r] = g_ptr_array_new();
-    long fine = 0;
     for (size_t i = 0; i < A.pl->n; i++) {
         const char* path = A.pl->paths[i];
         const char* rel  = relpath(path);
         char*       date = info_date(path);
         char*       to   = NULL;
         char*       why  = NULL;
-        NameCheck   st   = naming_check(A.naming, rel, date, 0, 1, 1, &to, &why);
-        int         kind = st == NC_FIX ? 0 : st == NC_CONFLICT ? 1 : st == NC_UNKNOWN ? 3 : -1;
-        if (st == NC_FIX) {
-            char*       abs = g_build_filename(A.root, to, NULL);
-            struct stat sb;
-            if (g_hash_table_contains(claimed, to) || lstat(abs, &sb) == 0) {
-                kind = 2;
-                g_free(why);
-                why = g_strdup("that name is already in use");
-            }
-            else
-                g_hash_table_add(claimed, g_strdup(to));
-            g_free(abs);
-        }
-        if (kind < 0)
-            fine++;
-        else {
-            g_ptr_array_add(rows[kind], g_strdup(rel));
-            g_ptr_array_add(rows[kind], to ? to : g_strdup(""));
-            g_ptr_array_add(rows[kind], why ? why : g_strdup(""));
+        PfKind      k    = pathfix_plan(A.naming, A.root, rel, date, conv, claimed, &to, &why);
+        cnt[k]++;
+        if (k != PF_OK && k != PF_LEFT) {
+            g_ptr_array_add(rows[k], g_strdup(rel));
+            g_ptr_array_add(rows[k], to ? to : g_strdup(""));
+            g_ptr_array_add(rows[k], why ? why : g_strdup(""));
             to  = NULL;
             why = NULL;
         }
@@ -5306,42 +5314,51 @@ static void tools_check(void) {
         g_free(why);
         g_free(date);
     }
-    static const char* const kname[] = {"fix", "date conflict", "name taken", "not in pattern"};
-    for (int r = 0; r < 4; r++) {
+    for (guint o = 0; o < G_N_ELEMENTS(order); o++) {
+        int r = order[o];
         for (guint i = 0; i + 2 < rows[r]->len; i += 3) {
+            const char* rel = rows[r]->pdata[i];
+            const char* dot = strrchr(rel, '.');
+            gboolean    cv =
+                conv && media_kind(rel) == MEDIA_IMAGE && !naming_format_allowed(A.naming, dot ? dot + 1 : "");
             GtkTreeIter it;
             gtk_list_store_append(A.tools_store, &it);
             gtk_list_store_set(A.tools_store,
                                &it,
                                TC_TICK,
-                               r == 0,
+                               r == PF_FIX || r == PF_CONVERT,
                                TC_CAN,
-                               r <= 1,
+                               r == PF_FIX || r == PF_CONVERT || r == PF_CONFLICT,
                                TC_KIND,
                                kname[r],
                                TC_FROM,
-                               rows[r]->pdata[i],
+                               rel,
                                TC_TO,
                                rows[r]->pdata[i + 1],
                                TC_WHY,
                                rows[r]->pdata[i + 2],
+                               TC_CONV,
+                               cv && r != PF_KEPT,
                                -1);
             for (int k = 0; k < 3; k++)
                 g_free(rows[r]->pdata[i + k]);
         }
     }
-    char* t = g_strdup_printf(
-        "%zu photos: %ld fine, %u to fix, %u date conflicts (tick to fix them anyway), %u names taken, %u not in "
-        "the pattern.",
-        A.pl->n,
-        fine,
-        rows[0]->len / 3,
-        rows[1]->len / 3,
-        rows[2]->len / 3,
-        rows[3]->len / 3);
-    gtk_label_set_text(GTK_LABEL(A.tools_sum), t);
-    g_free(t);
-    for (int r = 0; r < 4; r++)
+    GString* t = g_string_new(NULL);
+    g_string_printf(t, "%zu photos: %ld fine, %ld to fix, ", A.pl->n, cnt[PF_OK], cnt[PF_FIX]);
+    if (conv)
+        g_string_append_printf(t, "%ld to convert, %ld animated kept, ", cnt[PF_CONVERT], cnt[PF_KEPT]);
+    g_string_append_printf(t,
+                           "%ld date conflicts (tick to fix them anyway), %ld names taken, %ld not in the pattern",
+                           cnt[PF_CONFLICT],
+                           cnt[PF_TAKEN],
+                           cnt[PF_UNKNOWN]);
+    if (cnt[PF_LEFT])
+        g_string_append_printf(t, ", %ld left alone", cnt[PF_LEFT]);
+    g_string_append_c(t, '.');
+    gtk_label_set_text(GTK_LABEL(A.tools_sum), t->str);
+    g_string_free(t, TRUE);
+    for (int r = 0; r < PF_N; r++)
         g_ptr_array_free(rows[r], TRUE);
     g_hash_table_destroy(claimed);
     tools_fix_label();
@@ -5372,18 +5389,32 @@ static void tools_fix_run(void) {
     if (resp != GTK_RESPONSE_OK)
         return;
     flush();
-    GPtrArray*  f = g_ptr_array_new_with_free_func(g_free);
-    GPtrArray*  t = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray*  f  = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray*  t  = g_ptr_array_new_with_free_func(g_free);
+    GByteArray* cv = g_byte_array_new();
     GtkTreeIter it;
     gboolean    ok = gtk_tree_model_get_iter_first(GTK_TREE_MODEL(A.tools_store), &it);
     while (ok) {
         gboolean tick;
+        gboolean c;
         char*    from;
         char*    to;
-        gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store), &it, TC_TICK, &tick, TC_FROM, &from, TC_TO, &to, -1);
+        gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store),
+                           &it,
+                           TC_TICK,
+                           &tick,
+                           TC_FROM,
+                           &from,
+                           TC_TO,
+                           &to,
+                           TC_CONV,
+                           &c,
+                           -1);
         if (tick && *to) {
+            guint8 b = c ? 1 : 0;
             g_ptr_array_add(f, g_build_filename(A.root, from, NULL));
             g_ptr_array_add(t, g_build_filename(A.root, to, NULL));
+            g_byte_array_append(cv, &b, 1);
         }
         g_free(from);
         g_free(to);
@@ -5395,7 +5426,7 @@ static void tools_fix_run(void) {
     gtk_label_set_text(GTK_LABEL(A.tools_sum), s);
     g_free(s);
     tools_fix_label();
-    queue_move(f, t);
+    queue_move(f, t, g_byte_array_free(cv, FALSE));
 }
 
 static void on_tools_response(GtkDialog* d, int resp, gpointer x) {
@@ -5450,6 +5481,16 @@ static void tools_dialog(void) {
     gtk_label_set_xalign(GTK_LABEL(l), 0);
     gtk_label_set_selectable(GTK_LABEL(l), TRUE);
     gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
+    char* allowed = naming_allowed_text(A.naming);
+    char* cl      = g_strdup_printf(
+        "Also convert stills that are not %s to %s (the original goes to the Trash; "
+             "animations are kept)",
+        allowed,
+        naming_preferred_format(A.naming));
+    A.tools_conv = gtk_check_button_new_with_label(cl);
+    g_free(cl);
+    g_free(allowed);
+    gtk_box_pack_start(GTK_BOX(box), A.tools_conv, FALSE, FALSE, 0);
     A.tools_sum = gtk_label_new("Press Check.");
     gtk_label_set_xalign(GTK_LABEL(A.tools_sum), 0);
     gtk_label_set_line_wrap(GTK_LABEL(A.tools_sum), TRUE);
@@ -5460,7 +5501,8 @@ static void tools_dialog(void) {
                                        G_TYPE_STRING,
                                        G_TYPE_STRING,
                                        G_TYPE_STRING,
-                                       G_TYPE_STRING);
+                                       G_TYPE_STRING,
+                                       G_TYPE_BOOLEAN);
     GtkWidget* tv = gtk_tree_view_new_with_model(GTK_TREE_MODEL(A.tools_store));
     g_object_unref(A.tools_store);
     GtkCellRenderer* tr = gtk_cell_renderer_toggle_new();
@@ -5476,7 +5518,7 @@ static void tools_dialog(void) {
                                                                          TC_CAN,
                                                                          NULL));
     static const char* const head[] = {"", "", "", "Status", "Photo", "Would become", "Why"};
-    for (int c = TC_KIND; c < TC_N; c++) {
+    for (int c = TC_KIND; c <= TC_WHY; c++) {
         GtkCellRenderer*   r   = gtk_cell_renderer_text_new();
         GtkTreeViewColumn* col = gtk_tree_view_column_new_with_attributes(head[c + 1], r, "text", c, NULL);
         gtk_tree_view_column_set_resizable(col, TRUE);
@@ -5586,6 +5628,7 @@ static void job_free(Job* j) {
         g_ptr_array_free(j->removes, TRUE);
     if (j->targets)
         g_ptr_array_free(j->targets, TRUE);
+    g_free(j->conv);
     for (long k = 0; j->infos && k < j->total; k++)
         info_free(j->infos[k]);
     g_free(j->infos);
@@ -6284,7 +6327,7 @@ int ui_run(PhotoList*  pl,
            long        start,
            const char* cache_path,
            const char* root,
-           int         recurse,
+           int         whole,
            Policy*     policy,
            const char* policy_path,
            Naming*     naming,
@@ -6304,7 +6347,7 @@ int ui_run(PhotoList*  pl,
     A.cache_path  = cache_path;
     A.root        = root;
     A.rootlen     = strlen(root);
-    A.recurse     = recurse;
+    A.whole       = whole;
     A.policy      = policy;
     A.policy_path = policy_path;
     A.tags        = g_ptr_array_new_with_free_func(g_free);

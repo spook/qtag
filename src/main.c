@@ -75,15 +75,119 @@ static char* default_root(PhotoList* pl, int recurse, const Policy* policy) {
     return found;
 }
 
+/* Is path dir itself, or inside it? */
+static int is_under(const char* path, const char* dir) {
+    size_t n = strlen(dir);
+    if (!strcmp(dir, "/"))
+        return path[0] == '/';
+    return !strncmp(path, dir, n) && (path[n] == 0 || path[n] == '/');
+}
+
+/* The folder above dir (g_free); NULL at /. */
+static char* up_one(const char* dir) {
+    return strcmp(dir, "/") ? g_path_get_dirname(dir) : NULL;
+}
+
+/*
+ * The top folder of the library that base (a real path) is in: the nearest folder above it from which base's
+ * path fits the naming pattern; else the nearest [places] folder it is in; else the nearest folder holding
+ * qtag-index.csv or qtag.cfg; else base itself. g_free.
+ */
+static char* root_of(const char* base, GPtrArray* places, const Naming* n) {
+    for (char* a = naming_on(n) ? up_one(base) : NULL; a;) {
+        const char* rel = base + strlen(a) + (strcmp(a, "/") ? 1 : 0);
+        if (naming_dir_fits(n, rel))
+            return a;
+        char* u = up_one(a);
+        g_free(a);
+        a = u;
+    }
+    for (char* a = g_strdup(base); a;) {
+        for (guint i = 0; i < places->len; i++)
+            if (!strcmp(a, places->pdata[i]))
+                return a;
+        char* u = up_one(a);
+        g_free(a);
+        a = u;
+    }
+    for (char* a = g_strdup(base); a;) {
+        char* ix  = g_build_filename(a, "qtag-index.csv", NULL);
+        char* cf  = g_build_filename(a, "qtag.cfg", NULL);
+        int   hit = g_file_test(ix, G_FILE_TEST_EXISTS) || g_file_test(cf, G_FILE_TEST_EXISTS);
+        g_free(ix);
+        g_free(cf);
+        if (hit)
+            return a;
+        char* u = up_one(a);
+        g_free(a);
+        a = u;
+    }
+    return g_strdup(base);
+}
+
+/* The one library all bases (real folders) are in, or NULL with *why saying which differ. g_free. */
+static char* library_root(GPtrArray*         bases,
+                          const GPtrArray*   places,
+                          const char* const* defaults,
+                          const Naming*      n,
+                          char**             why) {
+    GPtrArray* preal = g_ptr_array_new_with_free_func(free);
+    if (places) {
+        for (guint i = 0; i < places->len; i++) {
+            char* p = place_path(places->pdata[i]);
+            char* r = realpath(p, NULL);
+            if (r)
+                g_ptr_array_add(preal, r);
+            g_free(p);
+        }
+    }
+    else {
+        for (const char* const* d = defaults; *d; d++) {
+            char* p = place_path(*d);
+            char* r = realpath(p, NULL);
+            if (r)
+                g_ptr_array_add(preal, r);
+            g_free(p);
+        }
+    }
+    GPtrArray* roots = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < bases->len; i++)
+        g_ptr_array_add(roots, root_of(bases->pdata[i], preal, n));
+    char* found = NULL;
+    for (guint r = 0; r < roots->len && !found; r++) {
+        int all = 1;
+        for (guint i = 0; i < bases->len && all; i++)
+            all = is_under(bases->pdata[i], roots->pdata[r]);
+        if (all)
+            found = g_strdup(roots->pdata[r]);
+    }
+    if (!found) {
+        guint j = 1;
+        while (j < roots->len && !strcmp(roots->pdata[j], roots->pdata[0]))
+            j++;
+        *why = g_strdup_printf("%s and %s are in different libraries (%s and %s)",
+                               (char*)bases->pdata[0],
+                               (char*)bases->pdata[j < roots->len ? j : 0],
+                               (char*)roots->pdata[0],
+                               (char*)roots->pdata[j < roots->len ? j : 0]);
+    }
+    g_ptr_array_free(roots, TRUE);
+    g_ptr_array_free(preal, TRUE);
+    return found;
+}
+
 /* Usage text, in the style of GNU --help. */
 static void usage(void) {
     fputs(
-        "Usage: qtag [OPTION]... [DIR | PHOTO]\n"
-        "Tag the photos and videos under DIR, recursively. Without a DIR, qtag opens the first of\n"
+        "Usage: qtag [OPTION]... [DIR | PHOTO]...\n"
+        "Tag the photos and videos under each DIR, recursively, and each PHOTO named (only those:\n"
+        "qtag wedding-*.jpg shows just the wedding photos). Without one, qtag opens the first of\n"
         "~/Pictures/library, ~/Pictures, ~/Photos/library, ~/Photos, ~/Pics/library, ~/Pics and a few\n"
         "more that has photos (the [places] list in ~/.config/qtag/qtag.cfg; see qtag.cfg(5)),\n"
         "else the current directory.\n"
-        "Given a PHOTO, browse its directory and start on that photo.\n"
+        "Everything named must be in one library: qtag looks up from them for its top folder (a\n"
+        "[places] folder, else where the [naming] pattern fits, else one holding qtag-index.csv\n"
+        "or qtag.cfg), which holds the index file and anchors the naming pattern.\n"
         "Tags are stored in each photo's own XMP metadata (dc:subject), or for videos, raw\n"
         "and other images in an XMP sidecar beside the file (clip.mp4.xmp); there is no database.\n"
         "\n"
@@ -91,7 +195,7 @@ static void usage(void) {
         "  -n, --no-recurse      browse only the photos in DIR itself, not its subdirectories\n"
         "  -r, --read-only       view only: nothing is changed or written (no tags, photos, trash,\n"
         "                          index file or default config); what cannot be used is dimmed\n"
-        "  -k, --cache=FILE      keep the photo index in FILE instead of DIR/qtag-index.csv\n"
+        "  -k, --cache=FILE      keep the photo index in FILE instead of LIBRARY/qtag-index.csv\n"
         "      --no-cache        do not read or write a photo index\n"
         "      --no-state        do not remember the last photo and view (grid or photo) for next time\n"
         "  -c, --config=FILE     read the tagging policy from FILE\n"
@@ -103,7 +207,15 @@ static void usage(void) {
         "                          (nothing is changed)\n"
         "      --fix-paths       rename and move those photos, then exit; date conflicts and names\n"
         "                          already in use are reported and left alone\n"
+        "      --convert         with --check-paths or --fix-paths: also convert stills whose format\n"
+        "                          is not in allowed-formats to preferred-format (JPEG)\n"
         "      --split-commas    rewrite tags like \"Dogs, cats\" as separate tags, then exit\n"
+        "      --test-only=WHAT  print what qtag worked out, then exit (changes nothing):\n"
+        "                          ARGS   : the library, index file and photos the arguments came to\n"
+        "                          NAMES  : each file name, how its path reads under [naming] and\n"
+        "                                   what would happen to it\n"
+        "                          CONFIG : the config values as qtag interpreted them\n"
+        "                          TAGS   : the tags on every photo\n"
         "  -h, --help            display this help and exit\n"
         "      --version         output version information and exit\n"
         "\n"
@@ -143,7 +255,7 @@ static const char* opt_value(int argc, char** argv, int* i, const char* opt) {
 
 /* Entry point. */
 int main(int argc, char** argv) {
-    const char* arg        = NULL;
+    GPtrArray*  args       = g_ptr_array_new(); /* the DIR and PHOTO arguments */
     const char* cache_opt  = NULL;
     const char* config_opt = NULL;
     const char* v;
@@ -157,15 +269,12 @@ int main(int argc, char** argv) {
     int         no_state  = 0;
     int         chk_paths = 0;
     int         fix_paths = 0;
+    int         convert   = 0;
+    const char* test_only = NULL;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
-        if (only_args || a[0] != '-' || !a[1]) {
-            if (arg) {
-                fprintf(stderr, "qtag: one DIR or PHOTO only ('%s' and '%s')\n", arg, a);
-                return 2;
-            }
-            arg = a;
-        }
+        if (only_args || a[0] != '-' || !a[1])
+            g_ptr_array_add(args, (gpointer)a);
         else if (!strcmp(a, "--"))
             only_args = 1;
         else if ((v = opt_value(argc, argv, &i, "--cache")) || (v = opt_value(argc, argv, &i, "-k")))
@@ -190,6 +299,10 @@ int main(int argc, char** argv) {
             chk_paths = 1;
         else if (!strcmp(a, "--fix-paths"))
             fix_paths = 1;
+        else if (!strcmp(a, "--convert"))
+            convert = 1;
+        else if ((v = opt_value(argc, argv, &i, "--test-only")))
+            test_only = v;
         else if (!strcmp(a, "--version")) {
             printf(
                 "qtag %s\n"
@@ -223,18 +336,33 @@ int main(int argc, char** argv) {
                 "Try 'qtag --help' for more information.\n");
         return 2;
     }
-    int      cli    = split || check || chk_paths || fix_paths; /* no window */
-    GString* warn   = g_string_new(NULL);                       /* config problems to show in the window */
-    char*    warned = NULL;                                     /* the file already warned about */
+    if (test_only && g_ascii_strcasecmp(test_only, "args") && g_ascii_strcasecmp(test_only, "names") &&
+        g_ascii_strcasecmp(test_only, "config") && g_ascii_strcasecmp(test_only, "tags")) {
+        fprintf(stderr,
+                "qtag: --test-only=%s: use ARGS, NAMES, CONFIG or TAGS\n"
+                "Try 'qtag --help' for more information.\n",
+                test_only);
+        return 2;
+    }
+    if (convert && !chk_paths && !fix_paths && !(test_only && !g_ascii_strcasecmp(test_only, "names"))) {
+        fprintf(stderr,
+                "qtag: --convert goes with --check-paths or --fix-paths\n"
+                "Try 'qtag --help' for more information.\n");
+        return 2;
+    }
+    int      cli    = split || check || chk_paths || fix_paths || test_only; /* no window */
+    GString* warn   = g_string_new(NULL);                                    /* config problems to show in the window */
+    char*    warned = NULL;                                                  /* the file already warned about */
 
-    PhotoList pl   = {0};
-    char*     root = NULL;
-    if (!arg &&
-        !no_policy) { /* the places come from the user's config (or --config), read before any folder is known */
-        char* ucfg =
-            config_opt ? g_strdup(config_opt) : g_build_filename(g_get_user_config_dir(), "qtag", "qtag.cfg", NULL);
-        char    perr[300] = "";
-        Policy* up        = g_file_test(ucfg, G_FILE_TEST_EXISTS) ? policy_load(ucfg, perr, sizeof perr) : NULL;
+    /* The user's config (or --config): the [places] list, and the naming pattern for finding the library's root,
+     * before the library (and so its own qtag.cfg) is known. */
+    Policy* up = NULL;
+    Naming* un = NULL;
+    char*   ucfg =
+        config_opt ? g_strdup(config_opt) : g_build_filename(g_get_user_config_dir(), "qtag", "qtag.cfg", NULL);
+    if (!no_policy) {
+        char perr[300] = "";
+        up             = g_file_test(ucfg, G_FILE_TEST_EXISTS) ? policy_load(ucfg, perr, sizeof perr) : NULL;
         if (*perr && cli) {
             fprintf(stderr,
                     "qtag: %s: %s\n"
@@ -255,29 +383,68 @@ int main(int argc, char** argv) {
                                    perr);
             warned = g_strdup(ucfg);
         }
+    }
+    if (!warned) {
+        char e2[300] = "";
+        un           = naming_load(g_file_test(ucfg, G_FILE_TEST_EXISTS) ? ucfg : NULL, e2, sizeof e2);
+    }
+    g_free(ucfg);
+
+    PhotoList pl         = {0};
+    char*     root       = NULL;
+    int       whole      = 1;    /* the whole library, not some of its files or folders */
+    char*     first_file = NULL; /* the first PHOTO argument: the session starts there */
+    if (!args->len) {
         root = default_root(&pl, recurse, up);
-        policy_free(up);
-        g_free(ucfg);
-    }
-    else if (!arg) {
-        root = default_root(&pl, recurse, NULL);
-    }
-    char*       real = root ? g_strdup(root) : NULL;
-    struct stat st;
-    if (root) {
-        stat(root, &st);
+        if (!root) {
+            root = realpath(".", NULL);
+            photolist_scan(&pl, root, recurse);
+        }
+        whole = recurse;
     }
     else {
-        if (!arg)
-            arg = ".";
-        if (stat(arg, &st) != 0) {
-            fprintf(stderr, "qtag: cannot open %s\n", arg);
-            return 1;
+        GPtrArray* bases = g_ptr_array_new_with_free_func(free); /* each argument's folder */
+        for (guint i = 0; i < args->len; i++) {
+            const char* a    = args->pdata[i];
+            char*       real = realpath(a, NULL);
+            struct stat st;
+            if (!real || stat(real, &st) != 0) {
+                fprintf(stderr, "qtag: cannot open %s\n", a);
+                return 1;
+            }
+            if (S_ISDIR(st.st_mode)) {
+                photolist_add_dir(&pl, real, recurse);
+                g_ptr_array_add(bases, real);
+            }
+            else if (S_ISREG(st.st_mode) && media_kind(real) != MEDIA_NONE) {
+                photolist_add(&pl, real);
+                if (!first_file)
+                    first_file = g_strdup(real);
+                char* d = g_path_get_dirname(real);
+                g_ptr_array_add(bases, strdup(d));
+                g_free(d);
+                free(real);
+            }
+            else {
+                fprintf(stderr, "qtag: %s is not a photo, video or folder\n", a);
+                return 1;
+            }
         }
-        real = realpath(arg, NULL);
-        root = S_ISDIR(st.st_mode) ? g_strdup(real) : g_path_get_dirname(real);
-        photolist_scan(&pl, root, recurse);
+        photolist_sort(&pl);
+        const GPtrArray* places = policy_places(up);
+        char*            why    = NULL;
+        root                    = library_root(bases, places ? places : NULL, default_places, un, &why);
+        if (!root) {
+            fprintf(stderr,
+                    "qtag: %s\n"
+                    "Open one library at a time.\n",
+                    why);
+            return 2;
+        }
+        whole = recurse && bases->len == 1 && !first_file && !strcmp(bases->pdata[0], root);
+        g_ptr_array_free(bases, TRUE);
     }
+    naming_free(un); /* up stays: --test-only=CONFIG shows its places */
     if (pl.n == 0) {
         fprintf(stderr, "qtag: no photos or videos %s %s\n", recurse ? "under" : "in", root);
         return 1;
@@ -298,11 +465,11 @@ int main(int argc, char** argv) {
         printf("split commas: %d files changed, %d errors\n", changed, bad);
         return bad ? 1 : 0;
     }
-    long start      = S_ISDIR(st.st_mode) ? 0 : photolist_find(&pl, real);
+    long start      = first_file ? photolist_find(&pl, first_file) : 0;
     int  start_grid = 0;
     if (start < 0)
         start = 0;
-    if (S_ISDIR(st.st_mode) && !no_state && !cli) { /* a folder: go back to where you were in it */
+    if (!first_file && !no_state && !cli) { /* folders: go back to where you were */
         char* rel = NULL;
         int   gr  = 0;
         if (state_load(root, &rel, &gr)) {
@@ -317,7 +484,23 @@ int main(int argc, char** argv) {
         }
     }
     char* cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-index.csv", NULL);
-    g_free(real);
+    if (test_only && !g_ascii_strcasecmp(test_only, "args")) { /* what the arguments came to, then stop */
+        printf(
+            "library: %s\n"
+            "whole: %s\n"
+            "index: %s\n"
+            "start: %s\n"
+            "photos: %zu\n",
+            root,
+            whole ? "yes" : "no",
+            cache ? cache : "-",
+            pl.n ? pl.paths[start] : "-",
+            pl.n);
+        for (size_t i = 0; i < pl.n; i++)
+            printf("%s\n", pl.paths[i]);
+        return 0;
+    }
+    g_free(first_file);
 
     /* The config file: --config, else the library's own, else the user's (written with the defaults when missing,
      * unless nothing may be written or the policy is off). */
@@ -393,12 +576,49 @@ int main(int argc, char** argv) {
 
     if (check)
         return check_run(&pl, root, policy, stdout) ? 1 : 0;
+    if (test_only && !g_ascii_strcasecmp(test_only, "names")) {
+        if (!naming_on(naming)) {
+            fprintf(stderr, "qtag: the [naming] pattern is empty\n");
+            return 1;
+        }
+        printf("# pattern: %s\n", naming_pattern(naming));
+        pathfix_dump(&pl, root, naming, cache, convert, stdout);
+        return 0;
+    }
+    if (test_only && !g_ascii_strcasecmp(test_only, "tags")) {
+        pathfix_dump_tags(&pl, root, cache, stdout);
+        return 0;
+    }
+    if (test_only && !g_ascii_strcasecmp(test_only, "config")) {
+        const GPtrArray* pls = policy_places(up);
+        printf(
+            "# library: %s\n"
+            "# config file: %s\n"
+            "# index file: %s\n"
+            "# tagging policy: %s\n",
+            root,
+            cfg ? cfg : "none (built-in defaults)",
+            cache ? cache : "none",
+            no_policy ? "off (--no-policy)"
+            : policy  ? "on"
+                      : "none");
+        policy_dump(policy, stdout);
+        printf("[places]  (%s)\n", pls ? "from the user's config file" : "built-in");
+        if (pls)
+            for (guint i = 0; i < pls->len; i++)
+                printf("%s =\n", (char*)pls->pdata[i]);
+        else
+            for (const char* const* d = default_places; *d; d++)
+                printf("%s =\n", *d);
+        naming_dump(naming, stdout);
+        return 0;
+    }
     if (chk_paths || fix_paths) {
         if (!naming_on(naming)) {
             fprintf(stderr, "qtag: %s has an empty [naming] pattern: nothing to check\n", cfg ? cfg : "the config");
             return 1;
         }
-        return pathfix_run(&pl, root, naming, cache, fix_paths, stdout) ? 1 : 0;
+        return pathfix_run(&pl, root, naming, cache, fix_paths, convert, stdout) ? 1 : 0;
     }
 
     gtk_init(&argc, &argv);
@@ -408,7 +628,7 @@ int main(int argc, char** argv) {
                   start,
                   cache,
                   root,
-                  recurse,
+                  whole,
                   policy,
                   cfg,
                   naming,

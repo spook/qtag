@@ -3,8 +3,15 @@
 #include "pathfix.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gio/gio.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <unistd.h>
+/* after stdio.h, which it needs */
 #include <glib/gstdio.h>
+#include <jpeglib.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -41,12 +48,51 @@ static int inside(const char* dir, const char* root) {
     return !strncmp(dir, root, n) && dir[n] == '/';
 }
 
+/* Are a and b the same file (a case-only rename on a drive that ignores case)? */
+static int same_file(const char* a, const char* b) {
+    struct stat x;
+    struct stat y;
+    return stat(a, &x) == 0 && stat(b, &y) == 0 && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+
+/* Move one file; a rename that only changes case goes through a temporary name, so it also works where case is
+ * ignored. */
+static int move_case(const char* from, const char* to, char* err, size_t errlen) {
+    if (!same_file(from, to))
+        return move_one(from, to, err, errlen);
+    char* tmp = g_strconcat(to, ".qtag-case", NULL);
+    int   rc  = move_one(from, tmp, err, errlen);
+    if (rc == 0 && (rc = move_one(tmp, to, err, errlen)) != 0) {
+        char e2[100];
+        move_one(tmp, from, e2, sizeof e2);
+    }
+    g_free(tmp);
+    return rc;
+}
+
+/* Remove the folders from's going left empty, up to (not including) root. */
+static void tidy_dirs(const char* root, const char* from) {
+    char* d = g_path_get_dirname(from);
+    while (inside(d, root) && g_rmdir(d) == 0) {
+        char* up = g_path_get_dirname(d);
+        g_free(d);
+        d = up;
+    }
+    g_free(d);
+}
+
+/* Is something other than from (itself, under another case) at to? */
+static int taken(const char* from, const char* to) {
+    struct stat st;
+    return lstat(to, &st) == 0 && !same_file(from, to);
+}
+
 /* Move a photo and its sidecar. */
 int pathfix_move(const char* root, const char* from, const char* to, char* err, size_t errlen) {
     struct stat st;
     if (!strcmp(from, to))
         return 0;
-    if (lstat(to, &st) == 0) {
+    if (taken(from, to)) {
         g_snprintf(err, errlen, "something is already there");
         return -1;
     }
@@ -56,7 +102,7 @@ int pathfix_move(const char* root, const char* from, const char* to, char* err, 
         g_clear_pointer(&fs, g_free);
     if (fs) {
         ts = media_sidecar(to);
-        if (lstat(ts, &st) == 0) {
+        if (taken(fs, ts)) {
             g_snprintf(err, errlen, "its sidecar's new name is taken");
             g_free(fs);
             g_free(ts);
@@ -69,23 +115,384 @@ int pathfix_move(const char* root, const char* from, const char* to, char* err, 
         g_snprintf(err, errlen, "cannot make the folder: %s", g_strerror(errno));
     g_free(dir);
     if (rc == 0)
-        rc = move_one(from, to, err, errlen);
-    if (rc == 0 && fs && move_one(fs, ts, err, errlen) != 0) {
+        rc = move_case(from, to, err, errlen);
+    if (rc == 0 && fs && move_case(fs, ts, err, errlen) != 0) {
         char e2[100];
-        move_one(to, from, e2, sizeof e2); /* put the photo back beside its sidecar */
+        move_case(to, from, e2, sizeof e2); /* put the photo back beside its sidecar */
         rc = -1;
     }
-    if (rc == 0) { /* tidy away folders this left empty */
-        char* d = g_path_get_dirname(from);
-        while (inside(d, root) && g_rmdir(d) == 0) {
-            char* up = g_path_get_dirname(d);
-            g_free(d);
-            d = up;
-        }
-        g_free(d);
-    }
+    if (rc == 0)
+        tidy_dirs(root, from);
     g_free(fs);
     g_free(ts);
+    return rc;
+}
+
+/*
+ *  -- Converting a still to JPEG --
+ */
+
+struct cerr {
+    struct jpeg_error_mgr pub;
+    jmp_buf               jb;
+};
+
+static void cerr_exit(j_common_ptr c) {
+    longjmp(((struct cerr*)c->err)->jb, 1);
+}
+
+/* Encode pb (RGB, no alpha) as a JPEG into out, with an EXIF block (TIFF bytes) and an XMP packet if given. */
+static int write_jpeg(GdkPixbuf*    pb,
+                      FILE*         out,
+                      int           quality,
+                      const guint8* exif,
+                      size_t        exif_len,
+                      const char*   xmp,
+                      size_t        xmp_len,
+                      char*         err,
+                      size_t        errlen) {
+    struct jpeg_compress_struct c;
+    struct cerr                 ce;
+    c.err             = jpeg_std_error(&ce.pub);
+    ce.pub.error_exit = cerr_exit;
+    jpeg_create_compress(&c);
+    if (setjmp(ce.jb)) {
+        char m[JMSG_LENGTH_MAX] = "";
+        ce.pub.format_message((j_common_ptr)&c, m);
+        g_snprintf(err, errlen, "JPEG error: %s", m);
+        jpeg_destroy_compress(&c);
+        return -1;
+    }
+    jpeg_stdio_dest(&c, out);
+    c.image_width      = (JDIMENSION)gdk_pixbuf_get_width(pb);
+    c.image_height     = (JDIMENSION)gdk_pixbuf_get_height(pb);
+    c.input_components = 3;
+    c.in_color_space   = JCS_RGB;
+    jpeg_set_defaults(&c);
+    jpeg_set_quality(&c, quality, TRUE);
+    c.optimize_coding = TRUE;
+    jpeg_start_compress(&c, TRUE);
+    if (exif && exif_len + 6 <= 65533) {
+        guint8* b = g_malloc(exif_len + 6);
+        memcpy(b, "Exif\0\0", 6);
+        memcpy(b + 6, exif, exif_len);
+        jpeg_write_marker(&c, JPEG_APP0 + 1, b, (unsigned)(exif_len + 6));
+        g_free(b);
+    }
+    if (xmp) {
+        static const char ns[] = "http://ns.adobe.com/xap/1.0/";
+        guint8*           b    = g_malloc(sizeof ns + xmp_len);
+        memcpy(b, ns, sizeof ns); /* with its NUL */
+        memcpy(b + sizeof ns, xmp, xmp_len);
+        jpeg_write_marker(&c, JPEG_APP0 + 1, b, (unsigned)(sizeof ns + xmp_len));
+        g_free(b);
+    }
+    const guint8* px     = gdk_pixbuf_read_pixels(pb);
+    int           stride = gdk_pixbuf_get_rowstride(pb);
+    while (c.next_scanline < c.image_height) {
+        JSAMPROW row = (JSAMPROW)(px + (size_t)c.next_scanline * stride);
+        jpeg_write_scanlines(&c, &row, 1);
+    }
+    jpeg_finish_compress(&c);
+    jpeg_destroy_compress(&c);
+    return 0;
+}
+
+/* A PNG's eXIf chunk (TIFF bytes, g_free), or NULL. */
+static guint8* png_exif(const char* path, size_t* len) {
+    gchar* b = NULL;
+    gsize  n = 0;
+    if (!g_file_get_contents(path, &b, &n, NULL))
+        return NULL;
+    guint8* out = NULL;
+    if (n > 8 && !memcmp(b,
+                         "\x89PNG\r\n"
+                         "\x1a\n",
+                         8)) {
+        for (gsize p = 8; p + 12 <= n;) {
+            const guint8* c  = (const guint8*)b + p;
+            guint32       cl = (guint32)c[0] << 24 | (guint32)c[1] << 16 | (guint32)c[2] << 8 | c[3];
+            if (p + 12 + cl > n)
+                break;
+            if (!memcmp(c + 4, "eXIf", 4)) {
+                out  = g_memdup2(c + 8, cl);
+                *len = cl;
+                break;
+            }
+            if (!memcmp(c + 4, "IDAT", 4) || !memcmp(c + 4, "IEND", 4))
+                break;
+            p += 12 + cl;
+        }
+    }
+    g_free(b);
+    return out;
+}
+
+/* The smallest EXIF that holds a date taken ("YYYY-MM-DD HH:MM:SS"): IFD0 pointing at an EXIF IFD with
+ * DateTimeOriginal. TIFF bytes, big-endian (g_free). */
+static guint8* exif_with_date(const char* date, size_t* len) {
+    static const guint8 head[] = {
+        'M',  'M',  0, 42, 0, 0, 0, 8,               /* header, IFD0 at 8 */
+        0,    1,                                     /* IFD0: one entry */
+        0x87, 0x69, 0, 4,  0, 0, 0, 1,  0, 0, 0, 26, /* ExifIFD pointer -> 26 */
+        0,    0,    0, 0,                            /* no next IFD */
+        0,    1,                                     /* EXIF IFD: one entry */
+        0x90, 0x03, 0, 2,  0, 0, 0, 20, 0, 0, 0, 44, /* DateTimeOriginal, ASCII, 20 bytes at 44 */
+        0,    0,    0, 0,                            /* no next IFD */
+    };
+    guint8* b = g_malloc0(sizeof head + 20);
+    memcpy(b, head, sizeof head);
+    g_strlcpy((char*)b + sizeof head, date, 20);
+    b[sizeof head + 4] = b[sizeof head + 7] = ':';
+    *len                                    = sizeof head + 20;
+    return b;
+}
+
+/* Is the image at path an animation (a GIF or WebP with more than one frame)? */
+static int animated(const char* path) {
+    const char* dot = strrchr(path, '.');
+    if (!dot || (g_ascii_strcasecmp(dot, ".gif") && g_ascii_strcasecmp(dot, ".webp")))
+        return 0;
+    GdkPixbufAnimation* a = gdk_pixbuf_animation_new_from_file(path, NULL);
+    int                 r = a && !gdk_pixbuf_animation_is_static_image(a);
+    if (a)
+        g_object_unref(a);
+    return r;
+}
+
+/* Keep from's time on to, then send from and its sidecar (side, if has_side) to the Trash; on failure to is removed
+ * again. 0 ok. */
+static int finish_convert(const char* root,
+                          const char* from,
+                          const char* to,
+                          const char* side,
+                          int         has_side,
+                          char*       err,
+                          size_t      errlen) {
+    struct stat st;
+    GError*     e  = NULL;
+    int         rc = 0;
+    if (stat(from, &st) == 0) {
+        struct timespec ts[2] = {st.st_atim, st.st_mtim};
+        utimensat(AT_FDCWD, to, ts, 0);
+    }
+    GFile* f = g_file_new_for_path(from);
+    if (!g_file_trash(f, NULL, &e)) {
+        g_snprintf(err, errlen, "the original could not go to the Trash: %s", e->message);
+        g_clear_error(&e);
+        rc = -1;
+    }
+    g_object_unref(f);
+    if (rc == 0 && has_side) {
+        GFile* sf = g_file_new_for_path(side);
+        g_file_trash(sf, NULL, NULL);
+        g_object_unref(sf);
+    }
+    if (rc == 0)
+        tidy_dirs(root, from);
+    return rc;
+}
+
+/* Convert the still at from to a PNG or TIFF at to, losslessly (transparency kept). Its sidecar is copied to the new
+ * file's sidecar; a date the original carried only in its own EXIF goes into it as the Date field. */
+static int convert_lossless(const char* root, const char* from, const char* to, char* err, size_t errlen) {
+    char* nside = media_sidecar(to);
+    if (taken(from, to) || g_file_test(nside, G_FILE_TEST_EXISTS)) {
+        g_snprintf(err, errlen, "something is already there");
+        g_free(nside);
+        return -1;
+    }
+    GError*    e  = NULL;
+    GdkPixbuf* pb = gdk_pixbuf_new_from_file(from, &e);
+    if (!pb) {
+        g_snprintf(err, errlen, "cannot read the picture: %s", e ? e->message : "unknown format");
+        g_clear_error(&e);
+        g_free(nside);
+        return -1;
+    }
+    GdkPixbuf* up    = gdk_pixbuf_apply_embedded_orientation(pb);
+    int        w     = gdk_pixbuf_get_width(up);
+    int        h     = gdk_pixbuf_get_height(up);
+    int        tiff  = g_str_has_suffix(to, ".tif");
+    char*      side  = media_sidecar(from);
+    gchar*     xmp   = NULL;
+    gsize      xl    = 0;
+    int        hasx  = g_file_get_contents(side, &xmp, &xl, NULL);
+    char*      odate = xmp_tiff_file_date(from);
+    char*      dir   = g_path_get_dirname(to);
+    char*      tmp   = g_build_filename(dir, tiff ? ".qtag-convert-XXXXXX.tif" : ".qtag-convert-XXXXXX.png", NULL);
+    int        rc    = 0;
+    g_object_unref(pb);
+    if (g_mkdir_with_parents(dir, 0755) != 0) {
+        g_snprintf(err, errlen, "cannot make the folder: %s", g_strerror(errno));
+        rc = -1;
+    }
+    int fd = rc == 0 ? g_mkstemp_full(tmp, O_RDWR, 0644) : -1;
+    if (rc == 0 && fd < 0) {
+        g_snprintf(err, errlen, "cannot write in the folder");
+        rc = -1;
+    }
+    if (fd >= 0)
+        close(fd);
+    if (rc == 0) {
+        char* keys[] = {"compression", NULL};
+        char* vals[] = {tiff ? "8" : "9", NULL}; /* TIFF: deflate; PNG: the smallest */
+        if (!gdk_pixbuf_savev(up, tmp, tiff ? "tiff" : "png", keys, vals, &e)) {
+            g_snprintf(err, errlen, "cannot write the %s: %s", tiff ? "TIFF" : "PNG", e ? e->message : "?");
+            g_clear_error(&e);
+            rc = -1;
+        }
+    }
+    int gw = 0;
+    int gh = 0;
+    if (rc == 0 && (!gdk_pixbuf_get_file_info(tmp, &gw, &gh) || gw != w || gh != h)) {
+        g_snprintf(err, errlen, "the new file does not read back");
+        rc = -1;
+    }
+    int placed = 0; /* to is ours: the new file */
+    if (rc == 0 && (taken(from, to) || g_rename(tmp, to) != 0)) {
+        g_snprintf(err, errlen, "something is already there");
+        rc = -1;
+    }
+    else if (rc == 0)
+        placed = 1;
+    if (rc != 0 && !placed)
+        g_unlink(tmp);
+    int side_made = 0;
+    if (rc == 0 && hasx) {
+        if (g_file_set_contents(nside, xmp, (gssize)xl, NULL))
+            side_made = 1;
+        else {
+            g_snprintf(err, errlen, "cannot write the new sidecar");
+            rc = -1;
+        }
+    }
+    if (odate && strlen(odate) > 10 && odate[10] == ' ')
+        odate[10] = 'T';    /* XMP's form */
+    if (rc == 0 && odate) { /* the original's own EXIF date would be lost: keep it as the Date field */
+        XmpMeta m = {0};
+        xmp_read_meta(to, &m);
+        if (!m.date || !*m.date) {
+            char e2[160] = "";
+            if (xmp_write_all(to, NULL, -1, m.comment, odate, 1, e2, sizeof e2) == 0)
+                side_made = 1;
+            else {
+                g_snprintf(err, errlen, "cannot write the date to the new sidecar: %s", e2);
+                rc = -1;
+            }
+        }
+        xmp_meta_clear(&m);
+    }
+    if (rc == 0 && finish_convert(root, from, to, side, hasx, err, errlen) != 0)
+        rc = -1;
+    if (rc != 0 && placed) { /* undo only what this made */
+        g_unlink(to);
+        if (side_made)
+            g_unlink(nside);
+    }
+    g_object_unref(up);
+    g_free(xmp);
+    g_free(odate);
+    g_free(side);
+    g_free(nside);
+    g_free(dir);
+    g_free(tmp);
+    return rc;
+}
+
+/* Convert the still at from to the format of to's extension. */
+int pathfix_convert(const char* root, const char* from, const char* to, int quality, char* err, size_t errlen) {
+    if (!g_str_has_suffix(to, ".jpg"))
+        return convert_lossless(root, from, to, err, errlen);
+    if (taken(from, to)) {
+        g_snprintf(err, errlen, "something is already there");
+        return -1;
+    }
+    GError*    e  = NULL;
+    GdkPixbuf* pb = gdk_pixbuf_new_from_file(from, &e);
+    if (!pb) {
+        g_snprintf(err, errlen, "cannot read the picture: %s", e ? e->message : "unknown format");
+        g_clear_error(&e);
+        return -1;
+    }
+    GdkPixbuf* up = gdk_pixbuf_apply_embedded_orientation(pb);
+    g_object_unref(pb);
+    int        w   = gdk_pixbuf_get_width(up);
+    int        h   = gdk_pixbuf_get_height(up);
+    GdkPixbuf* rgb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h); /* transparency goes onto white */
+    gdk_pixbuf_fill(rgb, 0xffffffff);
+    if (gdk_pixbuf_get_has_alpha(up))
+        gdk_pixbuf_composite(up, rgb, 0, 0, w, h, 0, 0, 1, 1, GDK_INTERP_NEAREST, 255);
+    else
+        gdk_pixbuf_copy_area(up, 0, 0, w, h, rgb, 0, 0);
+    g_object_unref(up);
+
+    size_t xlen     = 0;
+    char*  side     = media_sidecar(from);
+    gchar* xmp      = NULL;
+    gsize  xl       = 0;
+    int    has_side = g_file_get_contents(side, &xmp, &xl, NULL);
+    xlen            = has_side ? xl : 0;
+    size_t  elen    = 0;
+    guint8* exif    = png_exif(from, &elen);
+    if (!exif) {
+        char* d = xmp_tiff_file_date(from);
+        if (d)
+            exif = exif_with_date(d, &elen);
+        g_free(d);
+    }
+    int rc = 0;
+    if (xmp && xlen + 29 > 65533) {
+        g_snprintf(err, errlen, "its sidecar is too big to go inside a JPEG");
+        rc = -1;
+    }
+    char* dir = g_path_get_dirname(to);
+    if (rc == 0 && g_mkdir_with_parents(dir, 0755) != 0) {
+        g_snprintf(err, errlen, "cannot make the folder: %s", g_strerror(errno));
+        rc = -1;
+    }
+    char* tmp = g_build_filename(dir, ".qtag-convert-XXXXXX", NULL);
+    int   fd  = rc == 0 ? g_mkstemp(tmp) : -1;
+    if (rc == 0 && fd < 0) {
+        g_snprintf(err, errlen, "cannot write in the folder");
+        rc = -1;
+    }
+    if (rc == 0) {
+        FILE* fp = fdopen(fd, "wb");
+        rc       = write_jpeg(rgb, fp, quality, exif, elen, xmp, xlen, err, errlen);
+        if (fflush(fp) != 0 || fsync(fd) != 0 || fchmod(fd, 0644) != 0) {
+            if (rc == 0)
+                g_snprintf(err, errlen, "cannot write the JPEG");
+            rc = -1;
+        }
+        fclose(fp);
+        int gw = 0;
+        int gh = 0;
+        if (rc == 0 && (!gdk_pixbuf_get_file_info(tmp, &gw, &gh) || gw != w || gh != h)) {
+            g_snprintf(err, errlen, "the new JPEG does not read back");
+            rc = -1;
+        }
+        if (rc == 0 && taken(from, to)) {
+            g_snprintf(err, errlen, "something is already there");
+            rc = -1;
+        }
+        if (rc == 0 && g_rename(tmp, to) != 0) {
+            g_snprintf(err, errlen, "%s", g_strerror(errno));
+            rc = -1;
+        }
+        if (rc != 0)
+            g_unlink(tmp);
+    }
+    if (rc == 0 && finish_convert(root, from, to, side, has_side, err, errlen) != 0) {
+        g_unlink(to);
+        rc = -1;
+    }
+    g_object_unref(rgb);
+    g_free(xmp);
+    g_free(exif);
+    g_free(side);
+    g_free(dir);
+    g_free(tmp);
     return rc;
 }
 
@@ -129,76 +536,140 @@ static int row_cmp(gconstpointer a, gconstpointer b) {
     return strverscmp(x->path, y->path);
 }
 
+/* Plan one photo. */
+PfKind pathfix_plan(const Naming* n,
+                    const char*   root,
+                    const char*   rel,
+                    const char*   date,
+                    int           convert,
+                    GHashTable*   claimed,
+                    char**        target,
+                    char**        why) {
+    *target           = NULL;
+    *why              = NULL;
+    char*       abs   = g_build_filename(root, rel, NULL);
+    const char* dot   = strrchr(rel, '.');
+    const char* ext   = dot && !strchr(dot, '/') ? dot + 1 : "";
+    const char* nexto = NULL;
+    PfKind      k;
+    if (convert && media_kind(abs) == MEDIA_IMAGE && !naming_format_allowed(n, ext) && !naming_left_alone(n, rel)) {
+        if (animated(abs)) {
+            *why = g_strdup_printf("animated, kept as %s", ext);
+            g_free(abs);
+            return PF_KEPT;
+        }
+        nexto = naming_preferred_format(n);
+    }
+    char*     t  = NULL;
+    char*     w  = NULL;
+    NameCheck st = naming_check(n, rel, date, 0, 1, 1, nexto, &t, &w);
+    k            = st == NC_OK         ? PF_OK
+                   : st == NC_LEFT     ? PF_LEFT
+                   : st == NC_UNKNOWN  ? PF_UNKNOWN
+                   : st == NC_CONFLICT ? PF_CONFLICT
+                   : nexto             ? PF_CONVERT
+                                       : PF_FIX;
+    if (k == PF_FIX || k == PF_CONVERT) {
+        char* tabs = g_build_filename(root, t, NULL);
+        if ((claimed && g_hash_table_contains(claimed, t)) || taken(abs, tabs)) {
+            k = PF_TAKEN;
+            g_free(w);
+            w = g_strdup("that name is already in use");
+        }
+        else if (claimed)
+            g_hash_table_add(claimed, g_strdup(t));
+        g_free(tabs);
+    }
+    if (k == PF_CONVERT) { /* "convert png to jpg", then any other change */
+        char*    lo = g_ascii_strdown(ext, -1);
+        GString* g  = g_string_new(NULL);
+        g_string_printf(g, "convert %s to %s", lo, nexto);
+        char** ands = g_strsplit(w, " and ", -1);
+        char*  flat = g_strjoinv(", ", ands);
+        char** each = g_strsplit(flat, ", ", -1);
+        for (char** q = each; *q; q++)
+            if (strcmp(*q, "format"))
+                g_string_append_printf(g, ", %s", *q);
+        g_strfreev(ands);
+        g_strfreev(each);
+        g_free(flat);
+        g_free(lo);
+        g_free(w);
+        w = g_string_free(g, FALSE);
+    }
+    *target = t;
+    *why    = w;
+    g_free(abs);
+    return k;
+}
+
 /* --check-paths / --fix-paths. */
-long pathfix_run(const PhotoList* pl, const char* root, const Naming* n, const char* cache_file, int fix, FILE* out) {
-    size_t      rl      = strlen(root);
-    GHashTable* rows    = cache_file ? index_load(cache_file, NULL) : NULL;
-    GHashTable* claimed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    GHashTable* moved   = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free); /* old rel -> new rel */
-    long        nfine   = 0;
-    long        nfix    = 0;
-    long        ncon    = 0;
-    long        ncol    = 0;
-    long        nunk    = 0;
-    long        nfail   = 0;
+long pathfix_run(const PhotoList* pl,
+                 const char*      root,
+                 const Naming*    n,
+                 const char*      cache_file,
+                 int              fix,
+                 int              convert,
+                 FILE*            out) {
+    size_t      rl        = strlen(root);
+    GHashTable* rows      = cache_file ? index_load(cache_file, NULL) : NULL;
+    GHashTable* claimed   = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GHashTable* moved     = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free); /* old rel -> new rel */
+    long        cnt[PF_N] = {0};
+    long        nfail     = 0;
     for (size_t i = 0; i < pl->n; i++) {
         const char* path = pl->paths[i];
         const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
         char*       date = date_for(rows, path, rel);
         char*       to   = NULL;
         char*       why  = NULL;
-        NameCheck   st   = naming_check(n, rel, date, 0, 1, 1, &to, &why);
-        char*       abs  = to ? g_build_filename(root, to, NULL) : NULL;
-        struct stat sb;
-        if (st == NC_FIX && (g_hash_table_contains(claimed, to) || lstat(abs, &sb) == 0)) {
-            ncol++;
-            fprintf(out, "%s -> %s  (TAKEN: that name is in use; not changed)\n", rel, to);
-        }
-        else if (st == NC_FIX && !fix) {
-            nfix++;
-            g_hash_table_add(claimed, g_strdup(to));
-            fprintf(out, "%s -> %s  (%s)\n", rel, to, why);
-        }
-        else if (st == NC_FIX) {
-            char err[200] = "";
-            g_hash_table_add(claimed, g_strdup(to));
-            if (pathfix_move(root, path, abs, err, sizeof err) == 0) {
-                nfix++;
-                fprintf(out, "%s -> %s  (%s: moved)\n", rel, to, why);
-                g_hash_table_replace(moved, g_strdup(rel), g_strdup(to));
-            }
+        PfKind      k    = pathfix_plan(n, root, rel, date, convert, claimed, &to, &why);
+        if (k == PF_FIX || k == PF_CONVERT) {
+            if (!fix)
+                fprintf(out, "%s -> %s  (%s)\n", rel, to, why);
             else {
-                nfail++;
-                fprintf(out, "%s -> %s  (FAILED: %s)\n", rel, to, err);
+                char  err[200] = "";
+                char* abs      = g_build_filename(root, to, NULL);
+                int   rc = k == PF_CONVERT ? pathfix_convert(root, path, abs, naming_jpeg_quality(n), err, sizeof err)
+                                           : pathfix_move(root, path, abs, err, sizeof err);
+                if (rc == 0) {
+                    fprintf(out, "%s -> %s  (%s: done)\n", rel, to, why);
+                    g_hash_table_replace(moved, g_strdup(rel), g_strdup(to));
+                }
+                else {
+                    nfail++;
+                    cnt[k]--;
+                    fprintf(out, "%s -> %s  (FAILED: %s)\n", rel, to, err);
+                }
+                g_free(abs);
             }
         }
-        else if (st == NC_CONFLICT) {
-            ncon++;
+        else if (k == PF_TAKEN)
+            fprintf(out, "%s -> %s  (TAKEN: that name is in use; not changed)\n", rel, to);
+        else if (k == PF_CONFLICT)
             fprintf(out, "%s -> %s  (CONFLICT: %s; not changed)\n", rel, to, why);
-        }
-        else if (st == NC_UNKNOWN) {
-            nunk++;
+        else if (k == PF_UNKNOWN)
             fprintf(out, "%s: does not fit the naming pattern\n", rel);
-        }
-        else
-            nfine++;
-        g_free(abs);
+        else if (k == PF_KEPT)
+            fprintf(out, "%s: %s\n", rel, why);
+        cnt[k]++;
         g_free(to);
         g_free(why);
         g_free(date);
     }
+    fprintf(out, "%zu photos: %ld fine, %ld %s, ", pl->n, cnt[PF_OK], cnt[PF_FIX], fix ? "moved" : "to fix");
+    if (convert)
+        fprintf(out, "%ld %s, %ld animated kept, ", cnt[PF_CONVERT], fix ? "converted" : "to convert", cnt[PF_KEPT]);
     fprintf(out,
-            "%zu photos: %ld fine, %ld %s, %ld date conflicts, %ld names taken, %ld not in the pattern%s",
-            pl->n,
-            nfine,
-            nfix,
-            fix ? "moved" : "to fix",
-            ncon,
-            ncol,
-            nunk,
-            fix && nfail ? "" : "\n");
+            "%ld date conflicts, %ld names taken, %ld not in the pattern",
+            cnt[PF_CONFLICT],
+            cnt[PF_TAKEN],
+            cnt[PF_UNKNOWN]);
+    if (cnt[PF_LEFT])
+        fprintf(out, ", %ld left alone", cnt[PF_LEFT]);
     if (fix && nfail)
-        fprintf(out, ", %ld FAILED\n", nfail);
+        fprintf(out, ", %ld FAILED", nfail);
+    fputc('\n', out);
     if (g_hash_table_size(moved)) { /* keep the index file and the remembered photo pointing at the right files */
         if (rows) {
             GHashTableIter it;
@@ -217,6 +688,7 @@ long pathfix_run(const PhotoList* pl, const char* root, const Naming* n, const c
                     if (stat(np, &st) == 0) {
                         g_free(r->stamp);
                         r->stamp = media_stamp(np, &st);
+                        r->size  = st.st_size;
                     }
                     g_free(np);
                 }
@@ -242,5 +714,98 @@ long pathfix_run(const PhotoList* pl, const char* root, const Naming* n, const c
         g_hash_table_destroy(rows);
     g_hash_table_destroy(claimed);
     g_hash_table_destroy(moved);
-    return (fix ? nfail : nfix) + ncon + ncol;
+    return (fix ? nfail : cnt[PF_FIX] + cnt[PF_CONVERT]) + cnt[PF_CONFLICT] + cnt[PF_TAKEN];
+}
+
+/* --test-only=tags. */
+void pathfix_dump_tags(const PhotoList* pl, const char* root, const char* cache_file, FILE* out) {
+    size_t      rl   = strlen(root);
+    GHashTable* rows = cache_file ? index_load(cache_file, NULL) : NULL;
+    for (size_t i = 0; i < pl->n; i++) {
+        const char* path = pl->paths[i];
+        const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
+        IndexRow*   r    = rows ? g_hash_table_lookup(rows, rel) : NULL;
+        struct stat st;
+        int         cur = 0;
+        if (r && stat(path, &st) == 0 && st.st_size == r->size) {
+            char* sp = media_stamp(path, &st);
+            cur      = !strcmp(sp, r->stamp);
+            g_free(sp);
+        }
+        fprintf(out, "%s:", rel);
+        if (cur) {
+            for (char** t = r->tags; t && *t; t++)
+                fprintf(out, "%s%s", t == r->tags ? " " : ", ", *t);
+        }
+        else {
+            GPtrArray* t = g_ptr_array_new_with_free_func(g_free);
+            if (xmp_read_tags(path, t) != 0)
+                fprintf(out, " (cannot read)");
+            for (guint k = 0; k < t->len; k++)
+                fprintf(out, "%s%s", k ? ", " : " ", (char*)t->pdata[k]);
+            g_ptr_array_free(t, TRUE);
+        }
+        fputc('\n', out);
+    }
+    if (rows)
+        g_hash_table_destroy(rows);
+}
+
+/* A date for the test dump. */
+static char* dtext(const NDate* d) {
+    static const char* const fmt[] = {"-",
+                                      "%04d",
+                                      "%04d-%02d",
+                                      "%04d-%02d-%02d",
+                                      "%04d-%02d-%02d %02d",
+                                      "%04d-%02d-%02d %02d:%02d",
+                                      "%04d-%02d-%02d %02d:%02d:%02d"};
+    return g_strdup_printf(fmt[d->prec], d->v[1], d->v[2], d->v[3], d->v[4], d->v[5], d->v[6]);
+}
+
+/* --test-only=names. */
+void pathfix_dump(const PhotoList* pl,
+                  const char*      root,
+                  const Naming*    n,
+                  const char*      cache_file,
+                  int              convert,
+                  FILE*            out) {
+    static const char* const kname[] = {"ok", "fix", "convert", "conflict", "taken", "unknown", "left", "kept"};
+    size_t                   rl      = strlen(root);
+    GHashTable*              rows    = cache_file ? index_load(cache_file, NULL) : NULL;
+    GHashTable*              claimed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    fprintf(out, "# path | own date | name date | folder date | serial | slug | ext | result | target | why\n");
+    for (size_t i = 0; i < pl->n; i++) {
+        const char* path = pl->paths[i];
+        const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
+        char*       date = date_for(rows, path, rel);
+        NameParts   p;
+        int         m   = naming_match(n, rel, &p);
+        char*       fd  = m ? dtext(&p.fdate) : g_strdup("-");
+        char*       dd  = m ? dtext(&p.ddate) : g_strdup("-");
+        char*       to  = NULL;
+        char*       why = NULL;
+        PfKind      k   = pathfix_plan(n, root, rel, date, convert, claimed, &to, &why);
+        fprintf(out,
+                "%s | %s | %s | %s | %s | %s | %s | %s | %s | %s\n",
+                rel,
+                date ? date : "-",
+                fd,
+                dd,
+                m && p.serial ? p.serial : "-",
+                m && p.slug ? p.slug : "-",
+                m && p.ext ? p.ext : "-",
+                kname[k],
+                to ? to : "-",
+                why ? why : "-");
+        naming_parts_clear(&p);
+        g_free(fd);
+        g_free(dd);
+        g_free(to);
+        g_free(why);
+        g_free(date);
+    }
+    if (rows)
+        g_hash_table_destroy(rows);
+    g_hash_table_destroy(claimed);
 }

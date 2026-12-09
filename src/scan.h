@@ -13,6 +13,15 @@ typedef struct {
  * Returns count. */
 size_t photolist_scan(PhotoList* pl, const char* root, int recurse);
 
+/* Append the photos and videos in dir (and below it if recurse) to pl, unsorted; photolist_sort afterwards. */
+size_t photolist_add_dir(PhotoList* pl, const char* dir, int recurse);
+
+/* Append one file (a copy of path) to pl, unsorted. */
+void photolist_add(PhotoList* pl, const char* path);
+
+/* Sort pl naturally and drop duplicates. */
+void photolist_sort(PhotoList* pl);
+
 /* Index of path in pl, or -1. */
 long photolist_find(const PhotoList* pl, const char* path);
 

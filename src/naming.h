@@ -4,9 +4,10 @@
 #define QTAG_NAMING_H
 
 #include <glib.h>
+#include <stdio.h>
 
 /* The built-in pattern and undated word, used when the config file does not set them. */
-#define NAMING_DEFAULT_PATTERN "%Y/%Y%m%d/%Y%m%d-{serial}-{slug}.{ext}"
+#define NAMING_DEFAULT_PATTERN "%Y/%m%d/%Y%m%d-{serial}-{slug}.{ext}"
 #define NAMING_DEFAULT_UNDATED "undated"
 
 /* A date to some precision: 0 none, 1 year, 2 month, 3 day, 4 hour, 5 minute, 6 second. v[1..6] are year, month,
@@ -40,6 +41,18 @@ int         naming_dir_dated(const Naming* n);  /* a folder part has a date toke
 int         naming_file_dated(const Naming* n); /* the file name part has a date token */
 const char* naming_pattern(const Naming* n);
 const char* naming_undated(const Naming* n);
+const char* naming_preferred_format(const Naming* n); /* preferred-format: what conversion writes (jpg) */
+int         naming_jpeg_quality(const Naming* n);     /* jpeg-quality */
+int         naming_format_allowed(const Naming* n, const char* ext); /* is ext one of allowed-formats? */
+char*       naming_allowed_text(const Naming* n);                    /* "jpg or png", for messages (g_free) */
+int         naming_left_alone(const Naming* n, const char* rel);     /* under a leave-alone folder or glob? */
+
+/* Does a folder path (relative to a library) fit the folder part of the pattern exactly? Used to find a library's
+ * top folder from a folder inside it. */
+int naming_dir_fits(const Naming* n, const char* reldir);
+
+/* Print the [naming] values as qtag uses them (defaults filled in), one key per line. */
+void naming_dump(const Naming* n, FILE* out);
 
 /* What a path says. */
 typedef struct {
@@ -50,7 +63,9 @@ typedef struct {
     char* ext;
 } NameParts;
 
-/* Read rel (relative to the library) back through the pattern. 1 if it fits (p filled; naming_parts_clear it). */
+/* Read rel (relative to the library) back: through the pattern, else with the smart reader (folders that are all
+ * dates or the undated word; in the name, the first number if it is a plausible date, then a time and a serial
+ * number). 1 if it can be read (p filled; naming_parts_clear it). */
 int  naming_match(const Naming* n, const char* rel, NameParts* p);
 void naming_parts_clear(NameParts* p);
 
@@ -61,14 +76,17 @@ typedef enum {
     NC_OK,       /* already where it belongs */
     NC_FIX,      /* rename and/or move to target */
     NC_CONFLICT, /* the date in its path disagrees with its own date: target shown, not fixed by default */
-    NC_UNKNOWN,  /* the path does not fit the pattern */
+    NC_UNKNOWN,  /* the path cannot be read: not dated folders, and not the pattern */
+    NC_LEFT,     /* in a leave-alone folder: never touched */
 } NameCheck;
 
 /*
  * Where should rel go? date is the photo's own date (Date field, else EXIF, else sidecar; NULL or "" if none).
  * Unless explicit (the date was just typed), a date in the path that agrees with it and is more precise wins, and
- * with no own date the path's date is used. use_dir / use_file: change the folders / the file name. *target
- * (g_free) gets the new relative path for NC_FIX and NC_CONFLICT, *why (g_free) a short reason. Either may be NULL.
+ * with no own date the path's date is used. use_dir / use_file: change the folders / the file name (its date, slug
+ * case and extension spelling). new_ext: the extension after a format conversion (NULL: none). *target (g_free)
+ * gets the new relative path for NC_FIX and NC_CONFLICT, *why (g_free) a short reason (file name, case, extension,
+ * format, folder). Either may be NULL.
  */
 NameCheck naming_check(const Naming* n,
                        const char*   rel,
@@ -76,6 +94,7 @@ NameCheck naming_check(const Naming* n,
                        int           explicit_date,
                        int           use_dir,
                        int           use_file,
+                       const char*   new_ext,
                        char**        target,
                        char**        why);
 

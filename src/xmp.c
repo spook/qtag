@@ -232,10 +232,25 @@ static char* exif_date(const unsigned char* d, size_t len) {
     return tiff_date(d + 6, len - 6);
 }
 
-/* Date taken from a raw file's own TIFF header (NULL for other files). */
+/* Date taken from a raw file's or TIFF image's own TIFF header (NULL for other files). */
 static char* raw_date(const char* path) {
-    if (media_kind(path) != MEDIA_RAW)
+    const char* dot  = strrchr(path, '.');
+    int         tiff = dot && (!g_ascii_strcasecmp(dot, ".tif") || !g_ascii_strcasecmp(dot, ".tiff"));
+    if (media_kind(path) != MEDIA_RAW && !tiff) /* a TIFF image is a TIFF structure too */
         return NULL;
+    FILE* fp = fopen(path, "rb");
+    if (!fp)
+        return NULL;
+    unsigned char* b = g_malloc(256 * 1024);
+    size_t         n = fread(b, 1, 256 * 1024, fp);
+    fclose(fp);
+    char* d = tiff_date(b, n);
+    g_free(b);
+    return d;
+}
+
+/* Date taken from any file that is a TIFF structure (TIFF images, most raw files), as "YYYY-MM-DD HH:MM:SS". */
+char* xmp_tiff_file_date(const char* path) {
     FILE* fp = fopen(path, "rb");
     if (!fp)
         return NULL;
@@ -286,6 +301,7 @@ static int sidecar_read(const char* path, GPtrArray* tags, XmpMeta* m, char** da
 
 /* Read comment, date and EXIF date from the header segments (or the sidecar). */
 int xmp_read_meta(const char* path, XmpMeta* m) {
+    memset(m, 0, sizeof *m); /* as promised: a file without a sidecar leaves it empty */
     if (media_uses_sidecar(path))
         return sidecar_read(path, NULL, m, NULL, NULL);
     FILE* fp = fopen(path, "rb");

@@ -72,7 +72,7 @@ static void readback(const Naming* n,
 static void
 nchk(const Naming* n, const char* rel, const char* date, int expl, int ud, int uf, NameCheck st, const char* target) {
     char*     t    = NULL;
-    NameCheck r    = naming_check(n, rel, date, expl, ud, uf, &t, NULL);
+    NameCheck r    = naming_check(n, rel, date, expl, ud, uf, NULL, &t, NULL);
     char*     name = g_strdup_printf("check %s (%s) -> %d %s (got %d %s)",
                                  rel,
                                  date ? date : "-",
@@ -106,8 +106,8 @@ static void naming_tests(void) {
     ok(ndate_parse("1979", &d) == 1 && ndate_parse("", &d) == 0 && ndate_parse(NULL, &d) == 0, "year; empty");
 
     char    err[300] = "";
-    Naming* n        = naming_new(NAMING_DEFAULT_PATTERN, NULL, err, sizeof err);
-    ok(n && naming_on(n) && naming_dir_dated(n) && naming_file_dated(n), "default pattern compiles");
+    Naming* n        = naming_new("%Y/%Y%m%d/%Y%m%d-{serial}-{slug}.{ext}", NULL, err, sizeof err);
+    ok(n && naming_on(n) && naming_dir_dated(n) && naming_file_dated(n), "a day-folder pattern compiles");
     rend(n, "2019-05-11 12:53:31", "125331", "img", "jpg", "2019/20190511/20190511-125331-img.jpg");
     rend(n, "1979-06-12", NULL, "scan-009406-p1", "jpg", "1979/19790612/19790612-scan-009406-p1.jpg");
     rend(n, "1979-08", NULL, "scan-009414-p1", "jpg", "1979/1979-undated/197908-scan-009414-p1.jpg");
@@ -168,7 +168,121 @@ static void naming_tests(void) {
     nbad("%Y/%d%m-{slug}.{ext}", "year, month, day");
     ok(!naming_new(NAMING_DEFAULT_PATTERN, "a/b", err, sizeof err), "undated-string with a / refused");
 
+    /* the default pattern: year folder, then month-day */
+    n = naming_new(NAMING_DEFAULT_PATTERN, NULL, err, sizeof err);
+    rend(n, "2019-05-11 12:53:31", "125331", "img", "jpg", "2019/0511/20190511-125331-img.jpg");
+    rend(n, "1979-08", NULL, "scan", "jpg", "1979/undated/197908-scan.jpg");
+    rend(n, "1979", NULL, "scan", "jpg", "1979/undated/1979-scan.jpg");
+    rend(n, NULL, NULL, "scan", "jpg", "undated/scan.jpg");
+    readback(n, "2019/0511/20190511-125331-img.jpg", "125331", "img", "jpg", 3, 3);
+    /* the smart reader: the old day-folder layout, camera names */
+    readback(n, "2019/20190511/20190511-125331-img.jpg", "125331", "img", "jpg", 3, 3);
+    readback(n, "1979/1979-undated/197908-scan-009414-p1.jpg", NULL, "scan-009414-p1", "jpg", 2, 1);
+    readback(n, "undated/IMG_20190511_125331.JPG", "125331", "IMG", "JPG", 3, 0);
+    readback(n, "undated/PXL_2019-05-11 12.53.31_party.jpg", NULL, "PXL-party", "jpg", 6, 0);
+    readback(n, "undated/19790000-scan.jpg", NULL, "scan", "jpg", 1, 0);
+    readback(n, "undated/19790800-scan.jpg", NULL, "scan", "jpg", 2, 0);
+    readback(n, "undated/0042-g.jpg", "0042", "g", "jpg", 0, 0);         /* year 42: a serial, not a date */
+    readback(n, "undated/125331-img.jpg", "125331", "img", "jpg", 0, 0); /* year 1253: a serial */
+    readback(n, "undated/12345678-x.jpg", "12345678", "x", "jpg", 0, 0);
+    readback(n, "undated/19791301-x.jpg", "19791301", "x", "jpg", 0, 0);             /* month 13: a serial */
+    readback(n, "undated/20190511-27.05.06-x.jpg", NULL, "27.05.06-x", "jpg", 3, 0); /* hour 27: not a time */
+    readback(n, "undated/trip2019.jpg", NULL, "trip2019", "jpg", 0, 0);              /* inside a word */
+    readback(n, "undated/DSC_1234.JPG", NULL, "DSC_1234", "JPG", 0, 0);
+    readback(n, "2019/0511/x-20190511-200512-y.jpg", "200512", "x-y", "jpg", 3, 3); /* only the first number */
+    ok(!naming_match(n, "2019/hawaii/x.jpg", &p), "a folder that is not a date: not read");
+    nchk(n,
+         "2019/20190511/20190511-125331-img.jpg",
+         "2019-05-11",
+         0,
+         1,
+         1,
+         NC_FIX,
+         "2019/0511/20190511-125331-img.jpg");
+    nchk(n, "undated/IMG_20190511_125331.JPG", NULL, 0, 1, 1, NC_FIX, "2019/0511/20190511-125331-img.jpg");
+    nchk(n, "2019/0511/20190511-Party.JPEG", "2019-05-11", 0, 1, 1, NC_FIX, "2019/0511/20190511-party.jpg");
+    nchk(n, "2019/0511/20190511-clip.MPEG", "2019-05-11", 0, 1, 1, NC_FIX, "2019/0511/20190511-clip.mpg");
+    nchk(n, "2019/0511/20190511-scan.tiff", "2019-05-11", 0, 1, 1, NC_FIX, "2019/0511/20190511-scan.tif");
+    char* t = NULL;
+    char* w = NULL;
+    naming_check(n, "2019/0511/20190511-Party.jpg", "2019-05-11", 0, 1, 1, NULL, &t, &w);
+    ok(w && !strcmp(w, "case"), "reason: case");
+    g_free(t);
+    g_free(w);
+    naming_check(n, "2019/0511/20190511-party.JPG", "2019-05-11", 0, 1, 1, NULL, &t, &w);
+    ok(w && !strcmp(w, "extension"), "reason: extension");
+    g_free(t);
+    g_free(w);
+    naming_check(n, "2019/0511/20190511-party.png", "2019-05-11", 0, 1, 1, "jpg", &t, &w);
+    ok(t && !strcmp(t, "2019/0511/20190511-party.jpg") && !strcmp(w, "format"), "conversion: new extension");
+    g_free(t);
+    g_free(w);
+    ok(naming_format_allowed(n, "JPEG") && !naming_format_allowed(n, "png"), "allowed formats: jpg only by default");
+    naming_free(n);
+
     char* f = g_build_filename(g_get_tmp_dir(), "qtag-naming-test.cfg", NULL);
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "leave-alone = misc, scans/*/raw\n"
+                        "slug-case = title\n"
+                        "ext-style = lower\n"
+                        "allowed-formats = jpg, PNG, tiff\n"
+                        "jpeg-quality = 85\n",
+                        -1,
+                        NULL);
+    n = naming_load(f, err, sizeof err);
+    ok(n && naming_jpeg_quality(n) == 85, "options read");
+    ok(n && naming_format_allowed(n, "png") && naming_format_allowed(n, "tif") && !naming_format_allowed(n, "bmp"),
+       "allowed formats as listed (spellings folded)");
+    nchk(n, "misc/20190511-x.jpg", "2019-05-11", 0, 1, 1, NC_LEFT, NULL);
+    nchk(n, "scans/1979/raw/x.jpg", "2019-05-11", 0, 1, 1, NC_LEFT, NULL);
+    nchk(n, "miscellany/x.jpg", "2019-05-11", 0, 1, 1, NC_UNKNOWN, NULL);
+    nchk(n,
+         "undated/waldo canyon_fire.JPEG",
+         "2012-06-29",
+         0,
+         1,
+         1,
+         NC_FIX,
+         "2012/0629/20120629-Waldo Canyon_Fire.jpeg");
+    naming_free(n);
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "slug-case = shouty\n",
+                        -1,
+                        NULL);
+    ok(!naming_load(f, err, sizeof err) && strstr(err, "slug-case"), "bad slug-case refused");
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "preferred-format = gif\n",
+                        -1,
+                        NULL);
+    ok(!naming_load(f, err, sizeof err) && strstr(err, "jpg, png or tif"), "preferred-format gif refused");
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "preferred-format = PNG\n",
+                        -1,
+                        NULL);
+    n = naming_load(f, err, sizeof err);
+    ok(n && !strcmp(naming_preferred_format(n), "png") && naming_format_allowed(n, "jpg") &&
+           naming_format_allowed(n, "png") && !naming_format_allowed(n, "bmp"),
+       "preferred-format png: png and jpg allowed");
+    naming_free(n);
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "preferred-format = tiff\n"
+                        "allowed-formats = tif, png\n",
+                        -1,
+                        NULL);
+    ok(!naming_load(f, err, sizeof err) && strstr(err, "must include jpg"), "JPEGs may not be converted");
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "jpeg-quality = 120\n",
+                        -1,
+                        NULL);
+    ok(!naming_load(f, err, sizeof err) && strstr(err, "jpeg-quality"), "bad quality refused");
+    ok(ndate_parse("1499-01-01", &d) == 0 && ndate_parse("2201", &d) == 0, "years outside 1500-2200: no date");
+
     g_file_set_contents(f, policy_default_text(), -1, NULL);
     n = naming_load(f, err, sizeof err);
     ok(n && !strcmp(naming_pattern(n), NAMING_DEFAULT_PATTERN), "default config text: the default pattern");

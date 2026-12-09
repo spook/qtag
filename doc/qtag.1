@@ -1,15 +1,17 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.21.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.22.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
 .B qtag
-[\fIOPTION\fR]... [\fIDIR\fR | \fIPHOTO\fR]
+[\fIOPTION\fR]... [\fIDIR\fR | \fIPHOTO\fR]...
 .SH DESCRIPTION
 .B qtag
-shows the photos and videos under
+shows the photos and videos under each
 .I DIR
-(including its subdirectories) one at a time or
+(including its subdirectories) and each
+.I PHOTO
+named, one at a time or
 as a thumbnail grid, and lets you add and remove tags quickly with the keyboard and
 the mouse together.
 Without a
@@ -20,9 +22,28 @@ section of the configuration file (by default ~/Pictures/library, ~/Pictures,
 ~/Photos/library, ~/Photos, ~/Pics/library, ~/Pics and nine more) that has photos or videos,
 else the current directory; see
 .BR qtag.cfg (5).
-Given a
-.IR PHOTO ,
-it browses that photo's directory and starts on it.
+Given photos, it shows just those (so
+.B qtag wedding\-*.jpg
+shows the wedding photos) and starts on the first.
+.PP
+Everything named must be in one
+.IR library :
+qtag looks up from each folder named (or each photo's folder) for the library's top
+folder: the nearest folder above from which the path fits the
+.B [naming]
+pattern; else the nearest
+.B [places]
+folder it is in; else the nearest folder holding
+.I qtag\-index.csv
+or
+.IR qtag.cfg ;
+else the folder itself.
+Names from two libraries are refused (exit status 2).
+The top folder holds the index file, the library's own
+.IR qtag.cfg ,
+and anchors the naming pattern, so a session on part of a library keeps names and
+folders in step just as one on the whole of it; the index lines of the photos not shown
+are kept.
 .PP
 Tags are stored in each photo's own XMP metadata, in
 .B dc:subject
@@ -64,7 +85,7 @@ lets later starts skip photos that have not changed.
 Mandatory arguments to long options are mandatory for short options too.
 .TP
 .BR \-n ", " \-\-no\-recurse
-Browse only the photos in
+Browse only the photos in each
 .I DIR
 itself, not its subdirectories.
 .TP
@@ -78,7 +99,9 @@ Cannot be combined with
 Keep the photo index in
 .I FILE
 instead of
-.IR DIR /qtag\-index.csv.
+.IR LIBRARY /qtag\-index.csv
+(the library's top folder; see
+.BR DESCRIPTION ).
 .TP
 .B \-\-no\-cache
 Do not read or write a photo index; every photo is read at startup.
@@ -125,14 +148,27 @@ where
 .I why
 is what changes
 .RB ( "file name" ,
-.BR folder ,
-or both),
+.B case
+(the slug's letter case),
+.B extension
+(its spelling, such as
+.B .JPEG
+to
+.BR .jpg ),
+.BR folder ),
 .B CONFLICT
 (the date in its path is not the photo's own date),
 .B TAKEN
 (the new name is already in use), or
 .IB path ": does not fit the naming pattern"
-for names the pattern cannot read (left alone).
+for names that cannot be read (left alone).
+Names the pattern did not write, such as an older layout of folders or a camera's
+.BR IMG_20190511_125331.JPG ,
+are read by looking for a plausible date; see
+.BR qtag.cfg (5).
+Photos in a
+.B leave\-alone
+folder are only counted.
 Then a summary.
 The photo's date is its Date field, else its EXIF date taken (for videos, raw and
 other images, from the sidecar); a date in its path that agrees and is more precise
@@ -158,6 +194,57 @@ The index file and the remembered last photo follow the moves.
 The exit status is 1 when a move failed or conflicts or taken names remain.
 Cannot be used with
 .BR \-r .
+.TP
+.B \-\-convert
+With
+.B \-\-check\-paths
+or
+.BR \-\-fix\-paths :
+also convert stills (PNG, TIFF, BMP, GIF, WebP) whose format is not in
+.B allowed\-formats
+to
+.B preferred\-format
+(JPEG by default; PNG or TIFF, losslessly), named as the pattern says (see
+.BR qtag.cfg (5)).
+For a JPEG, every XMP field in the sidecar and any EXIF the file has go inside it and
+transparency goes onto white; for PNG and TIFF the sidecar goes along.
+The original and its sidecar go to the Trash (a drive without a Trash cannot convert).
+JPEGs themselves are never converted.
+Animated GIFs and WebPs are kept as they are; raw files and videos are never converted.
+The report says
+.B convert png to jpg
+and counts the animations kept.
+.TP
+.BI \-\-test\-only= WHAT
+Print what qtag worked out and exit, changing nothing; for testing.
+.I WHAT
+is one of these (upper or lower case):
+.RS
+.TP 8
+.B ARGS
+the library's top folder, whether the whole library is open, the index file,
+the photo to start on and every photo the arguments came to.
+.TP
+.B CONFIG
+the config file, library and index file used, then every section as qtag interpreted
+it: the tagging policy, the places, and
+.B [naming]
+with the built-in values filled in.
+.TP
+.B TAGS
+each photo's tags,
+.IB path ": " "tag, tag" \fR,\fP
+from the index file when its line is current, else from the photo.
+.TP
+.B NAMES
+for each photo, how its path reads under the pattern (one line, fields separated
+by
+.BR " | " :
+path, its own date, the date in its name and in its folders, serial number, slug,
+extension, what would happen to it, the new path and why); with
+.B \-\-convert
+it includes conversions.
+.RE
 .TP
 .B \-\-split\-commas
 Rewrite tags such as "Dogs, cats" (written by other software as one tag) as
@@ -367,6 +454,10 @@ The list shows each photo that is not where the pattern says, what it would beco
 and why.
 Photos simply in the wrong place are ticked; date conflicts can be ticked to fix them
 anyway; taken names and names the pattern cannot read cannot.
+.B Also convert stills
+adds the stills in formats that are not allowed, as
+.B \-\-convert
+does.
 .B Fix
 renames and moves the ticked photos in the background, after asking; there is no undo.
 .SH READ-ONLY MODE

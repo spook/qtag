@@ -11,6 +11,11 @@ my $dir = tempdir( CLEANUP => 1 );
 my $lib = "$dir/lib";
 $ENV{XDG_CONFIG_HOME} = "$dir/config";    # never the real config or state
 $ENV{XDG_STATE_HOME}  = "$dir/state";
+$ENV{XDG_DATA_HOME}   = "$dir/data";      # its Trash
+make_path("$dir/config/qtag");
+open my $uc, '>', "$dir/config/qtag/qtag.cfg" or die;    # the day-folder layout these photos use
+print $uc "[naming]\npattern = %Y/%Y%m%d/%Y%m%d-{serial}-{slug}.{ext}\n";
+close $uc;
 
 # A photo at rel, with its Date field set to date (none when undef).
 sub photo {
@@ -95,7 +100,7 @@ open my $c, '>', "$dir/own.cfg" or die;
 print $c "[naming]\npattern = by-year/%Y/{slug}-%Y%m%d.{ext}\nundated-string = no-date\n";
 close $c;
 $out = `./qtag --check-paths --no-cache --config $dir/own.cfg $lib`;
-like( $out, qr{^2021/20210304/20210304-b\.jpg: does not fit}m, 'own pattern: old names do not fit' );
+like( $out, qr{^2021/20210304/20210304-b\.jpg -> by-year/2021/b-20210304\.jpg  }m, 'own pattern: old names read and renamed' );
 open $c, '>', "$dir/bad.cfg" or die;
 print $c "[naming]\npattern = %Y/%H%M-{slug}.{ext}\n";
 close $c;

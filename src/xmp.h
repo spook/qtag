@@ -11,6 +11,10 @@ int xmp_read_tags(const char* path, GPtrArray* out);
  * *taken in the same pass (either may be NULL; results are g_malloc'd or stay NULL). 0 ok, -1 error. */
 int xmp_read_index(const char* path, GPtrArray* out, char** date, char** taken);
 
+/* Date taken from a file that is a TIFF structure (a TIFF image, a raw file): "YYYY-MM-DD HH:MM:SS" (g_free), or
+ * NULL. */
+char* xmp_tiff_file_date(const char* path);
+
 /* Rewrite the file with exactly these tags (n may be 0). Atomic. 0 ok, -1 error. */
 int xmp_write_tags(const char* path, char** tags, int n, char* err, size_t errlen);
 

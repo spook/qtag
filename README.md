@@ -418,3 +418,33 @@ undated-string = undated
   going on without the broken part (a bad `[naming]` turns syncing off; it does not fall back to the built-in
   pattern). The command-line modes still stop with exit status 1.
 - Renaming a tag now rewrites only the photos the index says carry it, not every photo in the library.
+
+## v0.22: one library, many arguments; smart reading; formats
+
+- **Arguments:** any number of files and folders, `qtag wedding-*.jpg` shows just those photos. qtag
+  looks up from them for the library's top folder (where the `[naming]` pattern fits, else a `[places]`
+  folder, else one with `qtag-index.csv` or `qtag.cfg`); that folder holds the index file and anchors the
+  pattern, so a session on part of a library keeps names in step too. Arguments from two libraries are
+  refused (exit 2). The menu entry passes `%F`, so several photos selected in a file manager open as a set.
+- **New default pattern:** `%Y/%m%d/%Y%m%d-{serial}-{slug}.{ext}` (year, then month-day folders).
+  To keep day folders, set `pattern = %Y/%Y%m%d/%Y%m%d-{serial}-{slug}.{ext}`.
+- **Smart reader:** names the pattern did not write are still read when every folder is a date (or
+  `undated`, `YEAR-undated`): the first number in the file name is a date only when it makes sense (year
+  1500–2200, a real month and day, `00` for unknown), then a separated time, then a serial number;
+  `125331` (year 1253) is a serial, so is `0042`. `IMG_20190511_125331.JPG` becomes
+  `2019/0511/20190511-125331-img.jpg`. So Check / Fix can move a library from an older layout.
+- **Extensions and case:** `ext-style = canonical` (default) writes `.jpg`, `.mpg`, `.tif` in lower case;
+  `slug-case = lower` (default), `upper`, `title` or `keep`. Case-only renames work on drives that ignore case.
+- **`leave-alone = misc, ...`:** folders (or globs) never renamed, moved or converted.
+- **Formats:** `preferred-format = jpg | png | tif`, `allowed-formats = jpg, png`, `jpeg-quality = 92`.
+  With `--convert` (or the Tools window's *Also convert stills* box) other stills are converted: to JPEG,
+  every XMP field from the sidecar and any EXIF go inside; to PNG or TIFF (lossless, transparency kept) the
+  sidecar goes along and a TIFF's own EXIF date becomes its Date field. The original and its sidecar go to
+  the Trash. JPEGs are never converted (`jpg` must stay allowed: a lossless JPEG copy is several times bigger
+  and no better), nor are animated GIFs and WebPs, raw files and videos. No new libraries: gdk-pixbuf already
+  writes PNG and TIFF.
+- TIFF images' own EXIF date taken is now read (it was only read for raw files).
+- **`--test-only=WHAT`** prints what qtag worked out and exits, changing nothing: `ARGS` (the library,
+  index file and photos the arguments came to), `NAMES` (how each path reads: dates, serial, slug,
+  extension, and what would happen), `CONFIG` (every config section as interpreted, defaults filled in),
+  `TAGS` (each photo's tags).

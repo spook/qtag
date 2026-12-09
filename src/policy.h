@@ -3,6 +3,7 @@
 #define QTAG_POLICY_H
 
 #include <glib.h>
+#include <stdio.h>
 
 typedef struct Policy Policy;
 
@@ -31,6 +32,9 @@ char* policy_rewrite(const Policy* p, const char* tag, int year, const char** ru
 /* The folders of the [places] section, in file order, as written (g_free'd with the policy); NULL when there is none.
  */
 const GPtrArray* policy_places(const Policy* p);
+
+/* Print the groups, synonyms and rewrite rules as read, one per line under their section names. */
+void policy_dump(const Policy* p, FILE* out);
 
 /* Counts, for messages. */
 int policy_ngroups(const Policy* p);

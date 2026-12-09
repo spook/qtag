@@ -55,6 +55,39 @@ size_t photolist_scan(PhotoList* pl, const char* root, int recurse) {
     return pl->n;
 }
 
+/* Append a directory's photos. */
+size_t photolist_add_dir(PhotoList* pl, const char* dir, int recurse) {
+    GPtrArray* a = g_ptr_array_new();
+    walk(dir, a, recurse);
+    pl->paths = g_renew(char*, pl->paths, pl->n + a->len + 1);
+    memcpy(pl->paths + pl->n, a->pdata, a->len * sizeof(char*));
+    pl->n += a->len;
+    size_t n = a->len;
+    g_ptr_array_free(a, TRUE);
+    return n;
+}
+
+/* Append one file. */
+void photolist_add(PhotoList* pl, const char* path) {
+    pl->paths          = g_renew(char*, pl->paths, pl->n + 2);
+    pl->paths[pl->n++] = g_strdup(path);
+}
+
+/* Sort and drop duplicates. */
+void photolist_sort(PhotoList* pl) {
+    if (!pl->n)
+        return;
+    qsort(pl->paths, pl->n, sizeof(char*), cmp);
+    size_t w = 1;
+    for (size_t r = 1; r < pl->n; r++) {
+        if (!strcmp(pl->paths[r], pl->paths[w - 1]))
+            g_free(pl->paths[r]);
+        else
+            pl->paths[w++] = pl->paths[r];
+    }
+    pl->n = w;
+}
+
 /* Binary search by the same comparator. */
 long photolist_find(const PhotoList* pl, const char* path) {
     size_t lo = 0;

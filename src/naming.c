@@ -1,6 +1,7 @@
 /* naming.c: the file naming pattern. One pattern both writes names (render) and reads them back (match): every way
  * a name can come out (each date precision, with or without a serial, slug or extension) is rendered once as a
- * regular expression, so reading is the exact inverse of writing. */
+ * regular expression, so reading is the exact inverse of writing. Names the pattern did not write (another layout,
+ * a camera's IMG_20190511_125331.JPG) are read by a smart reader that looks for a plausible date. */
 #include "naming.h"
 
 #include <stdio.h>
@@ -29,6 +30,12 @@ typedef struct {
 struct Naming {
     char*      pattern;
     char*      undated;
+    GPtrArray* leave;     /* leave-alone: folders (or globs) never touched */
+    int        ext_style; /* 0 canonical, 1 lower, 2 keep */
+    int        slug_case; /* 0 lower, 1 upper, 2 title, 3 keep */
+    char*      preferred; /* preferred-format */
+    GPtrArray* allowed;   /* allowed-formats (canonical extensions) */
+    int        quality;   /* jpeg-quality */
     int        on;
     int        dir_dated;
     int        file_dated;
@@ -72,7 +79,7 @@ static int level_ok(const NDate* d, int L) {
     int x = d->v[L];
     switch (L) {
         case 1:
-            return x >= 1 && x <= 9999;
+            return x >= 1500 && x <= 2200;
         case 2:
             return x >= 1 && x <= 12;
         case 3:
@@ -82,8 +89,30 @@ static int level_ok(const NDate* d, int L) {
         case 5:
             return x >= 0 && x <= 59;
         default:
-            return x >= 0 && x <= 60;
+            return x >= 0 && x <= 59;
     }
+}
+
+/* Make d a date from its values v[1..top]: a 00 month or day means unknown from there on (everything after must be
+ * 00 too). 1 if it is a plausible date (year 1500-2200, real month, day and time). */
+static int settle(NDate* d, int top) {
+    d->prec = 0;
+    d->have = 0;
+    for (int L = 1; L <= top; L++) {
+        if ((L == 2 || L == 3) && d->v[L] == 0) {
+            for (int M = L + 1; M <= top; M++)
+                if (d->v[M])
+                    return 0;
+            break;
+        }
+        if (!level_ok(d, L))
+            return 0;
+        d->prec = L;
+        d->have |= 1u << L;
+    }
+    for (int L = d->prec + 1; L <= 6; L++)
+        d->v[L] = 0;
+    return d->prec > 0;
 }
 
 /* Exactly n digits at *p (and no more); advances. -1 if not. */
@@ -179,6 +208,11 @@ void naming_free(Naming* n) {
         return;
     g_free(n->pattern);
     g_free(n->undated);
+    g_free(n->preferred);
+    if (n->leave)
+        g_ptr_array_free(n->leave, TRUE);
+    if (n->allowed)
+        g_ptr_array_free(n->allowed, TRUE);
     if (n->comps)
         g_ptr_array_free(n->comps, TRUE);
     if (n->dirc)
@@ -491,7 +525,12 @@ static int comp_check(const Comp* c, int is_file, char* err, size_t errlen) {
 
 /* Compile. */
 Naming* naming_new(const char* pattern_in, const char* undated_in, char* err, size_t errlen) {
-    Naming* n  = g_new0(Naming, 1);
+    Naming* n    = g_new0(Naming, 1);
+    n->leave     = g_ptr_array_new_with_free_func(g_free);
+    n->preferred = g_strdup("jpg");
+    n->allowed   = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(n->allowed, g_strdup("jpg"));
+    n->quality = 92;
     n->pattern = g_strstrip(g_strdup(pattern_in ? pattern_in : ""));
     n->undated = g_strstrip(g_strdup(undated_in ? undated_in : NAMING_DEFAULT_UNDATED));
     if (!*n->undated || strchr(n->undated, '/')) {
@@ -541,10 +580,155 @@ Naming* naming_new(const char* pattern_in, const char* undated_in, char* err, si
     return n;
 }
 
+static const char* const OPTION_KEYS[] =
+    {"leave-alone", "ext-style", "slug-case", "preferred-format", "allowed-formats", "jpeg-quality", NULL};
+
+static int is_option(const char* k) {
+    for (const char* const* o = OPTION_KEYS; *o; o++)
+        if (!g_ascii_strcasecmp(k, *o))
+            return 1;
+    return 0;
+}
+
+/* The extension as written: lower case, and jpeg / jpe -> jpg, mpeg -> mpg, tiff -> tif (style 0); lower case only
+ * (1); as it is (2). g_free. */
+static char* canon_ext(const char* e, int style) {
+    if (!e)
+        return NULL;
+    if (style == 2)
+        return g_strdup(e);
+    char* l = g_ascii_strdown(e, -1);
+    if (style == 1)
+        return l;
+    static const char* const map[][2] = {{"jpeg", "jpg"}, {"jpe", "jpg"}, {"mpeg", "mpg"}, {"tiff", "tif"}};
+    for (size_t i = 0; i < G_N_ELEMENTS(map); i++)
+        if (!strcmp(l, map[i][0])) {
+            g_free(l);
+            return g_strdup(map[i][1]);
+        }
+    return l;
+}
+
+/* Comma-separated words, trimmed, empty ones dropped. */
+static GPtrArray* words(const char* v) {
+    GPtrArray* a = g_ptr_array_new_with_free_func(g_free);
+    char**     w = g_strsplit(v ? v : "", ",", -1);
+    for (char** q = w; *q; q++) {
+        char* t = g_strstrip(g_strdup(*q));
+        if (*t)
+            g_ptr_array_add(a, t);
+        else
+            g_free(t);
+    }
+    g_strfreev(w);
+    return a;
+}
+
+/* Apply the optional keys; 0 on a bad value (err says why). */
+static int set_options(Naming* n, GKeyFile* o, char* err, size_t errlen) {
+    char* v;
+    if ((v = g_key_file_get_string(o, "o", "leave-alone", NULL))) {
+        g_ptr_array_free(n->leave, TRUE);
+        n->leave = words(v);
+        for (guint i = 0; i < n->leave->len; i++) { /* folders as written, without a trailing / */
+            char* e = n->leave->pdata[i];
+            while (*e && e[strlen(e) - 1] == '/')
+                e[strlen(e) - 1] = 0;
+        }
+        g_free(v);
+    }
+    if ((v = g_key_file_get_string(o, "o", "ext-style", NULL))) {
+        g_strstrip(v);
+        n->ext_style = !g_ascii_strcasecmp(v, "canonical") ? 0
+                       : !g_ascii_strcasecmp(v, "lower")   ? 1
+                       : !g_ascii_strcasecmp(v, "keep")    ? 2
+                                                           : -1;
+        if (n->ext_style < 0)
+            g_snprintf(err, errlen, "ext-style \"%s\": use canonical, lower or keep", v);
+        g_free(v);
+        if (n->ext_style < 0)
+            return 0;
+    }
+    if ((v = g_key_file_get_string(o, "o", "slug-case", NULL))) {
+        g_strstrip(v);
+        n->slug_case = !g_ascii_strcasecmp(v, "lower")   ? 0
+                       : !g_ascii_strcasecmp(v, "upper") ? 1
+                       : !g_ascii_strcasecmp(v, "title") ? 2
+                       : !g_ascii_strcasecmp(v, "keep")  ? 3
+                                                         : -1;
+        if (n->slug_case < 0)
+            g_snprintf(err, errlen, "slug-case \"%s\": use lower, upper, title or keep", v);
+        g_free(v);
+        if (n->slug_case < 0)
+            return 0;
+    }
+    if ((v = g_key_file_get_string(o, "o", "preferred-format", NULL))) {
+        char* f = canon_ext(g_strstrip(v), 0);
+        g_free(v);
+        if (strcmp(f, "jpg") && strcmp(f, "png") && strcmp(f, "tif")) {
+            g_snprintf(err, errlen, "preferred-format \"%s\": use jpg, png or tif", f);
+            g_free(f);
+            return 0;
+        }
+        g_free(n->preferred);
+        n->preferred = f;
+    }
+    GPtrArray* al     = NULL;
+    int        listed = 0;
+    if ((v = g_key_file_get_string(o, "o", "allowed-formats", NULL))) {
+        listed = 1;
+        al     = words(v);
+        g_free(v);
+        for (guint i = 0; i < al->len; i++) {
+            char* c = canon_ext(al->pdata[i], 0);
+            g_free(al->pdata[i]);
+            al->pdata[i] = c;
+        }
+    }
+    else
+        al = g_ptr_array_new_with_free_func(g_free);
+    int has_pref = 0;
+    for (guint i = 0; i < al->len; i++)
+        has_pref |= !strcmp(al->pdata[i], n->preferred);
+    if (!has_pref)
+        g_ptr_array_insert(al, 0, g_strdup(n->preferred));
+    int has_jpg = 0;
+    for (guint i = 0; i < al->len; i++)
+        has_jpg |= !strcmp(al->pdata[i], "jpg");
+    if (!has_jpg && !listed) { /* not listed: the preferred format and JPEG */
+        g_ptr_array_add(al, g_strdup("jpg"));
+        has_jpg = 1;
+    }
+    if (!has_jpg) { /* JPEGs are never converted: a lossless copy of one is bigger and no better */
+        g_snprintf(err,
+                   errlen,
+                   "allowed-formats must include jpg (with preferred-format = %s, JPEGs would be converted, which "
+                   "makes them several times bigger and no better)",
+                   n->preferred);
+        g_ptr_array_free(al, TRUE);
+        return 0;
+    }
+    g_ptr_array_free(n->allowed, TRUE);
+    n->allowed = al;
+    if ((v = g_key_file_get_string(o, "o", "jpeg-quality", NULL))) {
+        char* end = NULL;
+        long  q   = strtol(g_strstrip(v), &end, 10);
+        int   ok  = end && !*end && q >= 1 && q <= 100;
+        if (!ok)
+            g_snprintf(err, errlen, "jpeg-quality \"%s\": use a number from 1 to 100", v);
+        g_free(v);
+        if (!ok)
+            return 0;
+        n->quality = (int)q;
+    }
+    return 1;
+}
+
 /* The [naming] section of a file. */
 Naming* naming_load(const char* file, char* err, size_t errlen) {
     char*     pattern = g_strdup(NAMING_DEFAULT_PATTERN);
     char*     undated = g_strdup(NAMING_DEFAULT_UNDATED);
+    GKeyFile* opts    = g_key_file_new(); /* the other keys, applied once the pattern compiles */
     GKeyFile* kf      = g_key_file_new();
     GError*   e       = NULL;
     Naming*   n       = NULL;
@@ -572,8 +756,18 @@ Naming* naming_load(const char* file, char* err, size_t errlen) {
                         g_free(undated);
                         undated = v;
                     }
+                    else if (is_option(keys[k])) {
+                        char* lk = g_ascii_strdown(keys[k], -1);
+                        g_key_file_set_string(opts, "o", lk, v ? v : "");
+                        g_free(lk);
+                        g_free(v);
+                    }
                     else {
-                        bad = g_strdup_printf("[naming]: unknown key \"%s\" (known: pattern, undated-string)", keys[k]);
+                        bad = g_strdup_printf(
+                            "[naming]: unknown key \"%s\" (known: pattern, undated-string, "
+                            "leave-alone, ext-style, slug-case, preferred-format, "
+                            "allowed-formats, jpeg-quality)",
+                            keys[k]);
                         g_free(v);
                     }
                 }
@@ -587,7 +781,13 @@ Naming* naming_load(const char* file, char* err, size_t errlen) {
         n            = naming_new(pattern, undated, e2, sizeof e2);
         if (!n)
             bad = g_strdup_printf("[naming]: %s", e2);
+        else if (!set_options(n, opts, e2, sizeof e2)) {
+            bad = g_strdup_printf("[naming]: %s", e2);
+            naming_free(n);
+            n = NULL;
+        }
     }
+    g_key_file_free(opts);
     if (bad) {
         g_snprintf(err, errlen, "%s", bad);
         g_free(bad);
@@ -613,6 +813,94 @@ const char* naming_pattern(const Naming* n) {
 const char* naming_undated(const Naming* n) {
     return n ? n->undated : NAMING_DEFAULT_UNDATED;
 }
+const char* naming_preferred_format(const Naming* n) {
+    return n ? n->preferred : "jpg";
+}
+int naming_jpeg_quality(const Naming* n) {
+    return n ? n->quality : 92;
+}
+
+/* Is a file with this extension in an allowed format? */
+int naming_format_allowed(const Naming* n, const char* ext) {
+    char* c  = canon_ext(ext ? ext : "", 0);
+    int   ok = 0;
+    for (guint i = 0; n && i < n->allowed->len && !ok; i++)
+        ok = !strcmp(c, n->allowed->pdata[i]);
+    g_free(c);
+    return ok;
+}
+
+/* The allowed formats, comma separated (g_free). */
+char* naming_allowed_text(const Naming* n) {
+    GString* g = g_string_new(NULL);
+    for (guint i = 0; n && i < n->allowed->len; i++)
+        g_string_append_printf(g,
+                               "%s%s",
+                               i == 0                     ? ""
+                               : i + 1 == n->allowed->len ? " or "
+                                                          : ", ",
+                               (char*)n->allowed->pdata[i]);
+    return g_string_free(g, FALSE);
+}
+
+/* As used. */
+void naming_dump(const Naming* n, FILE* out) {
+    static const char* const es[] = {"canonical", "lower", "keep"};
+    static const char* const sc[] = {"lower", "upper", "title", "keep"};
+    fprintf(out, "[naming]\n");
+    if (!n) {
+        fprintf(out, "(wrong in the config file: off)\n");
+        return;
+    }
+    fprintf(out, "pattern = %s%s\n", n->pattern, n->on ? "" : "   (empty: off)");
+    fprintf(out, "undated-string = %s\n", n->undated);
+    fprintf(out, "leave-alone =");
+    for (guint i = 0; i < n->leave->len; i++)
+        fprintf(out, "%s%s", i ? ", " : " ", (char*)n->leave->pdata[i]);
+    fprintf(out,
+            "\n"
+            "ext-style = %s\n"
+            "slug-case = %s\n"
+            "preferred-format = %s\n"
+            "allowed-formats =",
+            es[n->ext_style],
+            sc[n->slug_case],
+            n->preferred);
+    for (guint i = 0; i < n->allowed->len; i++)
+        fprintf(out, "%s%s", i ? ", " : " ", (char*)n->allowed->pdata[i]);
+    fprintf(out,
+            "\n"
+            "jpeg-quality = %d\n"
+            "# date in the folders: %s; date in the file name: %s\n",
+            n->quality,
+            naming_dir_dated(n) ? "yes" : "no",
+            naming_file_dated(n) ? "yes" : "no");
+}
+
+/* Is rel in a leave-alone folder (or does it match a leave-alone glob)? */
+int naming_left_alone(const Naming* n, const char* rel) {
+    for (guint i = 0; n && i < n->leave->len; i++) {
+        const char* e    = n->leave->pdata[i];
+        size_t      el   = strlen(e);
+        int         glob = strpbrk(e, "*?") != NULL;
+        if (!glob && !strncmp(rel, e, el) && (rel[el] == '/' || rel[el] == 0))
+            return 1;
+        if (glob) { /* against each leading part of the path */
+            for (const char* p = rel;; p++) {
+                if (*p == '/' || *p == 0) {
+                    char* pre = g_strndup(rel, (gsize)(p - rel));
+                    int   hit = g_pattern_match_simple(e, pre);
+                    g_free(pre);
+                    if (hit)
+                        return 1;
+                }
+                if (!*p)
+                    break;
+            }
+        }
+    }
+    return 0;
+}
 
 /* Fill d (and the strings) from a match; 0 if a date in it is not a real date. */
 static int take(const Cand* c, GMatchInfo* mi, NDate* d, NameParts* p) {
@@ -633,12 +921,14 @@ static int take(const Cand* c, GMatchInfo* mi, NDate* d, NameParts* p) {
         else
             g_free(s);
     }
-    while (d->prec < 6 && (d->have & (1u << (d->prec + 1))))
-        d->prec++;
-    for (int L = 1; L <= d->prec; L++)
-        if (!level_ok(d, L))
-            return 0;
-    return 1;
+    int top = 0;
+    while (top < 6 && (d->have & (1u << (top + 1))))
+        top++;
+    if (!top) {
+        d->have = 0;
+        return 1;
+    }
+    return settle(d, top);
 }
 
 /* Match one side against its candidates. */
@@ -659,7 +949,167 @@ static int match_side(GPtrArray* cands, const char* s, NDate* d, NameParts* p) {
     return 0;
 }
 
-/* Read a path back. */
+/* Folder fit. */
+int naming_dir_fits(const Naming* n, const char* reldir) {
+    NDate d;
+    return naming_on(n) && *reldir && match_side(n->dirc, reldir, &d, NULL);
+}
+
+/*
+ *  -- The smart reader: names the pattern did not write --
+ */
+
+static int is_sep(char c) {
+    return c == '-' || c == '_' || c == '.' || c == ' ';
+}
+
+/* Length of the run of ASCII digits at s. */
+static size_t digit_run(const char* s) {
+    size_t n = 0;
+    while (g_ascii_isdigit(s[n]))
+        n++;
+    return n;
+}
+
+static int num(const char* s, int n) {
+    int v = 0;
+    for (int i = 0; i < n; i++)
+        v = v * 10 + (s[i] - '0');
+    return v;
+}
+
+/*
+ * A plausible date at s: YYYYMMDD, YYYYMM or YYYY (a run of exactly 8, 6 or 4 digits), or YYYY-MM[-DD] with one
+ * separator (- _ . or space). Returns the characters it takes (0: no date there).
+ */
+static size_t date_at(const char* s, NDate* d) {
+    memset(d, 0, sizeof *d);
+    size_t r = digit_run(s);
+    if (r == 8 || r == 6) {
+        d->v[1] = num(s, 4);
+        d->v[2] = num(s + 4, 2);
+        if (r == 8)
+            d->v[3] = num(s + 6, 2);
+        return settle(d, r == 8 ? 3 : 2) ? r : 0;
+    }
+    if (r != 4)
+        return 0;
+    d->v[1]    = num(s, 4);
+    size_t k   = 4;
+    int    top = 1;
+    char   sep = s[4];
+    if (is_sep(sep) && digit_run(s + 5) == 2) {
+        d->v[2] = num(s + 5, 2);
+        k       = 7;
+        top     = 2;
+        if (s[7] == sep && digit_run(s + 8) == 2) {
+            d->v[3] = num(s + 8, 2);
+            k       = 10;
+            top     = 3;
+        }
+    }
+    if (settle(d, top))
+        return k;
+    memset(d, 0, sizeof *d); /* 1979-13: the year alone */
+    d->v[1] = num(s, 4);
+    return settle(d, 1) ? 4 : 0;
+}
+
+/* A time right after a full date: a separator (or T), then HH:MM[:SS] with : . or - between (the same each time).
+ * Returns the characters it takes (0: none); d gains the time. */
+static size_t time_at(const char* s, NDate* d) {
+    if (d->prec != 3 || !(is_sep(s[0]) || s[0] == 'T') || digit_run(s + 1) != 2)
+        return 0;
+    char t = s[3];
+    if (!(t == ':' || t == '.' || t == '-') || digit_run(s + 4) != 2)
+        return 0;
+    NDate e    = *d;
+    e.v[4]     = num(s + 1, 2);
+    e.v[5]     = num(s + 4, 2);
+    int    top = 5;
+    size_t k   = 6;
+    if (s[6] == t && digit_run(s + 7) == 2) {
+        e.v[6] = num(s + 7, 2);
+        top    = 6;
+        k      = 9;
+    }
+    if (!settle(&e, top) || e.prec != top)
+        return 0;
+    *d = e;
+    return k;
+}
+
+/* s without separators at either end (g_free; NULL if nothing is left). */
+static char* trim_seps(const char* s, size_t n) {
+    while (n && is_sep(*s)) {
+        s++;
+        n--;
+    }
+    while (n && is_sep(s[n - 1]))
+        n--;
+    return n ? g_strndup(s, n) : NULL;
+}
+
+/* Read a file name: its extension, then the first number in it, if that is a plausible date (with a time and a
+ * serial number after it); everything else is the slug. */
+static void smart_file(const char* name, NameParts* p) {
+    const char* dot  = strrchr(name, '.');
+    char*       stem = dot && dot != name && dot[1] ? g_strndup(name, (gsize)(dot - name)) : g_strdup(name);
+    p->ext           = dot && dot != name && dot[1] ? g_strdup(dot + 1) : NULL;
+    memset(&p->fdate, 0, sizeof p->fdate);
+    const char* f = stem;
+    while (*f && !g_ascii_isdigit(*f))
+        f++;
+    size_t k = 0;
+    if (*f && (f == stem || !g_ascii_isalnum(f[-1])))
+        k = date_at(f, &p->fdate);
+    if (!k) {
+        memset(&p->fdate, 0, sizeof p->fdate);
+        p->slug = trim_seps(stem, strlen(stem));
+        g_free(stem);
+        return;
+    }
+    const char* after = f + k;
+    after += time_at(after, &p->fdate);
+    if (is_sep(after[0])) {
+        size_t r = digit_run(after + 1);
+        if (r && (!after[1 + r] || is_sep(after[1 + r]))) {
+            p->serial = g_strndup(after + 1, r);
+            after += 1 + r;
+        }
+    }
+    char* pre  = trim_seps(stem, (size_t)(f - stem));
+    char* post = trim_seps(after, strlen(after));
+    p->slug    = pre && post ? g_strconcat(pre, "-", post, NULL) : g_strdup(pre ? pre : post);
+    g_free(pre);
+    g_free(post);
+    g_free(stem);
+}
+
+/* Read a folder path: every part must be a date, the undated word, or DATE-undated. 1 if so (d gets the deepest
+ * date); "" (the library's top) is fine too. */
+static int smart_dir(const char* dir, const char* undated, NDate* d) {
+    memset(d, 0, sizeof *d);
+    if (!*dir)
+        return 1;
+    char** parts = g_strsplit(dir, "/", -1);
+    int    ok    = 1;
+    for (char** q = parts; *q && ok; q++) {
+        if (!strcmp(*q, undated))
+            continue;
+        NDate  e;
+        size_t k = date_at(*q, &e);
+        if (k && (!(*q)[k] || (is_sep((*q)[k]) && !strcmp(*q + k + 1, undated))))
+            *d = e;
+        else
+            ok = 0;
+    }
+    g_strfreev(parts);
+    return ok;
+}
+
+/* Read a path back: through the pattern when it fits; else (or for a name with no date where the smart reader
+ * finds one) with the smart reader. */
 int naming_match(const Naming* n, const char* rel, NameParts* p) {
     memset(p, 0, sizeof *p);
     if (!naming_on(n))
@@ -667,7 +1117,22 @@ int naming_match(const Naming* n, const char* rel, NameParts* p) {
     const char* slash = strrchr(rel, '/');
     char*       dir   = slash ? g_strndup(rel, (gsize)(slash - rel)) : g_strdup("");
     const char* file  = slash ? slash + 1 : rel;
-    int         ok    = match_side(n->dirc, dir, &p->ddate, NULL) && match_side(n->filec, file, &p->fdate, p);
+    int         ok    = match_side(n->dirc, dir, &p->ddate, NULL) || smart_dir(dir, n->undated, &p->ddate);
+    if (ok && !(match_side(n->filec, file, &p->fdate, p) && p->fdate.prec)) {
+        NameParts sm = {0};
+        smart_file(file, &sm);
+        if (sm.fdate.prec || !p->slug) { /* the smart reader found a date, or the pattern did not fit at all */
+            g_free(p->serial);
+            g_free(p->slug);
+            g_free(p->ext);
+            p->fdate  = sm.fdate;
+            p->serial = sm.serial;
+            p->slug   = sm.slug;
+            p->ext    = sm.ext;
+        }
+        else
+            naming_parts_clear(&sm);
+    }
     g_free(dir);
     if (!ok)
         naming_parts_clear(p);
@@ -688,6 +1153,34 @@ static char* dir_of(const char* rel, const char** file) {
     return s ? g_strndup(rel, (gsize)(s - rel)) : g_strdup("");
 }
 
+/* s in the slug case: 0 lower, 1 upper, 2 title (capital after the start and each - _ . or space), 3 as it is. */
+static char* recase(const char* s, int mode) {
+    if (!s)
+        return NULL;
+    if (mode == 0)
+        return g_utf8_strdown(s, -1);
+    if (mode == 1)
+        return g_utf8_strup(s, -1);
+    if (mode == 3)
+        return g_strdup(s);
+    GString* g     = g_string_new(NULL);
+    int      start = 1;
+    for (const char* q = s; *q; q = g_utf8_next_char(q)) {
+        gunichar c = g_utf8_get_char(q);
+        g_string_append_unichar(g, start ? g_unichar_toupper(c) : g_unichar_tolower(c));
+        start = c == '-' || c == '_' || c == '.' || c == ' ';
+    }
+    return g_string_free(g, FALSE);
+}
+
+/* Join reasons: "a", "a and b", "a, b and c". */
+static char* reasons(GPtrArray* r) {
+    GString* g = g_string_new(NULL);
+    for (guint i = 0; i < r->len; i++)
+        g_string_append_printf(g, "%s%s", i == 0 ? "" : i + 1 == r->len ? " and " : ", ", (char*)r->pdata[i]);
+    return g_string_free(g, FALSE);
+}
+
 /* Where should rel go? */
 NameCheck naming_check(const Naming* n,
                        const char*   rel,
@@ -695,6 +1188,7 @@ NameCheck naming_check(const Naming* n,
                        int           explicit_date,
                        int           use_dir,
                        int           use_file,
+                       const char*   new_ext,
                        char**        target,
                        char**        why) {
     if (target)
@@ -703,6 +1197,11 @@ NameCheck naming_check(const Naming* n,
         *why = NULL;
     if (!naming_on(n))
         return NC_OK;
+    if (naming_left_alone(n, rel)) {
+        if (why)
+            *why = g_strdup("left alone ([naming] leave-alone)");
+        return NC_LEFT;
+    }
     NameParts p;
     if (!naming_match(n, rel, &p)) {
         if (why)
@@ -723,13 +1222,15 @@ NameCheck naming_check(const Naming* n,
                 use = *pd; /* the path knows more, and agrees */
         }
     }
-    char*       full = naming_render(n, &use, p.serial, p.slug, p.ext);
+    char*       ext  = new_ext ? g_strdup(new_ext) : canon_ext(p.ext, n->ext_style);
+    char*       slug = recase(p.slug, n->slug_case);
+    char*       full = naming_render(n, &use, p.serial, slug, ext);
     const char* tf;
     const char* rf;
     char*       td  = dir_of(full, &tf);
     char*       rd  = dir_of(rel, &rf);
     char*       nd  = use_dir ? td : rd;
-    const char* nf  = use_file ? tf : rf;
+    const char* nf  = use_file || new_ext ? tf : rf;
     char*       out = *nd ? g_strconcat(nd, "/", nf, NULL) : g_strdup(nf);
     int         dch = strcmp(nd, rd) != 0;
     int         fch = strcmp(nf, rf) != 0;
@@ -742,8 +1243,23 @@ NameCheck naming_check(const Naming* n,
         g_free(a);
         g_free(b);
     }
-    else if (why && st == NC_FIX)
-        *why = g_strdup(dch && fch ? "file name and folder" : dch ? "folder" : "file name");
+    else if (why && st == NC_FIX) {
+        GPtrArray*  r    = g_ptr_array_new();
+        const char* rdot = strrchr(rf, '.');
+        const char* ndot = strrchr(nf, '.');
+        size_t      rl   = rdot ? (size_t)(rdot - rf) : strlen(rf);
+        size_t      nl   = ndot ? (size_t)(ndot - nf) : strlen(nf);
+        if (fch) {
+            if (rl != nl || strncmp(rf, nf, rl))
+                g_ptr_array_add(r, rl == nl && !g_ascii_strncasecmp(rf, nf, rl) ? "case" : "file name");
+            if (g_strcmp0(rdot, ndot))
+                g_ptr_array_add(r, new_ext ? "format" : "extension");
+        }
+        if (dch)
+            g_ptr_array_add(r, "folder");
+        *why = reasons(r);
+        g_ptr_array_free(r, TRUE);
+    }
     if (target && st != NC_OK)
         *target = out;
     else
@@ -751,6 +1267,8 @@ NameCheck naming_check(const Naming* n,
     g_free(full);
     g_free(td);
     g_free(rd);
+    g_free(ext);
+    g_free(slug);
     naming_parts_clear(&p);
     return st;
 }

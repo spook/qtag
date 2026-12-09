@@ -1,5 +1,5 @@
 .\" qtag.cfg(5): the qtag tagging policy file. Format with: man -l doc/qtag.cfg.5
-.TH QTAG.CFG 5 "December 2026" "qtag 0.21.0" "File Formats"
+.TH QTAG.CFG 5 "December 2026" "qtag 0.22.0" "File Formats"
 .SH NAME
 qtag.cfg \- configuration for qtag: tagging policy, photo folders, file naming
 .SH SYNOPSIS
@@ -125,7 +125,7 @@ window, and by
 .B qtag \-\-check\-paths
 and
 .BR \-\-fix\-paths .
-Two keys:
+Its keys:
 .TP
 .BI "pattern = " pattern
 Where a photo belongs, relative to the library: parts separated by
@@ -175,6 +175,73 @@ An empty pattern switches all of this off.
 .BI "undated-string = " word
 The word for a folder whose date is not fully known (default
 .BR undated ).
+.TP
+.BI "leave-alone = " "folder, folder, ..."
+Folders (relative to the library, or globs such as
+.BR scans/*/raw )
+whose photos are never renamed, moved or converted, such as a
+.B misc
+folder of screenshots.
+.TP
+.BR "ext-style = canonical" " | " lower " | " keep
+How extensions are written:
+.B canonical
+(the default) is lower case with one spelling each
+.RB ( .jpeg ", " .jpe
+become
+.BR .jpg ,
+.B .mpeg
+.BR .mpg ,
+.B .tiff
+.BR .tif );
+.B lower
+only lower-cases;
+.B keep
+leaves them as they are.
+.TP
+.BR "slug-case = lower" " | " upper " | " title " | " keep
+The letter case of the slug (the default is
+.BR lower ).
+.B title
+gives a capital after the start and after each \- _ . or space and lower case
+elsewhere, so it knows no names:
+.B iphone
+becomes
+.BR Iphone .
+A rename that only changes case also works on drives that ignore case.
+.TP
+.BR "preferred-format = jpg" " | " png " | " tif
+What conversion writes (default
+.BR jpg ).
+.B jpg
+is lossy and small; every XMP field from the sidecar and any EXIF go inside the
+JPEG, and transparency goes onto white.
+.B png
+and
+.B tif
+are lossless and keep transparency; the tags stay in a sidecar, copied to the new
+file's name, and a date the original had only in its own EXIF (a TIFF's) is put in
+it as the Date field.
+Converting a JPEG to a lossless format makes it several times bigger and no better,
+so JPEGs are never converted:
+.B jpg
+must be an allowed format.
+.TP
+.BI "allowed-formats = " "jpg, png, ..."
+The still formats that are kept as they are; with
+.B qtag \-\-convert
+or the Tools window's
+.B Also convert stills
+box, other stills (PNG, TIFF, BMP, GIF, WebP) are converted to the preferred format.
+Without this key the preferred format and
+.B jpg
+are allowed; a list given here must include
+.BR jpg .
+Raw files, videos and animated GIFs and WebPs are never converted.
+In either case the original and its sidecar go to the Trash.
+.TP
+.BI "jpeg-quality = " number
+JPEG quality for conversion, 1 to 100 (default 92).
 .PP
 A photo's date may be known only to the year or month, or not at all.
 Writing a name, a token the date does not have falls out, and takes one separator
@@ -187,15 +254,61 @@ or
 takes the separator before it the same way; an empty
 .B {ext}
 its dot.
-A folder part whose date is only partly known keeps just its year and gets
+A folder part whose date is only partly known keeps just its year, if it has one, and
+gets
 .BI \- word
-.RB ( 1979\-undated );
-one with no date at all becomes
+.RB ( %Y%m%d
+for 1979\-08 gives
+.BR 1979\-undated );
+one left with nothing becomes
 .I word
-alone, once for a run of such parts.
+alone, once for a run of such parts
+.RB ( %m%d
+for 1979\-08 gives
+.BR undated ).
 Reading a name goes the other way, so every name qtag writes is read back exactly,
 whatever the date's precision.
-A name that cannot be read through the pattern is never renamed or moved.
+.PP
+Names the pattern did not write are read by a smart reader, so a library in an older
+layout, or a camera's names, can be brought in line:
+.IP \(bu 3
+Every folder must be a date
+.RB ( 2019 ", " 20190511 ", " 2019\-05\-11 ),
+the undated word, or a date and the undated word
+.RB ( 1979\-undated );
+a library's top folder is fine too.
+Any other folder (\fBmisc\fR, \fBhawaii\fR) makes the name unreadable, and it is
+left alone.
+.IP \(bu
+In the file name, only the first number can be a date, and only when it is a run of 8,
+6 or 4 digits (or YYYY\-MM\-DD with one separator) not inside a word, and makes sense
+as a date: a year from 1500 to 2200, a month 01 to 12 and a real day of that month.
+A month or day of 00 means unknown
+.RB ( 19790000
+is 1979).
+Anything else is a serial number or part of the slug:
+.B 125331
+(year 1253),
+.B 0042
+and
+.B 19791301
+(month 13) are not dates.
+.IP \(bu
+After the date, a time with separators
+.RB ( 12:53 ", " 12.53.31 ", " 12\-53\-31 )
+that makes sense (hour 00\(en23, minutes and seconds 00\(en59), then digits standing
+alone (the serial number).
+What is before and after the date is the slug:
+.B IMG_20190511_125331.JPG
+reads as 2019\-05\-11, serial
+.BR 125331 ,
+slug
+.BR IMG ,
+and becomes
+.BR 2019/0511/20190511\-125331\-img.jpg .
+.PP
+The same rules for dates hold when reading through the pattern.
+A name that cannot be read is never renamed, moved or converted.
 .PP
 The date used: the photo's Date field, else its EXIF date taken (for videos, raw and
 other images, from the sidecar); a date in its path that agrees and is more precise
@@ -243,8 +356,14 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
 ~/Phone =
 
 [naming]
-pattern = %Y/%Y%m%d/%Y%m%d\-{serial}\-{slug}.{ext}
+pattern = %Y/%m%d/%Y%m%d\-{serial}\-{slug}.{ext}
 undated\-string = undated
+leave\-alone =
+ext\-style = canonical
+slug\-case = lower
+preferred\-format = jpg
+allowed\-formats = jpg
+jpeg\-quality = 92
 .EE
 .SH EXAMPLES
 With the defaults, on a photo dated 2026\-12\-25:
@@ -266,20 +385,30 @@ With the default
 .B 2019\-05\-11
 .B 20190511\-125331\-img.jpg
 goes in
-.BR 2019/20190511/ ;
+.BR 2019/0511/ ;
 .B 125331
 is its serial number.
 .TP
 .B 1979\-08
-.B scan\-01.jpg
+.B Scan\-01.JPEG
 becomes
-.BR 1979/1979\-undated/197908\-scan\-01.jpg .
+.BR 1979/undated/197908\-scan\-01.jpg .
 .TP
 .B 1979
-.BR 1979/1979\-undated/1979\-scan\-01.jpg .
+.BR 1979/undated/1979\-scan\-01.jpg .
 .TP
 no date
 .BR undated/scan\-01.jpg .
+.PP
+A library in day folders, as earlier versions of qtag wrote by default:
+.EX
+pattern = %Y/%Y%m%d/%Y%m%d\-{serial}\-{slug}.{ext}
+.EE
+puts those at
+.BR 2019/20190511/ ,
+.B 1979/1979\-undated/
+and
+.BR undated/ .
 .PP
 A pattern with the time, three-level folders and another undated word:
 .EX

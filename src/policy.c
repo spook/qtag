@@ -68,10 +68,23 @@ static const char DEFAULT_TEXT[] =
     "# and by Tools > Check / Fix (qtag --check-paths, --fix-paths). strftime tokens %Y %m %d %H %M %S\n"
     "# (time tokens need a separator, else they read as a serial number), {serial} (a camera's number),\n"
     "# {slug} (the rest of the name) and {ext}. A part the photo has no value for falls out with one\n"
-    "# separator; a folder whose date is only partly known is YEAR-undated, one with no date at all undated.\n"
+    "# separator; a folder whose date is only partly known is YEAR-undated (or undated), one with none undated.\n"
+    "# Names written otherwise (older folders, IMG_20190511_125331.JPG) are read by their first plausible date.\n"
     "# An empty pattern switches all this off. See qtag.cfg(5).\n"
-    "pattern = %Y/%Y%m%d/%Y%m%d-{serial}-{slug}.{ext}\n"
-    "undated-string = undated\n";
+    "pattern = %Y/%m%d/%Y%m%d-{serial}-{slug}.{ext}\n"
+    "undated-string = undated\n"
+    "# Folders never renamed, moved or converted, comma separated (globs allowed), such as: misc, screenshots\n"
+    "leave-alone =\n"
+    "# Extensions: canonical (lower case; .jpeg -> .jpg, .mpeg -> .mpg, .tiff -> .tif), lower or keep.\n"
+    "ext-style = canonical\n"
+    "# The slug's letter case: lower, upper, title or keep.\n"
+    "slug-case = lower\n"
+    "# With --convert (or Tools: Also convert stills), stills not in allowed-formats are converted to\n"
+    "# preferred-format: jpg (small, tags inside), or png / tif (lossless, tags in a sidecar). The original goes\n"
+    "# to the Trash. JPEGs, animated GIFs and WebPs, raw files and videos are never converted.\n"
+    "preferred-format = jpg\n"
+    "allowed-formats = jpg\n"
+    "jpeg-quality = 92\n";
 
 /* Default text. */
 const char* policy_default_text(void) {
@@ -274,6 +287,19 @@ int policy_nrules(const Policy* p) {
 }
 int policy_nsynonyms(const Policy* p) {
     return p ? (int)p->syn_from->len : 0;
+}
+
+/* As read. */
+void policy_dump(const Policy* p, FILE* out) {
+    fprintf(out, "[groups]\n");
+    for (guint i = 0; p && i < p->groups->len; i++)
+        fprintf(out, "%s =\n", (char*)p->groups->pdata[i]);
+    fprintf(out, "[synonyms]\n");
+    for (guint i = 0; p && i < p->syn_from->len; i++)
+        fprintf(out, "%s = %s\n", (char*)p->syn_from->pdata[i], (char*)p->syn_to->pdata[i]);
+    fprintf(out, "[rewrite]  (most specific first)\n");
+    for (guint i = 0; p && i < p->from->len; i++)
+        fprintf(out, "%s = %s\n", (char*)p->from->pdata[i], (char*)p->to->pdata[i]);
 }
 
 /* The [places] folders. */
