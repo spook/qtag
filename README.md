@@ -466,4 +466,5 @@ A rating as simple as it gets: liked, disliked, or neither.
   To clear out the bad ones: filter on *disliked*, select all, Delete (to the Trash).
 - **Index file** gains a `rating` column. An index file from 0.22 or older is ignored and rebuilt, so the first
   start reads every photo once.
+- The window's top right shows the library's full path (hover: whether this session shows all of it).
 - `--test-only=TAGS` shows `[liked]`, `[disliked]` or `[N stars]` after each photo's tags.

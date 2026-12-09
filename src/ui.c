@@ -106,6 +106,7 @@ typedef struct {
     GtkWidget* win;
     GtkWidget* canvas;
     GtkWidget* lbl_file;
+    GtkWidget* lbl_lib; /* the library's top folder, top right */
     GtkWidget* lbl_info;
     GtkWidget* lbl_status;
     GtkWidget* lbl_scan;
@@ -6387,7 +6388,7 @@ static gboolean tick(gpointer d) {
         }
     }
     if (A.date_sort && A.grid_mode && !g_atomic_int_get(&A.scan_done)) {
-        char* t = g_strdup_printf("grid groups by date when indexing is done  \u00B7  %s", s);
+        char* t = g_strdup_printf("The grid groups by date when indexing is done  \u00B7  %s", s);
         g_free(s);
         s = t;
     }
@@ -6638,6 +6639,21 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_end(GTK_BOX(top), gtk_label_new("      "), FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(top), bcopy, FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(top), A.btn_path, FALSE, FALSE, 0);
+    A.lbl_lib = gtk_label_new(root);
+    gtk_label_set_ellipsize(GTK_LABEL(A.lbl_lib), PANGO_ELLIPSIZE_START);
+    gtk_label_set_max_width_chars(GTK_LABEL(A.lbl_lib), 48);
+    gtk_label_set_xalign(GTK_LABEL(A.lbl_lib), 1);
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_lib), "dim");
+    {
+        char* tip = g_strdup_printf(whole ? "The library: %s"
+                                          : "The library: %s\n"
+                                            "(this session shows only part of it: %zu photos)",
+                                    root,
+                                    pl->n);
+        gtk_widget_set_tooltip_text(A.lbl_lib, tip);
+        g_free(tip);
+    }
+    gtk_box_pack_end(GTK_BOX(top), A.lbl_lib, FALSE, FALSE, 8);
     gtk_box_pack_start(GTK_BOX(left), top, FALSE, FALSE, 0);
 
     A.canvas = gtk_drawing_area_new();
