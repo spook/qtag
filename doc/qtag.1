@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.25.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.0.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -565,8 +565,8 @@ is the file's status-change time (seconds.nanoseconds), which every write change
 a photo whose size and change time still match its line is not opened at startup;
 .I rating
 is its xmp:Rating (empty when it has none).
-A file written by qtag 0.22 or older (no rating in its header line) is ignored and written afresh,
-so the first start after upgrading reads every photo once.
+A file in an older format (no rating in its header line) is ignored and written afresh,
+so every photo is read once.
 Lines starting with # are comments; fields are quoted only when they contain a comma or a quote.
 The file is saved when the scan finishes and on quit.
 It can be deleted at any time; the next start reads every photo again.
