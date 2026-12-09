@@ -8,6 +8,8 @@
 
 #include "check.h"
 #include "media.h"
+#include "naming.h"
+#include "pathfix.h"
 #include "policy.h"
 #include "retag.h"
 #include "scan.h"
@@ -96,6 +98,11 @@ static void usage(void) {
         "      --no-policy       do not enforce the tagging policy this session\n"
         "      --check           report tags that break the tagging policy or are untidy,\n"
         "                          then exit (nothing is changed)\n"
+        "      --check-paths     report photos whose file name or folder does not match their date\n"
+        "                          under the [naming] pattern, and what each would become; then exit\n"
+        "                          (nothing is changed)\n"
+        "      --fix-paths       rename and move those photos, then exit; date conflicts and names\n"
+        "                          already in use are reported and left alone\n"
         "      --split-commas    rewrite tags like \"Dogs, cats\" as separate tags, then exit\n"
         "  -h, --help            display this help and exit\n"
         "      --version         output version information and exit\n"
@@ -108,7 +115,7 @@ static void usage(void) {
         "Exit status:\n"
         " 0  if OK,\n"
         " 1  if there are no photos, a file cannot be read, the policy file is wrong,\n"
-        "    or --check found problems,\n"
+        "    or --check, --check-paths or --fix-paths found problems,\n"
         " 2  if the command line is wrong.\n",
         stdout);
 }
@@ -148,6 +155,8 @@ int main(int argc, char** argv) {
     int         check     = 0;
     int         read_only = 0;
     int         no_state  = 0;
+    int         chk_paths = 0;
+    int         fix_paths = 0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (only_args || a[0] != '-' || !a[1]) {
@@ -177,6 +186,10 @@ int main(int argc, char** argv) {
             split = 1;
         else if (!strcmp(a, "--check"))
             check = 1;
+        else if (!strcmp(a, "--check-paths"))
+            chk_paths = 1;
+        else if (!strcmp(a, "--fix-paths"))
+            fix_paths = 1;
         else if (!strcmp(a, "--version")) {
             printf(
                 "qtag %s\n"
@@ -197,12 +210,22 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (read_only && split) {
+    if (read_only && (split || fix_paths)) {
         fprintf(stderr,
-                "qtag: --split-commas changes photos, so it cannot be used with --read-only\n"
+                "qtag: %s changes photos, so it cannot be used with --read-only\n"
+                "Try 'qtag --help' for more information.\n",
+                split ? "--split-commas" : "--fix-paths");
+        return 2;
+    }
+    if (split + check + chk_paths + fix_paths > 1) {
+        fprintf(stderr,
+                "qtag: use only one of --split-commas, --check, --check-paths and --fix-paths\n"
                 "Try 'qtag --help' for more information.\n");
         return 2;
     }
+    int      cli    = split || check || chk_paths || fix_paths; /* no window */
+    GString* warn   = g_string_new(NULL);                       /* config problems to show in the window */
+    char*    warned = NULL;                                     /* the file already warned about */
 
     PhotoList pl   = {0};
     char*     root = NULL;
@@ -212,13 +235,25 @@ int main(int argc, char** argv) {
             config_opt ? g_strdup(config_opt) : g_build_filename(g_get_user_config_dir(), "qtag", "qtag.cfg", NULL);
         char    perr[300] = "";
         Policy* up        = g_file_test(ucfg, G_FILE_TEST_EXISTS) ? policy_load(ucfg, perr, sizeof perr) : NULL;
-        if (*perr) {
+        if (*perr && cli) {
             fprintf(stderr,
                     "qtag: %s: %s\n"
                     "  (fix it, or run with --no-policy)\n",
                     ucfg,
                     perr);
             return 1;
+        }
+        if (*perr) { /* the window says so; the built-in places are used */
+            fprintf(stderr, "qtag: %s: %s\n", ucfg, perr);
+            g_string_append_printf(warn,
+                                   "%s:\n"
+                                   "%s\n"
+                                   "\n"
+                                   "The built-in folder list, tagging policy and naming pattern are not "
+                                   "used from it this session.\n",
+                                   ucfg,
+                                   perr);
+            warned = g_strdup(ucfg);
         }
         root = default_root(&pl, recurse, up);
         policy_free(up);
@@ -267,7 +302,7 @@ int main(int argc, char** argv) {
     int  start_grid = 0;
     if (start < 0)
         start = 0;
-    if (S_ISDIR(st.st_mode) && !no_state && !split && !check) { /* a folder: go back to where you were in it */
+    if (S_ISDIR(st.st_mode) && !no_state && !cli) { /* a folder: go back to where you were in it */
         char* rel = NULL;
         int   gr  = 0;
         if (state_load(root, &rel, &gr)) {
@@ -284,9 +319,11 @@ int main(int argc, char** argv) {
     char* cache = no_cache ? NULL : cache_opt ? g_strdup(cache_opt) : g_build_filename(root, "qtag-index.csv", NULL);
     g_free(real);
 
+    /* The config file: --config, else the library's own, else the user's (written with the defaults when missing,
+     * unless nothing may be written or the policy is off). */
     Policy* policy = NULL;
     char*   cfg    = NULL;
-    if (!no_policy) {
+    {
         char* here = g_build_filename(root, "qtag.cfg", NULL);
         if (config_opt)
             cfg = g_strdup(config_opt);
@@ -294,7 +331,7 @@ int main(int argc, char** argv) {
             cfg = g_strdup(here);
         else {
             cfg = g_build_filename(g_get_user_config_dir(), "qtag", "qtag.cfg", NULL);
-            if (!g_file_test(cfg, G_FILE_TEST_EXISTS) && read_only) {
+            if (!g_file_test(cfg, G_FILE_TEST_EXISTS) && (read_only || no_policy)) {
                 g_free(cfg); /* a viewer writes nothing, not even the default policy */
                 cfg = NULL;
             }
@@ -307,9 +344,12 @@ int main(int argc, char** argv) {
             }
         }
         g_free(here);
+    }
+    int same_file = cfg && warned && !strcmp(cfg, warned); /* its problem is already in warn */
+    if (!no_policy && cfg && !chk_paths && !fix_paths) {
         char perr[300] = "";
-        policy         = cfg ? policy_load(cfg, perr, sizeof perr) : NULL;
-        if (cfg && !policy) {
+        policy         = policy_load(cfg, perr, sizeof perr);
+        if (!policy && cli) {
             fprintf(stderr,
                     "qtag: %s: %s\n"
                     "  (fix it, or run with --no-policy)\n",
@@ -317,13 +357,63 @@ int main(int argc, char** argv) {
                     perr);
             return 1;
         }
+        if (!policy && !same_file) {
+            fprintf(stderr, "qtag: %s: %s\n", cfg, perr);
+            g_string_append_printf(warn,
+                                   "%s:\n"
+                                   "%s\n"
+                                   "\n"
+                                   "The tagging policy is off this session.\n",
+                                   cfg,
+                                   perr);
+        }
     }
+    Naming* naming = NULL;
+    if (!check) {
+        char nerr[300] = "";
+        naming         = naming_load(cfg, nerr, sizeof nerr);
+        if (!naming && cli) {
+            fprintf(stderr, "qtag: %s: %s\n", cfg, nerr);
+            return 1;
+        }
+        if (!naming && !same_file) {
+            fprintf(stderr, "qtag: %s: %s\n", cfg, nerr);
+            g_string_append_printf(warn,
+                                   "%s%s:\n"
+                                   "%s\n"
+                                   "\n"
+                                   "Keeping file names and folders in step with dates is off this "
+                                   "session.\n",
+                                   warn->len ? "\n" : "",
+                                   cfg,
+                                   nerr);
+        }
+    }
+    g_free(warned);
 
     if (check)
         return check_run(&pl, root, policy, stdout) ? 1 : 0;
+    if (chk_paths || fix_paths) {
+        if (!naming_on(naming)) {
+            fprintf(stderr, "qtag: %s has an empty [naming] pattern: nothing to check\n", cfg ? cfg : "the config");
+            return 1;
+        }
+        return pathfix_run(&pl, root, naming, cache, fix_paths, stdout) ? 1 : 0;
+    }
 
     gtk_init(&argc, &argv);
     if (!media_init(&argc, &argv))
         fprintf(stderr, "qtag: GStreamer did not start: videos show no picture and do not play\n");
-    return ui_run(&pl, start, cache, root, recurse, policy, cfg, read_only, start_grid, !no_state);
+    return ui_run(&pl,
+                  start,
+                  cache,
+                  root,
+                  recurse,
+                  policy,
+                  cfg,
+                  naming,
+                  warn->len ? warn->str : NULL,
+                  read_only,
+                  start_grid,
+                  !no_state);
 }

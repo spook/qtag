@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.20.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.21.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -112,6 +112,53 @@ Honours
 and
 .BR \-\-no\-policy .
 .TP
+.B \-\-check\-paths
+Report, without changing anything and without opening a window, every photo whose
+file name or folder does not match its date under the
+.B [naming]
+pattern of
+.BR qtag.cfg (5),
+and what it would become.
+One line per photo:
+.IB "path " \-> " new/path " ( why ) \fR,\fP
+where
+.I why
+is what changes
+.RB ( "file name" ,
+.BR folder ,
+or both),
+.B CONFLICT
+(the date in its path is not the photo's own date),
+.B TAKEN
+(the new name is already in use), or
+.IB path ": does not fit the naming pattern"
+for names the pattern cannot read (left alone).
+Then a summary.
+The photo's date is its Date field, else its EXIF date taken (for videos, raw and
+other images, from the sidecar); a date in its path that agrees and is more precise
+wins; with no date of its own, the date in its path is used.
+Dates come from the index file when its line is current, so a library already
+indexed is checked in about a second.
+The exit status is 1 when anything needs fixing.
+Honours
+.BR \-n ,
+.BR \-k ,
+.B \-\-no\-cache
+and
+.BR \-\-config .
+.TP
+.B \-\-fix\-paths
+As
+.BR \-\-check\-paths ,
+but rename and move each photo that is simply in the wrong place (and its sidecar),
+making folders as needed and removing the ones left empty.
+Date conflicts and names already in use are reported and left alone (fix those by
+hand, or tick them in the Tools window).
+The index file and the remembered last photo follow the moves.
+The exit status is 1 when a move failed or conflicts or taken names remain.
+Cannot be used with
+.BR \-r .
+.TP
 .B \-\-split\-commas
 Rewrite tags such as "Dogs, cats" (written by other software as one tag) as
 separate tags in every photo, then exit.
@@ -197,6 +244,22 @@ Show or hide the tag panel.
 Edit the photo's date, comment.
 The divider under the comment box sets its height; the divider above the
 details sets the height of the whole details pane.
+Beside the date,
+.B keep filename in sync with date
+and
+.B keep directory path in sync with date
+(both on by default) rename and move the photo, with its sidecar, to match a changed
+date when it is saved, following the
+.B [naming]
+pattern (see
+.BR qtag.cfg (5)).
+A box is dimmed when the pattern has no date in that part, in read-only mode, and
+when the
+.B [naming]
+section is wrong.
+A photo whose name the pattern cannot read keeps its name; a new name already in
+use, or a failed move, is reported in the status bar and the date stays saved.
+The boxes are remembered for next time.
 .TP
 .B o
 Show the operations queue.
@@ -292,6 +355,20 @@ Filter: match all or any of the tags; photos with no tags; show stills and
 videos, only stills, or only videos (it combines with the tags); clear the filter;
 apply it again (it is not reapplied after every edit, so photos do not vanish
 while you tag them).
+.TP
+.B Tools
+(button)
+Check every photo's file name and folder against its date under the
+.B [naming]
+pattern, as
+.B \-\-check\-paths
+does, once the startup scan is done.
+The list shows each photo that is not where the pattern says, what it would become
+and why.
+Photos simply in the wrong place are ticked; date conflicts can be ticked to fix them
+anyway; taken names and names the pattern cannot read cannot.
+.B Fix
+renames and moves the ticked photos in the background, after asking; there is no undo.
 .SH READ-ONLY MODE
 With
 .BR \-r
@@ -311,13 +388,17 @@ Run qtag without
 .B \-r
 to edit.
 .SH OPERATIONS QUEUE
-Tag renames, edits to a selection of photos and deletions run in the background,
+Tag renames, edits to a selection of photos, renames and moves to match dates, and
+deletions run in the background,
 one at a time and in order.
 They can be started at any time, also while the startup scan is still running
 (a deletion waits for the scan to finish).
 The status bar shows the queue depth; clicking it (or
 .BR o )
-lists what runs and what waits; a waiting deletion or edit can be cancelled.
+lists what runs and what waits; a waiting deletion, edit or move can be cancelled.
+A tag rename reads and rewrites only the photos the index says carry the tag (and any
+not indexed yet); a photo given that tag by another program during the session is
+not seen until the next start.
 Quitting with work queued opens a window that waits for the queue to empty and then
 quits;
 .B Don't quit
@@ -357,7 +438,8 @@ It can be deleted at any time; the next start reads every photo again.
 .I ~/.local/state/qtag/state.ini
 What qtag remembers: for each library, the photo you were on and whether the grid or
 the single photo was showing (\fBphoto\fR and \fBgrid\fR under a section named
-after the library's folder).
+after the library's folder), and the two date check boxes
+(\fBsync\-name\fR and \fBsync\-dir\fR under \fB[options]\fR).
 The next start in that library goes back there; a photo given on the command line
 opens in the single view instead.
 Written a few seconds after a change and on quit; not written with
@@ -402,8 +484,12 @@ The X display (qtag is a GTK 3 program).
 OK.
 .TP
 .B 1
-No photos were found, a file could not be read, the policy file is wrong, or
-.B \-\-check
+No photos were found, a file could not be read, the config file is wrong (in
+command-line modes; the window warns and goes on without the broken part), or
+.BR \-\-check ,
+.B \-\-check\-paths
+or
+.B \-\-fix\-paths
 found problems.
 .TP
 .B 2

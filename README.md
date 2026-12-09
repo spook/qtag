@@ -383,3 +383,38 @@ grid, the filter and the index.
 - 0.19.1: nine more default places (listed above), after your six.
 - 0.20.0: qtag remembers, per library, the last photo and whether the grid or the single view was showing, in `~/.local/state/qtag/state.ini` (`$XDG_STATE_HOME`). The next start in that folder goes back there; a photo named on the command line opens in the single view. Written every few seconds when it changes and on quit; not with `-r` or `--no-state`.
 - 0.20.0 also adds `make rpm` (`packaging/qtag.spec`, `tools/make-rpm.pl`) and installs the man pages with `make install`.
+
+## v0.21: file names and folders follow the date
+
+The new `[naming]` section of `qtag.cfg` holds one pattern that says where a photo with a given date belongs:
+
+```ini
+[naming]
+pattern = %Y/%Y%m%d/%Y%m%d-{serial}-{slug}.{ext}
+undated-string = undated
+```
+
+- Tokens: strftime's `%Y %m %d %H %M %S`, plus `{serial}` (digits right after the date, such as a camera's
+  number), `{slug}` (the rest of the name) and `{ext}`. Time tokens need a separator (`%H:%M:%S`), so an
+  undelimited `125331` is always a serial number. An empty pattern switches this off.
+- Parts the date lacks fall out with one separator; a folder known only to the year is `1979-undated`, one
+  with no date `undated`. With the default: `2019/20190511/20190511-125331-img.jpg`,
+  `1979/1979-undated/197908-scan-01.jpg`, `1979/1979-undated/1979-scan-01.jpg`, `undated/scan-01.jpg`.
+- The same pattern reads names back, so every name qtag writes reads back exactly; a name it cannot read
+  is never renamed or moved.
+- The date: the Date field, else EXIF (or the sidecar); a date in the path that agrees and is more precise wins;
+  with none, the path's own date. A path date that disagrees is a conflict and is left alone. A typed date
+  always wins.
+- Details pane: **keep filename in sync with date** and **keep directory path in sync with date** (on by
+  default, remembered) rename and move a photo with its sidecar when its date is changed. Dimmed when the
+  pattern has no date in that part.
+- Grid: **Tools** checks every photo and lists what is not where the pattern says, with what it would become;
+  **Fix** renames and moves the ticked ones in the background (asks first; no undo).
+- `qtag --check-paths [DIR]` prints the same report without a window; `qtag --fix-paths [DIR]` moves the plain
+  cases and leaves conflicts and taken names alone. Both read dates from the index file when it is current
+  (a 50,000-photo library checks in about a second), and `--fix-paths` keeps the index file pointing at the
+  moved photos.
+- A config file with a mistake no longer stops the window: it says what is wrong and offers Quit or Continue,
+  going on without the broken part (a bad `[naming]` turns syncing off; it does not fall back to the built-in
+  pattern). The command-line modes still stop with exit status 1.
+- Renaming a tag now rewrites only the photos the index says carry it, not every photo in the library.

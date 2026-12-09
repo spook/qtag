@@ -61,7 +61,17 @@ static const char DEFAULT_TEXT[] =
     "~/Nextcloud/Photos =\n"
     "~/Images =\n"
     "~/Camera =\n"
-    "~/Phone =\n";
+    "~/Phone =\n"
+    "\n"
+    "[naming]\n"
+    "# How photos are named and filed by date: used by \"keep filename / directory path in sync with date\"\n"
+    "# and by Tools > Check / Fix (qtag --check-paths, --fix-paths). strftime tokens %Y %m %d %H %M %S\n"
+    "# (time tokens need a separator, else they read as a serial number), {serial} (a camera's number),\n"
+    "# {slug} (the rest of the name) and {ext}. A part the photo has no value for falls out with one\n"
+    "# separator; a folder whose date is only partly known is YEAR-undated, one with no date at all undated.\n"
+    "# An empty pattern switches all this off. See qtag.cfg(5).\n"
+    "pattern = %Y/%Y%m%d/%Y%m%d-{serial}-{slug}.{ext}\n"
+    "undated-string = undated\n";
 
 /* Default text. */
 const char* policy_default_text(void) {
@@ -110,8 +120,13 @@ static Policy* from_keyfile(GKeyFile* kf, char* err, size_t errlen) {
         gboolean syn = !g_ascii_strcasecmp(secs[s], "synonyms");
         gboolean rw  = !g_ascii_strcasecmp(secs[s], "rewrite");
         gboolean pls = !g_ascii_strcasecmp(secs[s], "places");
+        if (!g_ascii_strcasecmp(secs[s], "naming")) /* read by naming_load */
+            continue;
         if (!grp && !syn && !rw && !pls) {
-            g_snprintf(err, errlen, "unknown section [%s] (known: [groups], [synonyms], [rewrite], [places])", secs[s]);
+            g_snprintf(err,
+                       errlen,
+                       "unknown section [%s] (known: [groups], [synonyms], [rewrite], [places], [naming])",
+                       secs[s]);
             policy_free(p);
             p = NULL;
             break;

@@ -1,7 +1,7 @@
 .\" qtag.cfg(5): the qtag tagging policy file. Format with: man -l doc/qtag.cfg.5
-.TH QTAG.CFG 5 "December 2026" "qtag 0.20.0" "File Formats"
+.TH QTAG.CFG 5 "December 2026" "qtag 0.21.0" "File Formats"
 .SH NAME
-qtag.cfg \- tagging policy for qtag: group tags, synonyms and rewrite rules
+qtag.cfg \- configuration for qtag: tagging policy, photo folders, file naming
 .SH SYNOPSIS
 .IR DIR /qtag.cfg
 .br
@@ -10,7 +10,8 @@ qtag.cfg \- tagging policy for qtag: group tags, synonyms and rewrite rules
 .BR qtag (1)
 reads a tagging policy when it starts: which tags are only groups (and so always
 need a subtag), which names are synonyms of others, and which tags are rewritten
-into a longer form, and where to look for photos when no folder is given.
+into a longer form, where to look for photos when no folder is given, and how photos
+are named and filed by date.
 The policy is applied when a tag is added or chosen as
 the new name of a tag; tags already on photos are left alone until they are edited.
 .PP
@@ -28,8 +29,30 @@ in the browsed directory, so a library can carry its own rules;
 which is written with the defaults below when it does not exist.
 .PP
 .B \-\-no\-policy
-switches the policy off for a session.
-A file that cannot be parsed stops qtag at startup with the reason.
+switches the policy off for a session (the
+.B [naming]
+section still applies).
+.PP
+A file with a mistake in it is reported when qtag starts.
+In the window, qtag says what is wrong and offers
+.B Quit
+or
+.BR Continue ;
+continuing goes on without the broken part: a wrong
+.BR [groups] ,
+.B [synonyms]
+or
+.B [rewrite]
+switches the tagging policy off, a wrong
+.B [naming]
+switches name and folder syncing off (the built-in pattern is not used in its place,
+so nothing is renamed under a pattern you did not mean), and a file that is not valid
+INI at all does both.
+The command-line modes
+.RB ( \-\-check ,
+.BR \-\-check\-paths ,
+.BR \-\-fix\-paths )
+stop with the reason and exit status 1.
 .SH FORMAT
 An INI file, UTF-8.
 Lines starting with
@@ -91,6 +114,98 @@ which is not known yet.
 Without the section, or with
 .BR \-\-no\-policy ,
 the default list below is used.
+.SS [naming]
+How a photo's file name and folders follow its date: used by the two check boxes
+beside the date
+.RB ( "keep filename in sync with date" ,
+.BR "keep directory path in sync with date" ),
+by the grid's
+.B Tools
+window, and by
+.B qtag \-\-check\-paths
+and
+.BR \-\-fix\-paths .
+Two keys:
+.TP
+.BI "pattern = " pattern
+Where a photo belongs, relative to the library: parts separated by
+.BR / ,
+the last being the file name.
+It holds the
+.BR strftime (3)
+tokens
+.B %Y %m %d %H %M %S
+(year, month, day, hour, minute, second;
+.B %%
+for a %), and
+.RS
+.TP 10
+.B {serial}
+a run of digits right after the date, such as a camera's picture number (kept);
+.TP
+.B {slug}
+the rest of the name (kept);
+.TP
+.B {ext}
+the file's extension (kept as it is).
+.RE
+.IP
+Folder parts may hold only date tokens and text; the file name must have
+.B {slug}
+and
+.BR {ext} .
+Within a part the date runs year, month, day, hour, minute, second.
+Date tokens may touch
+.RB ( %Y%m%d ),
+but
+.BR %H ,
+.B %M
+and
+.BR %S ,
+and the three brace tokens, need a separator between them and the next token
+(such as
+.B :
+or
+.BR \- ):
+without one, a time could not be told from a serial number, so
+.B 125331
+in a name is always a serial number, never 12:53:31.
+An empty pattern switches all of this off.
+.TP
+.BI "undated-string = " word
+The word for a folder whose date is not fully known (default
+.BR undated ).
+.PP
+A photo's date may be known only to the year or month, or not at all.
+Writing a name, a token the date does not have falls out, and takes one separator
+with it: the text character just before it, or, at the start of a part, the one just
+after it.
+An empty
+.B {serial}
+or
+.B {slug}
+takes the separator before it the same way; an empty
+.B {ext}
+its dot.
+A folder part whose date is only partly known keeps just its year and gets
+.BI \- word
+.RB ( 1979\-undated );
+one with no date at all becomes
+.I word
+alone, once for a run of such parts.
+Reading a name goes the other way, so every name qtag writes is read back exactly,
+whatever the date's precision.
+A name that cannot be read through the pattern is never renamed or moved.
+.PP
+The date used: the photo's Date field, else its EXIF date taken (for videos, raw and
+other images, from the sidecar); a date in its path that agrees and is more precise
+wins; with no date of its own, the date in its path.
+A path whose date disagrees with the photo's own is a
+.I conflict
+and is left alone unless you say otherwise.
+A date typed in the Details pane always wins.
+.PP
+Without the section, or without one of its keys, the built-in values below apply.
 .SS Order
 Synonyms are applied first, then the first matching rewrite rule (the most
 specific one, the longest name, wins), then the group check.
@@ -126,6 +241,10 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
 ~/Images =
 ~/Camera =
 ~/Phone =
+
+[naming]
+pattern = %Y/%Y%m%d/%Y%m%d\-{serial}\-{slug}.{ext}
+undated\-string = undated
 .EE
 .SH EXAMPLES
 With the defaults, on a photo dated 2026\-12\-25:
@@ -140,6 +259,37 @@ is stored as
 .TP
 .BR People ", " Critters
 are refused: they are groups.
+.PP
+With the default
+.BR [naming] :
+.TP 32
+.B 2019\-05\-11
+.B 20190511\-125331\-img.jpg
+goes in
+.BR 2019/20190511/ ;
+.B 125331
+is its serial number.
+.TP
+.B 1979\-08
+.B scan\-01.jpg
+becomes
+.BR 1979/1979\-undated/197908\-scan\-01.jpg .
+.TP
+.B 1979
+.BR 1979/1979\-undated/1979\-scan\-01.jpg .
+.TP
+no date
+.BR undated/scan\-01.jpg .
+.PP
+A pattern with the time, three-level folders and another undated word:
+.EX
+pattern = %Y/%m/%d/%Y%m%d\-%H.%M.%S\-{slug}.{ext}
+undated\-string = no\-date
+.EE
+puts a photo taken 2019\-05\-11 12:53:31 at
+.B 2019/05/11/20190511\-12.53.31\-img.jpg
+and one dated only 2019\-05 at
+.BR 2019/05/no\-date/201905\-img.jpg .
 .SH FILES
 .TP
 .IR DIR /qtag.cfg

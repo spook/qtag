@@ -18,7 +18,9 @@
 #include "layout.h"
 #include "lowprio.h"
 #include "media.h"
+#include "naming.h"
 #include "orient.h"
+#include "pathfix.h"
 #include "player.h"
 #include "retag.h"
 #include "state.h"
@@ -43,7 +45,7 @@ typedef struct {
 } RenameRec;
 
 /* A queued operation. */
-enum { JOB_RENAME, JOB_SET, JOB_DELETE };
+enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE };
 typedef struct Job {
     int kind;
     /* rename */
@@ -54,7 +56,9 @@ typedef struct Job {
     GPtrArray* paths; /* the photos it works on (copies; a rename takes all photos when it starts) */
     GPtrArray* adds;
     GPtrArray* removes;
-    guint8*    ok; /* delete: which files went to the Trash */
+    guint8*    ok;      /* delete: which files went to the Trash; move: which were moved */
+    GPtrArray* targets; /* move: where each of paths goes */
+    gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
     char*      first_err;
     long       total;
     GThread*   th;
@@ -89,7 +93,9 @@ typedef struct {
     char*       state_photo; /* what was last written to the state file: the photo (relative) ... */
     gboolean    state_grid;  /* ... and whether the grid was showing */
     const char* policy_path;
-    const char* root; /* the browsed directory */
+    Naming*     naming;      /* the file naming pattern ([naming]); NULL when its config was wrong */
+    const char* cfg_warning; /* config problems, shown once the window is up */
+    const char* root;        /* the browsed directory */
     size_t      rootlen;
     gboolean    recurse;
     GHashTable* irows;     /* rows loaded from the index file (read only after startup) */
@@ -123,6 +129,13 @@ typedef struct {
     int*           m_lev;
     int            m_sel;
     GtkWidget*     date_entry;
+    GtkWidget*     chk_name; /* keep the file name in step with the date */
+    GtkWidget*     chk_dir;  /* keep the folder in step with the date */
+    GtkWidget*     btn_tools;
+    GtkWidget*     tools_dlg;
+    GtkListStore*  tools_store;
+    GtkWidget*     tools_sum;
+    GtkWidget*     tools_fix;
     GtkWidget*     comment_view;
     GtkWidget*     lbl_taken;
     GtkWidget*     btn_path;
@@ -280,6 +293,7 @@ typedef struct {
 
 static App         A;
 static GMutex      write_lock; /* serialises every file rewrite */
+static GHashTable* moved;      /* old path -> new path of photos moved this run (under write_lock) */
 static GMutex      tagcache_lock;
 static GHashTable* tagcache; /* photo index -> GPtrArray of its tags (for set editing) */
 
@@ -859,6 +873,19 @@ static char* comment_text(void) {
 /* Write pending tag, comment and date edits to disk. */
 static void date_refresh(const char* path);
 static void info_refresh(const char* path);
+static void name_sync(long idx, gboolean typed);
+
+/* Where path is now, if it was moved this run (call with write_lock held). */
+static const char* moved_to(const char* path) {
+    for (int hops = 0; moved && hops < 20; hops++) {
+        const char* n = g_hash_table_lookup(moved, path);
+        if (!n)
+            break;
+        path = n;
+    }
+    return path;
+}
+
 static void flush(void) {
     if (A.read_only) { /* nothing is ever written */
         A.dirty      = FALSE;
@@ -885,7 +912,7 @@ static void flush(void) {
     }
     char err[160] = "";
     g_mutex_lock(&write_lock);
-    int rc = xmp_write_all(A.pl->paths[A.cur],
+    int rc = xmp_write_all(moved_to(A.pl->paths[A.cur]),
                            (char**)A.tags->pdata,
                            A.dirty ? (int)A.tags->len : -1,
                            cm,
@@ -895,8 +922,10 @@ static void flush(void) {
                            sizeof err);
     g_mutex_unlock(&write_lock);
     if (rc == 0) {
-        if (A.meta_dirty)
+        if (A.meta_dirty) {
             date_refresh(A.pl->paths[A.cur]);
+            name_sync(A.cur, dt && *dt);
+        }
         else
             info_refresh(A.pl->paths[A.cur]);
         A.dirty      = FALSE;
@@ -2525,6 +2554,17 @@ static void info_refresh(const char* path) {
     info_store(path, info_read(path, NULL));
 }
 
+/* Might path carry tag (or one under it)? TRUE when it is not indexed yet, so it gets read. */
+static gboolean info_may_have_tag(const char* path, const char* tag) {
+    g_mutex_lock(&A.info_lock);
+    Info*    in = g_hash_table_lookup(A.info, path);
+    gboolean r  = in == NULL;
+    for (int t = 0; in && t < in->nt && !r; t++)
+        r = tag_same(in->tags[t], tag) || tag_under(in->tags[t], tag);
+    g_mutex_unlock(&A.info_lock);
+    return r;
+}
+
 /* Make sure path is in the index once the scan is done (photos restored from the Trash are not). */
 static void info_need(const char* path) {
     if (!g_atomic_int_get(&A.scan_done))
@@ -3104,6 +3144,7 @@ static void set_grid_mode(gboolean on) {
     gtk_stack_set_visible_child_name(GTK_STACK(A.stack), on ? "grid" : "single");
     gtk_widget_set_visible(A.grid_scale, on);
     gtk_widget_set_visible(A.btn_sort, on);
+    gtk_widget_set_visible(A.btn_tools, on);
     gtk_widget_set_visible(A.btn_zoom, !on);
     gtk_widget_set_visible(A.rot_box, !on);
     gtk_widget_set_visible(A.fix_box, FALSE);
@@ -4931,6 +4972,543 @@ static gpointer scan_thread(gpointer d) {
     return NULL;
 }
 
+/*
+ *  -- File names and folders kept in step with dates ([naming]) --
+ */
+
+/* Background: move each photo of a move job (and its sidecar) to its new name. No UI or photo-list access. */
+static gpointer move_thread(gpointer p) {
+    Job* j = p;
+    lowprio_thread(0);
+    for (long k = 0; k < j->total; k++) {
+        if (g_atomic_int_get(&j->cancel))
+            break;
+        char        err[200] = "";
+        const char* to       = j->targets->pdata[k];
+        g_mutex_lock(&write_lock);
+        char* from = g_strdup(moved_to(j->paths->pdata[k])); /* an earlier move may have taken it already */
+        int   rc   = pathfix_move(A.root, from, to, err, sizeof err);
+        if (rc == 0) {
+            g_hash_table_remove(moved, to); /* a real file again */
+            g_hash_table_replace(moved, g_strdup(from), g_strdup(to));
+        }
+        g_mutex_unlock(&write_lock);
+        if (rc == 0) {
+            j->ok[k]    = 1;
+            j->infos[k] = info_read(to, NULL);
+            g_atomic_int_inc(&j->changed);
+        }
+        else {
+            g_atomic_int_inc(&j->failed);
+            if (!j->first_err) {
+                char* b      = g_path_get_basename(from);
+                j->first_err = g_strdup_printf("%s: %s", b, err);
+                g_free(b);
+            }
+        }
+        g_free(from);
+        g_atomic_int_set(&j->done, (gint)k + 1);
+    }
+    g_atomic_int_set(&j->finished, TRUE);
+    return NULL;
+}
+
+/* Replace the strings of a that map has new names for. */
+static void remap_paths(GPtrArray* a, GHashTable* map) {
+    for (guint i = 0; a && i < a->len; i++) {
+        const char* n = g_hash_table_lookup(map, a->pdata[i]);
+        if (n) {
+            g_free(a->pdata[i]);
+            a->pdata[i] = g_strdup(n);
+        }
+    }
+}
+
+/* Re-key a path set (keys owned, g_free) through map. */
+static void remap_set(GHashTable* set, GHashTable* map) {
+    GHashTableIter it;
+    gpointer       k;
+    GPtrArray*     add = g_ptr_array_new_with_free_func(g_free);
+    g_hash_table_iter_init(&it, map);
+    while (g_hash_table_iter_next(&it, &k, NULL))
+        if (g_hash_table_remove(set, k))
+            g_ptr_array_add(add, g_strdup(g_hash_table_lookup(map, k)));
+    for (guint i = 0; i < add->len; i++)
+        g_hash_table_add(set, g_strdup(add->pdata[i]));
+    g_ptr_array_free(add, TRUE);
+}
+
+static int path_cmp(const void* a, const void* b) {
+    return strverscmp(*(char* const*)a, *(char* const*)b);
+}
+
+/* Main loop, after a move job: the moved photos take their new names and places in the list. */
+static void move_finish(Job* j) {
+    GHashTable* map = g_hash_table_new(g_str_hash, g_str_equal); /* old -> new (strings of j) */
+    g_mutex_lock(&A.info_lock);
+    for (long k = 0; k < j->total; k++) {
+        if (!j->ok[k])
+            continue;
+        g_hash_table_insert(map, j->paths->pdata[k], j->targets->pdata[k]);
+        g_hash_table_remove(A.info, j->paths->pdata[k]);
+        g_hash_table_replace(A.info, g_strdup(j->targets->pdata[k]), j->infos[k]);
+        j->infos[k] = NULL;
+    }
+    g_mutex_unlock(&A.info_lock);
+    char* curp   = A.cur >= 0 ? A.pl->paths[A.cur] : NULL;
+    char* newcur = curp;
+    int   hit    = 0;
+    for (size_t i = 0; i < A.pl->n; i++) {
+        const char* n = g_hash_table_lookup(map, A.pl->paths[i]);
+        if (!n)
+            continue;
+        char* np = g_strdup(n);
+        if (A.pl->paths[i] == curp)
+            newcur = np;
+        g_free(A.pl->paths[i]);
+        A.pl->paths[i] = np;
+        hit++;
+    }
+    if (hit) {
+        qsort(A.pl->paths, A.pl->n, sizeof(char*), path_cmp);
+        GHashTable* pd = A.pending_del;
+        remap_set(pd, map);
+        remap_set(A.fixed, map);
+        for (GList* l = A.queue->head; l; l = l->next)
+            remap_paths(((Job*)l->data)->paths, map);
+        A.cur = -1;
+        for (size_t i = 0; newcur && i < A.pl->n; i++)
+            if (A.pl->paths[i] == newcur)
+                A.cur = (long)i;
+        if (A.cur >= 0 && newcur != curp)
+            info_refresh(newcur); /* anything saved to it while it moved */
+        lay_invalidate();
+        cache_clear(A.cache);
+        thumbs_reset(A.thumbs);
+        tagcache_clear();
+        sel_clear();
+        if (A.cur >= 0) {
+            A.sel[A.cur] = 1;
+            A.sel_n      = 1;
+            A.anchor     = A.cur;
+        }
+        if (A.grid_mode) {
+            grid_adjust();
+            if (A.cur >= 0)
+                grid_ensure_visible(A.cur);
+        }
+        selection_changed();
+        update_name_label();
+        update_info_label();
+        gtk_widget_queue_draw(A.grid_area);
+        gtk_widget_queue_draw(A.canvas);
+    }
+    g_hash_table_destroy(map);
+    if (j->failed) {
+        status("%d renamed or moved, %d FAILED: %s", j->changed, j->failed, j->first_err);
+        GtkWidget* m = gtk_message_dialog_new(GTK_WINDOW(A.win),
+                                              GTK_DIALOG_MODAL,
+                                              GTK_MESSAGE_WARNING,
+                                              GTK_BUTTONS_CLOSE,
+                                              "%d photo(s) could not be renamed or moved.",
+                                              j->failed);
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(m), "%s", j->first_err);
+        gtk_dialog_run(GTK_DIALOG(m));
+        gtk_widget_destroy(m);
+    }
+    else if (j->total == 1 && j->changed == 1) {
+        status("now %s", relpath(j->targets->pdata[0]));
+    }
+    else
+        status("%d photos renamed or moved", j->changed);
+}
+
+/* Queue moving photos (absolute paths; the arrays are taken). */
+static void queue_move(GPtrArray* from, GPtrArray* to) {
+    Job* j     = g_new0(Job, 1);
+    j->kind    = JOB_MOVE;
+    j->paths   = from;
+    j->targets = to;
+    j->total   = from->len;
+    j->ok      = g_malloc0(j->total + 1);
+    j->infos   = g_new0(gpointer, j->total + 1);
+    if (j->total == 1)
+        j->desc = g_strdup_printf("rename \"%s\" to \"%s\"", relpath(from->pdata[0]), relpath(to->pdata[0]));
+    else
+        j->desc = g_strdup_printf("rename or move %ld photos to match their dates", j->total);
+    queue_add(j);
+}
+
+/* The photo's date as indexed (g_free; NULL if none). */
+static char* info_date(const char* path) {
+    g_mutex_lock(&A.info_lock);
+    Info* in = g_hash_table_lookup(A.info, path);
+    char* d  = in && *in->date ? g_strdup(in->date) : NULL;
+    g_mutex_unlock(&A.info_lock);
+    return d;
+}
+
+/* The photo's date was just saved: rename and move it to match, as the two check boxes say. typed: a date was
+ * typed (it wins over any date in the path); otherwise the date read back (EXIF, the path) is used. */
+static void name_sync(long idx, gboolean typed) {
+    if (A.read_only || !naming_on(A.naming) || idx < 0)
+        return;
+    gboolean ud = naming_dir_dated(A.naming) && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(A.chk_dir));
+    gboolean uf = naming_file_dated(A.naming) && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(A.chk_name));
+    if (!ud && !uf)
+        return;
+    const char* path = A.pl->paths[idx];
+    const char* rel  = relpath(path);
+    if (rel == path)
+        return;
+    char*     date = info_date(path);
+    char*     to   = NULL;
+    char*     why  = NULL;
+    NameCheck st   = naming_check(A.naming, rel, date, typed, ud, uf, &to, &why);
+    if (st == NC_UNKNOWN)
+        status("date saved; \"%s\" does not fit the naming pattern, so it keeps its name", rel);
+    else if (st == NC_CONFLICT)
+        status("date saved; not renamed: %s", why);
+    else if (st == NC_FIX) {
+        char* abs = g_build_filename(A.root, to, NULL);
+        if (g_file_test(abs, G_FILE_TEST_EXISTS)) {
+            status("date saved; not renamed: %s is already there", to);
+            g_free(abs);
+        }
+        else {
+            GPtrArray* f = g_ptr_array_new_with_free_func(g_free);
+            GPtrArray* t = g_ptr_array_new_with_free_func(g_free);
+            g_ptr_array_add(f, g_strdup(path));
+            g_ptr_array_add(t, abs);
+            queue_move(f, t);
+        }
+    }
+    g_free(date);
+    g_free(to);
+    g_free(why);
+}
+
+/* A sync check box was clicked: remember it for next time. */
+static void on_sync_toggled(GtkToggleButton* b, gpointer key) {
+    if (!A.read_only && gtk_widget_get_sensitive(GTK_WIDGET(b)))
+        state_set_flag(key, gtk_toggle_button_get_active(b));
+}
+
+/* The check boxes: on by default, dimmed when the pattern has no date in that part (or nothing may change). */
+static void sync_boxes_init(void) {
+    gboolean dn = !A.read_only && naming_file_dated(A.naming);
+    gboolean dd = !A.read_only && naming_dir_dated(A.naming);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.chk_name), dn && state_get_flag("sync-name", 1));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.chk_dir), dd && state_get_flag("sync-dir", 1));
+    gtk_widget_set_sensitive(A.chk_name, dn);
+    gtk_widget_set_sensitive(A.chk_dir, dd);
+    const char* off = A.read_only ? "Read-only: nothing is renamed"
+                      : !A.naming ? "The [naming] section of the config file is wrong (see the message at start-up)"
+                                  : NULL;
+    gtk_widget_set_tooltip_text(A.chk_name,
+                                off  ? off
+                                : dn ? "When the date is changed, rename the file to match it (the [naming] pattern)"
+                                     : "The [naming] pattern has no date in the file name");
+    gtk_widget_set_tooltip_text(A.chk_dir,
+                                off  ? off
+                                : dd ? "When the date is changed, move the file to the folder for it (the [naming] "
+                                       "pattern)"
+                                     : "The [naming] pattern has no date in the folders");
+    g_signal_connect(A.chk_name, "toggled", G_CALLBACK(on_sync_toggled), "sync-name");
+    g_signal_connect(A.chk_dir, "toggled", G_CALLBACK(on_sync_toggled), "sync-dir");
+}
+
+/* Tools dialog columns. */
+enum { TC_TICK, TC_CAN, TC_KIND, TC_FROM, TC_TO, TC_WHY, TC_N };
+
+/* How many rows are ticked. */
+static int tools_ticked(void) {
+    GtkTreeIter it;
+    int         n  = 0;
+    gboolean    ok = gtk_tree_model_get_iter_first(GTK_TREE_MODEL(A.tools_store), &it);
+    while (ok) {
+        gboolean t;
+        gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store), &it, TC_TICK, &t, -1);
+        n += t;
+        ok = gtk_tree_model_iter_next(GTK_TREE_MODEL(A.tools_store), &it);
+    }
+    return n;
+}
+
+static void tools_fix_label(void) {
+    int   n = tools_ticked();
+    char* l = g_strdup_printf("Fix %d ticked", n);
+    gtk_button_set_label(GTK_BUTTON(A.tools_fix), l);
+    g_free(l);
+    gtk_widget_set_sensitive(A.tools_fix, n > 0 && !A.read_only);
+}
+
+static void on_tools_tick(GtkCellRendererToggle* r, char* path, gpointer d) {
+    GtkTreeIter it;
+    if (!gtk_tree_model_get_iter_from_string(GTK_TREE_MODEL(A.tools_store), &it, path))
+        return;
+    gboolean t;
+    gboolean can;
+    gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store), &it, TC_TICK, &t, TC_CAN, &can, -1);
+    if (can)
+        gtk_list_store_set(A.tools_store, &it, TC_TICK, !t, -1);
+    tools_fix_label();
+}
+
+/* Check every photo against the pattern; list the ones that are not where it says. */
+static void tools_check(void) {
+    gtk_list_store_clear(A.tools_store);
+    gtk_widget_set_sensitive(A.tools_fix, FALSE);
+    if (!g_atomic_int_get(&A.scan_done)) {
+        char* t = g_strdup_printf("Still indexing (%d of %zu photos): Check when it is done.",
+                                  g_atomic_int_get(&A.scan_pos),
+                                  A.pl->n);
+        gtk_label_set_text(GTK_LABEL(A.tools_sum), t);
+        g_free(t);
+        return;
+    }
+    flush();
+    GHashTable* claimed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GPtrArray*  rows[4];
+    for (int r = 0; r < 4; r++)
+        rows[r] = g_ptr_array_new();
+    long fine = 0;
+    for (size_t i = 0; i < A.pl->n; i++) {
+        const char* path = A.pl->paths[i];
+        const char* rel  = relpath(path);
+        char*       date = info_date(path);
+        char*       to   = NULL;
+        char*       why  = NULL;
+        NameCheck   st   = naming_check(A.naming, rel, date, 0, 1, 1, &to, &why);
+        int         kind = st == NC_FIX ? 0 : st == NC_CONFLICT ? 1 : st == NC_UNKNOWN ? 3 : -1;
+        if (st == NC_FIX) {
+            char*       abs = g_build_filename(A.root, to, NULL);
+            struct stat sb;
+            if (g_hash_table_contains(claimed, to) || lstat(abs, &sb) == 0) {
+                kind = 2;
+                g_free(why);
+                why = g_strdup("that name is already in use");
+            }
+            else
+                g_hash_table_add(claimed, g_strdup(to));
+            g_free(abs);
+        }
+        if (kind < 0)
+            fine++;
+        else {
+            g_ptr_array_add(rows[kind], g_strdup(rel));
+            g_ptr_array_add(rows[kind], to ? to : g_strdup(""));
+            g_ptr_array_add(rows[kind], why ? why : g_strdup(""));
+            to  = NULL;
+            why = NULL;
+        }
+        g_free(to);
+        g_free(why);
+        g_free(date);
+    }
+    static const char* const kname[] = {"fix", "date conflict", "name taken", "not in pattern"};
+    for (int r = 0; r < 4; r++) {
+        for (guint i = 0; i + 2 < rows[r]->len; i += 3) {
+            GtkTreeIter it;
+            gtk_list_store_append(A.tools_store, &it);
+            gtk_list_store_set(A.tools_store,
+                               &it,
+                               TC_TICK,
+                               r == 0,
+                               TC_CAN,
+                               r <= 1,
+                               TC_KIND,
+                               kname[r],
+                               TC_FROM,
+                               rows[r]->pdata[i],
+                               TC_TO,
+                               rows[r]->pdata[i + 1],
+                               TC_WHY,
+                               rows[r]->pdata[i + 2],
+                               -1);
+            for (int k = 0; k < 3; k++)
+                g_free(rows[r]->pdata[i + k]);
+        }
+    }
+    char* t = g_strdup_printf(
+        "%zu photos: %ld fine, %u to fix, %u date conflicts (tick to fix them anyway), %u names taken, %u not in "
+        "the pattern.",
+        A.pl->n,
+        fine,
+        rows[0]->len / 3,
+        rows[1]->len / 3,
+        rows[2]->len / 3,
+        rows[3]->len / 3);
+    gtk_label_set_text(GTK_LABEL(A.tools_sum), t);
+    g_free(t);
+    for (int r = 0; r < 4; r++)
+        g_ptr_array_free(rows[r], TRUE);
+    g_hash_table_destroy(claimed);
+    tools_fix_label();
+}
+
+/* Fix the ticked rows: queue one move job. */
+static void tools_fix_run(void) {
+    if (ro_refuse())
+        return;
+    int n = tools_ticked();
+    if (!n)
+        return;
+    GtkWidget* q = gtk_message_dialog_new(GTK_WINDOW(A.tools_dlg),
+                                          GTK_DIALOG_MODAL,
+                                          GTK_MESSAGE_QUESTION,
+                                          GTK_BUTTONS_NONE,
+                                          "Rename or move %d photos?",
+                                          n);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(q),
+                                             "Each goes to the name and folder shown, with its sidecar. Folders are "
+                                             "made as needed, and folders left empty are removed. qtag has no undo "
+                                             "for this.");
+    gtk_dialog_add_button(GTK_DIALOG(q), "Cancel", GTK_RESPONSE_CANCEL);
+    gtk_dialog_add_button(GTK_DIALOG(q), "Rename and move", GTK_RESPONSE_OK);
+    gtk_dialog_set_default_response(GTK_DIALOG(q), GTK_RESPONSE_CANCEL);
+    int resp = gtk_dialog_run(GTK_DIALOG(q));
+    gtk_widget_destroy(q);
+    if (resp != GTK_RESPONSE_OK)
+        return;
+    flush();
+    GPtrArray*  f = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray*  t = g_ptr_array_new_with_free_func(g_free);
+    GtkTreeIter it;
+    gboolean    ok = gtk_tree_model_get_iter_first(GTK_TREE_MODEL(A.tools_store), &it);
+    while (ok) {
+        gboolean tick;
+        char*    from;
+        char*    to;
+        gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store), &it, TC_TICK, &tick, TC_FROM, &from, TC_TO, &to, -1);
+        if (tick && *to) {
+            g_ptr_array_add(f, g_build_filename(A.root, from, NULL));
+            g_ptr_array_add(t, g_build_filename(A.root, to, NULL));
+        }
+        g_free(from);
+        g_free(to);
+        ok = gtk_tree_model_iter_next(GTK_TREE_MODEL(A.tools_store), &it);
+    }
+    gtk_list_store_clear(A.tools_store);
+    char* s = g_strdup_printf("Queued: %u photos to rename or move (o shows the queue). Check again when it is done.",
+                              f->len);
+    gtk_label_set_text(GTK_LABEL(A.tools_sum), s);
+    g_free(s);
+    tools_fix_label();
+    queue_move(f, t);
+}
+
+static void on_tools_response(GtkDialog* d, int resp, gpointer x) {
+    if (resp == 1)
+        tools_check();
+    else if (resp == 2)
+        tools_fix_run();
+    else {
+        gtk_widget_destroy(GTK_WIDGET(d));
+        A.tools_dlg   = NULL;
+        A.tools_store = NULL;
+    }
+}
+
+/* Tools: check the names and folders against the pattern, then fix them. */
+static void tools_dialog(void) {
+    if (A.tools_dlg) {
+        gtk_window_present(GTK_WINDOW(A.tools_dlg));
+        return;
+    }
+    if (!naming_on(A.naming)) {
+        status(A.naming ? "the [naming] pattern is empty: nothing to check"
+                        : "the [naming] section of the config file is wrong: nothing to check");
+        return;
+    }
+    GtkWidget* d = gtk_dialog_new_with_buttons("qtag tools: names and folders",
+                                               GTK_WINDOW(A.win),
+                                               GTK_DIALOG_DESTROY_WITH_PARENT,
+                                               "Close",
+                                               GTK_RESPONSE_CLOSE,
+                                               "Check",
+                                               1,
+                                               "Fix 0 ticked",
+                                               2,
+                                               NULL);
+    A.tools_dlg  = d;
+    A.tools_fix  = gtk_dialog_get_widget_for_response(GTK_DIALOG(d), 2);
+    gtk_widget_set_sensitive(A.tools_fix, FALSE);
+    gtk_window_set_default_size(GTK_WINDOW(d), 1000, 560);
+    GtkWidget* box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 8);
+    gtk_box_set_spacing(GTK_BOX(box), 6);
+    char* intro = g_strdup_printf(
+        "Pattern: %s     undated: %s\n"
+        "Check lists every photo whose file name or folder does not match its date (its Date field, else EXIF, "
+        "else the date in its path), and what it would become. Fix renames and moves the ticked ones.",
+        naming_pattern(A.naming),
+        naming_undated(A.naming));
+    GtkWidget* l = gtk_label_new(intro);
+    g_free(intro);
+    gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    gtk_label_set_selectable(GTK_LABEL(l), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
+    A.tools_sum = gtk_label_new("Press Check.");
+    gtk_label_set_xalign(GTK_LABEL(A.tools_sum), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(A.tools_sum), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), A.tools_sum, FALSE, FALSE, 0);
+    A.tools_store = gtk_list_store_new(TC_N,
+                                       G_TYPE_BOOLEAN,
+                                       G_TYPE_BOOLEAN,
+                                       G_TYPE_STRING,
+                                       G_TYPE_STRING,
+                                       G_TYPE_STRING,
+                                       G_TYPE_STRING);
+    GtkWidget* tv = gtk_tree_view_new_with_model(GTK_TREE_MODEL(A.tools_store));
+    g_object_unref(A.tools_store);
+    GtkCellRenderer* tr = gtk_cell_renderer_toggle_new();
+    g_signal_connect(tr, "toggled", G_CALLBACK(on_tools_tick), NULL);
+    gtk_tree_view_append_column(GTK_TREE_VIEW(tv),
+                                gtk_tree_view_column_new_with_attributes("",
+                                                                         tr,
+                                                                         "active",
+                                                                         TC_TICK,
+                                                                         "activatable",
+                                                                         TC_CAN,
+                                                                         "visible",
+                                                                         TC_CAN,
+                                                                         NULL));
+    static const char* const head[] = {"", "", "", "Status", "Photo", "Would become", "Why"};
+    for (int c = TC_KIND; c < TC_N; c++) {
+        GtkCellRenderer*   r   = gtk_cell_renderer_text_new();
+        GtkTreeViewColumn* col = gtk_tree_view_column_new_with_attributes(head[c + 1], r, "text", c, NULL);
+        gtk_tree_view_column_set_resizable(col, TRUE);
+        gtk_tree_view_column_set_sort_column_id(col, c);
+        gtk_tree_view_append_column(GTK_TREE_VIEW(tv), col);
+    }
+    GtkWidget* sc = gtk_scrolled_window_new(NULL, NULL);
+    gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(sc), GTK_SHADOW_IN);
+    gtk_container_add(GTK_CONTAINER(sc), tv);
+    gtk_box_pack_start(GTK_BOX(box), sc, TRUE, TRUE, 0);
+    g_signal_connect(d, "response", G_CALLBACK(on_tools_response), NULL);
+    gtk_widget_show_all(d);
+}
+
+/* Problems in the config file: say so once the window is up; quit or go on without the broken parts. */
+static gboolean cfg_warning_idle(gpointer x) {
+    GtkWidget* m = gtk_message_dialog_new(GTK_WINDOW(A.win),
+                                          GTK_DIALOG_MODAL,
+                                          GTK_MESSAGE_WARNING,
+                                          GTK_BUTTONS_NONE,
+                                          "The qtag config file has a problem");
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(m), "%s", A.cfg_warning);
+    gtk_dialog_add_button(GTK_DIALOG(m), "Quit", GTK_RESPONSE_CANCEL);
+    gtk_dialog_add_button(GTK_DIALOG(m), "Continue", GTK_RESPONSE_OK);
+    gtk_dialog_set_default_response(GTK_DIALOG(m), GTK_RESPONSE_OK);
+    int r = gtk_dialog_run(GTK_DIALOG(m));
+    gtk_widget_destroy(m);
+    if (r != GTK_RESPONSE_OK)
+        do_quit();
+    return G_SOURCE_REMOVE;
+}
+
 /* Background thread: rename a tag in every photo, or edit tags on the selected photos; lowest priority. */
 static gpointer job_thread(gpointer p) {
     Job* j = p;
@@ -5006,6 +5584,11 @@ static void job_free(Job* j) {
         g_ptr_array_free(j->adds, TRUE);
     if (j->removes)
         g_ptr_array_free(j->removes, TRUE);
+    if (j->targets)
+        g_ptr_array_free(j->targets, TRUE);
+    for (long k = 0; j->infos && k < j->total; k++)
+        info_free(j->infos[k]);
+    g_free(j->infos);
     g_free(j);
 }
 
@@ -5023,6 +5606,9 @@ static void job_finish(void) {
     }
     if (j->kind == JOB_DELETE) {
         delete_finish(j);
+    }
+    else if (j->kind == JOB_MOVE) {
+        move_finish(j);
     }
     else if (j->kind == JOB_SET) {
         A.set_jobs--;
@@ -5152,14 +5738,19 @@ static void queue_pump(void) {
         return;
     Job* j = g_queue_pop_head(A.queue);
     A.queue_gen++;
-    if (j->kind == JOB_RENAME) { /* every photo, as the list is now */
+    if (j->kind == JOB_RENAME) { /* the photos that carry the tag, as the list is now */
         j->paths = g_ptr_array_new_with_free_func(g_free);
         for (size_t i = 0; i < A.pl->n; i++)
-            g_ptr_array_add(j->paths, g_strdup(A.pl->paths[i]));
+            if (info_may_have_tag(A.pl->paths[i], j->old))
+                g_ptr_array_add(j->paths, g_strdup(A.pl->paths[i]));
         j->total = j->paths->len;
     }
     A.job = j;
-    j->th = g_thread_new("job", j->kind == JOB_DELETE ? delete_thread : job_thread, j);
+    j->th = g_thread_new("job",
+                         j->kind == JOB_DELETE ? delete_thread
+                         : j->kind == JOB_MOVE ? move_thread
+                                               : job_thread,
+                         j);
     status("%s…", j->desc);
 }
 
@@ -5201,7 +5792,7 @@ static guint queue_drop_all(void) {
                 g_hash_table_remove(A.pending_del, j->paths->pdata[k]);
         else if (j->kind == JOB_SET)
             A.set_jobs--;
-        else
+        else if (j->kind == JOB_RENAME)
             A.renames_pending--;
         job_free(j);
         n++;
@@ -5562,6 +6153,8 @@ static gboolean first_show(gpointer start) {
     show_photo(GPOINTER_TO_SIZE(start));
     if (A.start_grid)
         set_grid_mode(TRUE);
+    if (A.cfg_warning)
+        g_idle_add(cfg_warning_idle, NULL);
     return G_SOURCE_REMOVE;
 }
 
@@ -5694,10 +6287,15 @@ int ui_run(PhotoList*  pl,
            int         recurse,
            Policy*     policy,
            const char* policy_path,
+           Naming*     naming,
+           const char* cfg_warning,
            int         read_only,
            int         start_grid,
            int         save_state) {
     memset(&A, 0, sizeof A);
+    A.naming      = naming;
+    A.cfg_warning = cfg_warning;
+    moved         = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     A.read_only   = read_only;
     A.start_grid  = start_grid;
     A.save_state  = save_state && !read_only;
@@ -5950,6 +6548,13 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.btn_sort, "toggled", G_CALLBACK(on_btn_sort), NULL);
     gtk_widget_set_no_show_all(A.btn_sort, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.btn_sort, FALSE, FALSE, 0);
+    A.btn_tools = nofocus(gtk_button_new_with_label("Tools"));
+    gtk_widget_set_tooltip_text(A.btn_tools,
+                                "Check every photo's file name and folder against its date (the [naming] pattern), "
+                                "then fix them");
+    g_signal_connect_swapped(A.btn_tools, "clicked", G_CALLBACK(tools_dialog), NULL);
+    gtk_widget_set_no_show_all(A.btn_tools, TRUE);
+    gtk_box_pack_start(GTK_BOX(navl), A.btn_tools, FALSE, FALSE, 0);
     wrap_add(nav, navl, GTK_ALIGN_START, TRUE);
     GtkWidget* navc = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget* bp = A.btn_prev = nofocus(gtk_button_new_with_label("◀ Prev"));
@@ -6112,11 +6717,21 @@ int ui_run(PhotoList*  pl,
     GtkWidget* drow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_pack_start(GTK_BOX(drow), gtk_label_new("Date"), FALSE, FALSE, 0);
     A.date_entry = gtk_entry_new();
-    gtk_entry_set_width_chars(GTK_ENTRY(A.date_entry), 8);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(A.date_entry), "YYYY, YYYY-MM or YYYY-MM-DD");
+    gtk_entry_set_width_chars(GTK_ENTRY(A.date_entry), 16);
+    gtk_entry_set_max_width_chars(GTK_ENTRY(A.date_entry), 19);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(A.date_entry), "YYYY-MM-DD");
+    gtk_widget_set_tooltip_text(A.date_entry, "YYYY, YYYY-MM or YYYY-MM-DD, with an optional time (HH:MM[:SS])");
+    gtk_widget_set_valign(A.date_entry, GTK_ALIGN_CENTER);
     g_signal_connect(A.date_entry, "changed", G_CALLBACK(on_meta_changed), NULL);
     g_signal_connect(A.date_entry, "activate", G_CALLBACK(on_date_activate), NULL);
-    gtk_box_pack_start(GTK_BOX(drow), A.date_entry, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(drow), A.date_entry, FALSE, FALSE, 0);
+    GtkWidget* syncs = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    A.chk_name       = nofocus(gtk_check_button_new_with_label("keep filename in sync with date"));
+    A.chk_dir        = nofocus(gtk_check_button_new_with_label("keep directory path in sync with date"));
+    gtk_box_pack_start(GTK_BOX(syncs), A.chk_name, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(syncs), A.chk_dir, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(drow), syncs, FALSE, FALSE, 0);
+    sync_boxes_init();
     gtk_box_pack_start(GTK_BOX(det), drow, FALSE, FALSE, 0);
     GtkWidget* csc = gtk_scrolled_window_new(NULL, NULL);
     gtk_widget_set_can_focus(csc, FALSE);

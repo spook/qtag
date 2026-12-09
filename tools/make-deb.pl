@@ -181,7 +181,8 @@ Description: quick photo tagger: view JPEG photos and tag them
  mouse together.  Tags are stored in each photo's own XMP metadata
  (dc:subject), so there is no database and other photo software sees them.
  Includes lossless rotation, levels and white balance fixing, a tagging
- policy file, a read-only viewer mode and a lint command.
+ policy file, file names and folders kept in step with photo dates, a
+ read-only viewer mode and a lint command.
  .
  The rotate keys run jpegtran, from libjpeg-turbo-progs.
 END

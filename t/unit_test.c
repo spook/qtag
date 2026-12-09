@@ -8,6 +8,7 @@
 
 #include "../src/index.h"
 #include "../src/layout.h"
+#include "../src/naming.h"
 #include "../src/policy.h"
 #include "../src/state.h"
 #include "../src/tagfile.h"
@@ -33,8 +34,175 @@ static void norm(const char* in, const char* want) {
     g_free(r);
 }
 
+/* render(pattern, date, serial, slug, ext) == want? */
+static void rend(const Naming* n,
+                 const char*   date,
+                 const char*   serial,
+                 const char*   slug,
+                 const char*   ext,
+                 const char*   want) {
+    NDate d;
+    ndate_parse(date, &d);
+    char* r    = naming_render(n, &d, serial, slug, ext);
+    char* name = g_strdup_printf("render %s -> %s (got %s)", date ? date : "no date", want, r);
+    ok(!strcmp(r, want), name);
+    g_free(name);
+    g_free(r);
+}
+
+/* rel reads back as serial / slug / ext with the given file-name and folder dates? */
+static void readback(const Naming* n,
+                     const char*   rel,
+                     const char*   serial,
+                     const char*   slug,
+                     const char*   ext,
+                     int           fprec,
+                     int           dprec) {
+    NameParts p;
+    int       m    = naming_match(n, rel, &p);
+    char*     name = g_strdup_printf("read back %s", rel);
+    ok(m && !g_strcmp0(p.serial, serial) && !g_strcmp0(p.slug, slug) && !g_strcmp0(p.ext, ext) &&
+           p.fdate.prec == fprec && p.ddate.prec == dprec,
+       name);
+    g_free(name);
+    naming_parts_clear(&p);
+}
+
+/* naming_check(rel, date) gives st and (for a move) target? */
+static void
+nchk(const Naming* n, const char* rel, const char* date, int expl, int ud, int uf, NameCheck st, const char* target) {
+    char*     t    = NULL;
+    NameCheck r    = naming_check(n, rel, date, expl, ud, uf, &t, NULL);
+    char*     name = g_strdup_printf("check %s (%s) -> %d %s (got %d %s)",
+                                 rel,
+                                 date ? date : "-",
+                                 st,
+                                 target ? target : "",
+                                 r,
+                                 t ? t : "");
+    ok(r == st && !g_strcmp0(t, target), name);
+    g_free(name);
+    g_free(t);
+}
+
+/* Is the pattern refused, with err mentioning what? */
+static void nbad(const char* pattern, const char* what) {
+    char    err[300] = "";
+    Naming* n        = naming_new(pattern, NULL, err, sizeof err);
+    char*   name     = g_strdup_printf("pattern %s refused (%s)", pattern, err);
+    ok(!n && strstr(err, what), name);
+    g_free(name);
+    naming_free(n);
+}
+
+/* The naming pattern: render, read back, check, refuse. */
+static void naming_tests(void) {
+    NDate d;
+    ok(ndate_parse("2019-05-11T12:53:31+02:00", &d) == 6 && d.v[6] == 31, "date with a zone: to the second");
+    ok(ndate_parse("2019:05:11 12:53:31", &d) == 6, "EXIF date");
+    ok(ndate_parse("2019-05-11T12:53-07:00", &d) == 5 && d.v[5] == 53, "zone after the minutes is not seconds");
+    ok(ndate_parse("0000:00:00 00:00:00", &d) == 0, "blank EXIF date: none");
+    ok(ndate_parse("2019-02-30", &d) == 2, "no such day: to the month");
+    ok(ndate_parse("1979", &d) == 1 && ndate_parse("", &d) == 0 && ndate_parse(NULL, &d) == 0, "year; empty");
+
+    char    err[300] = "";
+    Naming* n        = naming_new(NAMING_DEFAULT_PATTERN, NULL, err, sizeof err);
+    ok(n && naming_on(n) && naming_dir_dated(n) && naming_file_dated(n), "default pattern compiles");
+    rend(n, "2019-05-11 12:53:31", "125331", "img", "jpg", "2019/20190511/20190511-125331-img.jpg");
+    rend(n, "1979-06-12", NULL, "scan-009406-p1", "jpg", "1979/19790612/19790612-scan-009406-p1.jpg");
+    rend(n, "1979-08", NULL, "scan-009414-p1", "jpg", "1979/1979-undated/197908-scan-009414-p1.jpg");
+    rend(n, "1979", NULL, "scan-008258-p1", "jpg", "1979/1979-undated/1979-scan-008258-p1.jpg");
+    rend(n, NULL, NULL, "scan-006100-p4", "jpg", "undated/scan-006100-p4.jpg");
+    rend(n, NULL, "000423", "scan", "jpg", "undated/000423-scan.jpg");
+    rend(n, "2019-07-30", NULL, NULL, "jpg", "2019/20190730/20190730.jpg");
+    rend(n, "2019-07-30", NULL, "file1", NULL, "2019/20190730/20190730-file1");
+    readback(n, "2019/20190511/20190511-125331-img.jpg", "125331", "img", "jpg", 3, 3);
+    readback(n, "2019/20190730/20190730-file1.jpg", NULL, "file1", "jpg", 3, 3);
+    readback(n, "1979/19790612/19790612-scan-009406-p1.jpg", NULL, "scan-009406-p1", "jpg", 3, 3);
+    readback(n, "1979/1979-undated/197908-scan-009414-p1.jpg", NULL, "scan-009414-p1", "jpg", 2, 1);
+    readback(n, "1979/1979-undated/1979-scan-008258-p1.jpg", NULL, "scan-008258-p1", "jpg", 1, 1);
+    readback(n, "undated/scan-006100-p4.jpg", NULL, "scan-006100-p4", "jpg", 0, 0);
+    readback(n, "2019/20190511/IMG_1234.JPG", NULL, "IMG_1234", "JPG", 0, 3);
+    NameParts p;
+    ok(!naming_match(n, "misc/screenshots/20240220-184312-screenshot.png", &p), "misc/ does not fit");
+    ok(!naming_match(n, "2019/20191399/x.jpg", &p), "a folder that is no date does not fit");
+
+    nchk(n, "2019/20190511/20190511-125331-img.jpg", "2019-05-11 12:53:31", 0, 1, 1, NC_OK, NULL);
+    nchk(n, "2019/20190511/20190511-125331-img.jpg", NULL, 0, 1, 1, NC_OK, NULL);
+    nchk(n, "1979/1979-undated/197908-scan.jpg", "1979-08-15", 0, 1, 1, NC_FIX, "1979/19790815/19790815-scan.jpg");
+    nchk(n, "1979/19790612/19790612-scan.jpg", "1979", 0, 1, 1, NC_OK, NULL); /* the path knows more and agrees */
+    nchk(n, "undated/scan.jpg", "1980-01-06", 0, 1, 1, NC_FIX, "1980/19800106/19800106-scan.jpg");
+    nchk(n, "2019/20190512/20190511-x.jpg", "2019-05-11", 0, 1, 1, NC_FIX, "2019/20190511/20190511-x.jpg");
+    nchk(n, "2019/20190511/20190511-x.jpg", "2012-03-21", 0, 1, 1, NC_CONFLICT, "2012/20120321/20120321-x.jpg");
+    nchk(n, "2019/20190511/20190511-x.jpg", "2012-03-21", 1, 1, 1, NC_FIX, "2012/20120321/20120321-x.jpg");
+    nchk(n, "2019/20190511/20190511-x.jpg", "2012-03-21", 1, 0, 1, NC_FIX, "2019/20190511/20120321-x.jpg");
+    nchk(n, "2019/20190511/20190511-x.jpg", "2012-03-21", 1, 1, 0, NC_FIX, "2012/20120321/20190511-x.jpg");
+    nchk(n, "2019/20190511/20190511-x.jpg", "1979-08", 1, 1, 1, NC_FIX, "1979/1979-undated/197908-x.jpg");
+    nchk(n, "misc/x.jpg", "2019-05-11", 1, 1, 1, NC_UNKNOWN, NULL);
+    naming_free(n);
+
+    n = naming_new("%Y/%Y%m%d-%H.%M.%S-{slug}.{ext}", "sans-date", err, sizeof err);
+    ok(n && naming_dir_dated(n) && naming_file_dated(n), "pattern with a time compiles");
+    rend(n, "2019-05-11 12:53:31", NULL, "x", "jpg", "2019/20190511-12.53.31-x.jpg");
+    rend(n, "2019-05-11 12:53", NULL, "x", "jpg", "2019/20190511-12.53-x.jpg");
+    rend(n, "2019-05-11", NULL, "x", "jpg", "2019/20190511-x.jpg");
+    rend(n, NULL, NULL, "x", "jpg", "sans-date/x.jpg");
+    readback(n, "2019/20190511-12.53.31-x.jpg", NULL, "x", "jpg", 6, 1);
+    readback(n, "2019/20190511-125331-x.jpg", NULL, "125331-x", "jpg", 3, 1);
+    naming_free(n);
+
+    n = naming_new("photos/{slug}.{ext}", NULL, err, sizeof err);
+    ok(n && !naming_dir_dated(n) && !naming_file_dated(n), "no date anywhere: both boxes would be dimmed");
+    naming_free(n);
+    n = naming_new("  ", NULL, err, sizeof err);
+    ok(n && !naming_on(n), "empty pattern: off");
+    naming_free(n);
+    nbad("%Y/%Y%m%d-%H%M%S-{slug}.{ext}", "separator");
+    nbad("%Y/%Y%m%d{serial}-{slug}.{ext}", "separator");
+    nbad("%Y/{slug}/%d.{ext}", "only be in the file name");
+    nbad("%Y/%Y%m%d-{slug}", "needs {slug} and {ext}");
+    nbad("%Y/%q-{slug}.{ext}", "not supported");
+    nbad("%Y/{name}.{ext}", "unknown token");
+    nbad("/%Y/{slug}.{ext}", "relative");
+    nbad("%Y//{slug}.{ext}", "empty");
+    nbad("%Y/%d%m-{slug}.{ext}", "year, month, day");
+    ok(!naming_new(NAMING_DEFAULT_PATTERN, "a/b", err, sizeof err), "undated-string with a / refused");
+
+    char* f = g_build_filename(g_get_tmp_dir(), "qtag-naming-test.cfg", NULL);
+    g_file_set_contents(f, policy_default_text(), -1, NULL);
+    n = naming_load(f, err, sizeof err);
+    ok(n && !strcmp(naming_pattern(n), NAMING_DEFAULT_PATTERN), "default config text: the default pattern");
+    naming_free(n);
+    g_file_set_contents(f,
+                        "[groups]\n"
+                        "People =\n",
+                        -1,
+                        NULL);
+    n = naming_load(f, err, sizeof err);
+    ok(n && !strcmp(naming_pattern(n), NAMING_DEFAULT_PATTERN), "no [naming]: the built-in pattern");
+    naming_free(n);
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "what = 1\n",
+                        -1,
+                        NULL);
+    ok(!naming_load(f, err, sizeof err) && strstr(err, "unknown key"), "unknown [naming] key refused");
+    g_file_set_contents(f,
+                        "[naming]\n"
+                        "pattern = %Y/%H%M-{slug}.{ext}\n",
+                        -1,
+                        NULL);
+    ok(!naming_load(f, err, sizeof err) && strstr(err, "[naming]"), "bad pattern refused, naming the section");
+    ok(naming_load(NULL, err, sizeof err) != NULL, "no file: the defaults");
+    char perr[300] = "";
+    ok(policy_parse(policy_default_text(), perr, sizeof perr) != NULL, "the tag policy reads past [naming]");
+    g_unlink(f);
+    g_free(f);
+}
+
 /* Entry point. */
 int main(void) {
+    naming_tests();
     norm("/Noella Novotny", "Noella Novotny");
     norm("  a   b  ", "a b");
     norm("#barn,", "barn");
@@ -275,9 +443,14 @@ int main(void) {
         g_free(ph);
         ok(state_load("/lib/b", &ph, &gr) && !strcmp(ph, "x.jpg") && gr == 0, "library b kept beside it");
         g_free(ph);
-        char* sp = state_path();
-        g_remove(sp);
-        g_free(sp);
+        ok(state_get_flag("sync-name", 1) == 1 && state_get_flag("sync-dir", 0) == 0, "flags: the default when unset");
+        state_set_flag("sync-name", 0);
+        ok(state_get_flag("sync-name", 1) == 0, "flag remembered");
+        ok(state_load("/lib/a", &ph, &gr) && gr == 1, "a flag leaves the libraries alone");
+        g_free(ph);
+        char* spath = state_path();
+        g_remove(spath);
+        g_free(spath);
         char* sd = g_build_filename(tmp, "qtag", NULL);
         g_rmdir(sd);
         g_rmdir(tmp);
