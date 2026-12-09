@@ -5,3 +5,4 @@
 core
 vgcore.*
 *.swp
+/doc/PLAN.md
