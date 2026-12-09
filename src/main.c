@@ -11,6 +11,7 @@
 #include "naming.h"
 #include "pathfix.h"
 #include "policy.h"
+#include "reindex.h"
 #include "retag.h"
 #include "scan.h"
 #include "state.h"
@@ -209,6 +210,9 @@ static void usage(void) {
         "                          already in use are reported and left alone\n"
         "      --convert         with --check-paths or --fix-paths: also convert stills whose format\n"
         "                          is not in allowed-formats to preferred-format (JPEG)\n"
+        "      --reindex[=auto|all]  bring the index file up to date without opening a window, then\n"
+        "                          exit: auto (the default) reads only photos that changed, all reads\n"
+        "                          every photo again (the value must be attached with '=')\n"
         "      --split-commas    rewrite tags like \"Dogs, cats\" as separate tags, then exit\n"
         "      --test-only=WHAT  print what qtag worked out, then exit (changes nothing):\n"
         "                          ARGS   : the library, index file and photos the arguments came to\n"
@@ -270,6 +274,7 @@ int main(int argc, char** argv) {
     int         chk_paths = 0;
     int         fix_paths = 0;
     int         convert   = 0;
+    int         reindex   = 0; /* 1 auto, 2 all */
     const char* test_only = NULL;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
@@ -301,6 +306,17 @@ int main(int argc, char** argv) {
             fix_paths = 1;
         else if (!strcmp(a, "--convert"))
             convert = 1;
+        else if (!strcmp(a, "--reindex") || !strcmp(a, "--reindex=auto"))
+            reindex = 1;
+        else if (!strcmp(a, "--reindex=all") || !strcmp(a, "--reindex=force"))
+            reindex = 2;
+        else if (!strncmp(a, "--reindex=", 10)) {
+            fprintf(stderr,
+                    "qtag: --reindex=%s: use auto or all\n"
+                    "Try 'qtag --help' for more information.\n",
+                    a + 10);
+            return 2;
+        }
         else if ((v = opt_value(argc, argv, &i, "--test-only")))
             test_only = v;
         else if (!strcmp(a, "--version")) {
@@ -330,9 +346,16 @@ int main(int argc, char** argv) {
                 split ? "--split-commas" : "--fix-paths");
         return 2;
     }
-    if (split + check + chk_paths + fix_paths > 1) {
+    if (reindex && (read_only || no_cache)) {
         fprintf(stderr,
-                "qtag: use only one of --split-commas, --check, --check-paths and --fix-paths\n"
+                "qtag: --reindex writes the index file, so it cannot be used with %s\n"
+                "Try 'qtag --help' for more information.\n",
+                read_only ? "--read-only" : "--no-cache");
+        return 2;
+    }
+    if (split + check + chk_paths + fix_paths + (reindex ? 1 : 0) > 1) {
+        fprintf(stderr,
+                "qtag: use only one of --split-commas, --check, --check-paths, --fix-paths and --reindex\n"
                 "Try 'qtag --help' for more information.\n");
         return 2;
     }
@@ -350,9 +373,9 @@ int main(int argc, char** argv) {
                 "Try 'qtag --help' for more information.\n");
         return 2;
     }
-    int      cli    = split || check || chk_paths || fix_paths || test_only; /* no window */
-    GString* warn   = g_string_new(NULL);                                    /* config problems to show in the window */
-    char*    warned = NULL;                                                  /* the file already warned about */
+    int      cli    = split || check || chk_paths || fix_paths || reindex || test_only; /* no window */
+    GString* warn   = g_string_new(NULL); /* config problems to show in the window */
+    char*    warned = NULL;               /* the file already warned about */
 
     /* The user's config (or --config): the [places] list, and the naming pattern for finding the library's root,
      * before the library (and so its own qtag.cfg) is known. */
@@ -501,6 +524,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     g_free(first_file);
+    if (reindex)
+        return reindex_run(&pl, root, cache, reindex == 2, whole, stdout);
 
     /* The config file: --config, else the library's own, else the user's (written with the defaults when missing,
      * unless nothing may be written or the policy is off). */

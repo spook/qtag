@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.23.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.24.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -82,7 +82,7 @@ An index file (see
 .BR FILES )
 lets later starts skip photos that have not changed.
 The top right of the window shows the library's full path (hover for whether the session shows all
-of it or only the photos asked for).
+of it or only the photos asked for); the full-path button above the photo hides it to leave room.
 .SH OPTIONS
 Mandatory arguments to long options are mandatory for short options too.
 .TP
@@ -248,6 +248,25 @@ extension, what would happen to it, the new path and why); with
 it includes conversions.
 .RE
 .TP
+.BR \-\-reindex [=\fIauto\fR|\fIall\fR]
+Bring the index file up to date without opening a window, print a summary (photos, read,
+unchanged, dropped) and exit; meant for batch jobs.
+.B auto
+(the default, also plain
+.BR \-\-reindex )
+reads only the photos whose size or change time differs from their line in the file;
+.B all
+(or
+.BR force )
+reads every photo again and trusts nothing.
+The value must be attached with
+.BR = :
+.B "\-\-reindex all"
+would name a file.
+Not with
+.BR \-r " or " \-\-no\-cache .
+With files or folders given, the lines of the rest of the library are kept.
+.TP
 .B \-\-split\-commas
 Rewrite tags such as "Dogs, cats" (written by other software as one tag) as
 separate tags in every photo, then exit.
@@ -294,7 +313,8 @@ Moving to another photo or to the grid stops it.
 Pan.
 .TP
 .BR "[" ", " "]"
-Rotate the photo file 90\(de left, right.
+Rotate the photo file 90\(de left, right (in the grid: every selected photo, in the background;
+the buttons beside the heart do the same).
 The pixels are rotated losslessly with
 .BR jpegtran (1);
 an edge strip that is not a whole JPEG block (a few pixels) is trimmed.
@@ -553,7 +573,8 @@ It can be deleted at any time; the next start reads every photo again.
 What qtag remembers: for each library, the photo you were on and whether the grid or
 the single photo was showing (\fBphoto\fR and \fBgrid\fR under a section named
 after the library's folder), and the two date check boxes
-(\fBsync\-name\fR and \fBsync\-dir\fR under \fB[options]\fR).
+(\fBsync\-name\fR and \fBsync\-dir\fR under \fB[options]\fR) and the grid's thumbnail size
+(\fBgrid\-size\fR under \fB[options]\fR).
 The next start in that library goes back there; a photo given on the command line
 opens in the single view instead.
 Written a few seconds after a change and on quit; not written with
@@ -604,7 +625,7 @@ command-line modes; the window warns and goes on without the broken part), or
 .B \-\-check\-paths
 or
 .B \-\-fix\-paths
-found problems.
+found problems, or the index file could not be written (\fB\-\-reindex\fR).
 .TP
 .B 2
 The command line is wrong.

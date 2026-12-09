@@ -17,4 +17,8 @@ void state_save(const char* root, const char* photo, int grid);
 int  state_get_flag(const char* key, int dflt);
 void state_set_flag(const char* key, int on);
 
+/* A whole-number setting kept for every library (section [options]); dflt when it was never set. */
+int  state_get_int(const char* key, int dflt);
+void state_set_int(const char* key, int v);
+
 #endif

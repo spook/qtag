@@ -79,3 +79,31 @@ void state_set_flag(const char* key, int on) {
     g_key_file_free(kf);
     g_free(path);
 }
+
+/* A whole-number setting. */
+int state_get_int(const char* key, int dflt) {
+    char*     path = state_path();
+    GKeyFile* kf   = g_key_file_new();
+    GError*   e    = NULL;
+    int       v    = dflt;
+    if (g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL)) {
+        int n = g_key_file_get_integer(kf, "options", key, &e);
+        if (!e)
+            v = n;
+        g_clear_error(&e);
+    }
+    g_key_file_free(kf);
+    g_free(path);
+    return v;
+}
+
+/* Change a whole-number setting. */
+void state_set_int(const char* key, int v) {
+    char*     path = state_path();
+    GKeyFile* kf   = g_key_file_new();
+    g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL);
+    g_key_file_set_integer(kf, "options", key, v);
+    put(kf, path);
+    g_key_file_free(kf);
+    g_free(path);
+}

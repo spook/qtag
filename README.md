@@ -468,3 +468,15 @@ A rating as simple as it gets: liked, disliked, or neither.
   start reads every photo once.
 - The window's top right shows the library's full path (hover: whether this session shows all of it).
 - `--test-only=TAGS` shows `[liked]`, `[disliked]` or `[N stars]` after each photo's tags.
+
+## v0.24: grid rotation, remembered scale, `--reindex`
+
+- **Rotate buttons in the grid:** the two rotate buttons (and the `[` `]` keys) moved up beside the heart in the
+  Details pane and now work in the grid too: every selected photo is rotated losslessly, in the background, and
+  the thumbnails show the result when it finishes. Other file types are skipped and counted as failures.
+- **Thumbnail size remembered:** the grid's size slider is saved in `state.ini` (`grid-size` under `[options]`,
+  for every library) and restored at the next start.
+- **Full path:** the *full path* button above the photo hides the library's path in the corner to leave room.
+- **`--reindex[=auto|all]`:** brings the index file up to date without a window, for batch jobs. `auto` (also
+  plain `--reindex`) reads only photos that changed; `all` (or `force`) reads every photo again. The value must be
+  attached with `=`. Prints a summary; exit status 1 if the file cannot be written. Not with `-r` or `--no-cache`.

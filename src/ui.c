@@ -45,7 +45,7 @@ typedef struct {
 } RenameRec;
 
 /* A queued operation. */
-enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE };
+enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE };
 typedef struct Job {
     int kind;
     /* rename */
@@ -60,6 +60,7 @@ typedef struct Job {
     GPtrArray* targets; /* move: where each of paths goes */
     guint8*    conv;    /* move: 1 where the photo is converted to JPEG (NULL: none) */
     int        rate;    /* rating job: the xmp:Rating to write (0 removes it) */
+    int        dir;     /* rotate job: +1 right, -1 left */
     gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
     char*      first_err;
     long       total;
@@ -94,6 +95,7 @@ typedef struct {
     gboolean    save_state;  /* remember the last photo and view (never in read-only) */
     char*       state_photo; /* what was last written to the state file: the photo (relative) ... */
     gboolean    state_grid;  /* ... and whether the grid was showing */
+    int         state_gsize; /* the grid thumbnail size last written to the state file */
     const char* policy_path;
     Naming*     naming;      /* the file naming pattern ([naming]); NULL when its config was wrong */
     const char* cfg_warning; /* config problems, shown once the window is up */
@@ -218,6 +220,7 @@ typedef struct {
     int            rating;     /* the on-screen photo's xmp:Rating (-1 to 5, 0 none) */
     gboolean       rate_dirty; /* rating changed, not saved yet */
     GtkWidget*     btn_rate;   /* the heart */
+    GtkWidget*     rot_pair;   /* rotate left, rotate right (beside the heart) */
     GtkWidget*     btn_frate;  /* grid filter: by rating */
     int            filt_rate;  /* 0 any, 1 liked, 2 disliked, 3 not disliked */
     gboolean       meta_updating;
@@ -2056,6 +2059,8 @@ static void on_zoom_reset(GtkButton* b, gpointer d) {
 /* Toggle: full path / file name only. */
 static void on_toggle_path(GtkToggleButton* b, gpointer d) {
     A.show_path = gtk_toggle_button_get_active(b);
+    if (A.lbl_lib)
+        gtk_widget_set_visible(A.lbl_lib, !A.show_path); /* the room is for the path */
     update_name_label();
 }
 
@@ -2303,8 +2308,21 @@ static void show_photo(long idx) {
 static void rotate_photo(int dir) {
     if (ro_refuse())
         return;
-    if (A.cur < 0 || A.grid_mode || no_target())
+    if (A.cur < 0 || no_target())
         return;
+    if (A.grid_mode) { /* every selected photo, in the background */
+        Job* j   = g_new0(Job, 1);
+        j->kind  = JOB_ROTATE;
+        j->dir   = dir;
+        j->paths = g_ptr_array_new_with_free_func(g_free);
+        for (size_t i = 0; i < A.pl->n; i++)
+            if (A.sel[i])
+                g_ptr_array_add(j->paths, g_strdup(A.pl->paths[i]));
+        j->total = j->paths->len;
+        j->desc  = g_strdup_printf("rotate %ld photos %s", j->total, dir > 0 ? "right" : "left");
+        queue_add(j);
+        return;
+    }
     if (media_kind(A.pl->paths[A.cur]) != MEDIA_JPEG) {
         status("only JPEG photos can be rotated here");
         return;
@@ -2341,6 +2359,8 @@ static void rotate_photo(int dir) {
 static void fix_ui(gboolean previewing) {
     gtk_widget_set_visible(A.fix_box, previewing);
     gtk_widget_set_visible(A.rot_box, !previewing && !A.grid_mode);
+    if (A.rot_pair)
+        gtk_widget_set_sensitive(A.rot_pair, !previewing);
 }
 
 /* Drop the preview, showing the photo as it is. */
@@ -5759,6 +5779,18 @@ static gpointer job_thread(gpointer p) {
             rc = retag_file(path, j->old, j->new_name, err, sizeof err);
             g_mutex_unlock(&write_lock);
         }
+        else if (j->kind == JOB_ROTATE) {
+            const char* now = moved_to(path);
+            if (media_kind(now) != MEDIA_JPEG) {
+                snprintf(err, sizeof err, "only JPEG photos can be rotated");
+                rc = -1;
+            }
+            else {
+                g_mutex_lock(&write_lock);
+                rc = orient_rotate(now, j->dir, err, sizeof err) == 0 ? 1 : -1;
+                g_mutex_unlock(&write_lock);
+            }
+        }
         else if (j->kind == JOB_RATE) {
             g_mutex_lock(&write_lock);
             rc = xmp_write_rated(moved_to(path), NULL, -1, NULL, NULL, 0, j->rate, err, sizeof err) == 0 ? 1 : -1;
@@ -5850,6 +5882,16 @@ static void job_finish(void) {
     }
     else if (j->kind == JOB_MOVE) {
         move_finish(j);
+    }
+    else if (j->kind == JOB_ROTATE) {
+        if (j->failed)
+            status("rotated %d photos, %d could not be (only JPEG photos can be rotated)", j->changed, j->failed);
+        else
+            status("rotated %d photos %s", j->changed, j->dir > 0 ? "right" : "left");
+        cache_clear(A.cache);
+        if (A.thumbs)
+            thumbs_reset(A.thumbs);
+        gtk_widget_queue_draw(A.grid_area);
     }
     else if (j->kind == JOB_RATE) {
         if (j->failed)
@@ -6171,6 +6213,10 @@ static void queue_ui(void) {
 
 /* Write the state file if the photo or the view changed since it was last written. */
 static void state_remember(void) {
+    if (A.save_state && !A.read_only && A.gsize != A.state_gsize) {
+        state_set_int("grid-size", A.gsize);
+        A.state_gsize = A.gsize;
+    }
     if (!A.save_state || A.read_only || A.cur < 0 || A.cur >= (long)A.pl->n)
         return;
     const char* p   = A.pl->paths[A.cur];
@@ -6565,6 +6611,11 @@ int ui_run(PhotoList*  pl,
     A.ccols       = 2;
     A.trashed     = g_ptr_array_new();
     A.gsize       = 140;
+    if (A.save_state) {
+        int g   = state_get_int("grid-size", 140);
+        A.gsize = g < 64 ? 64 : g > 512 ? 512 : g;
+    }
+    A.state_gsize = A.gsize;
     A.anchor      = -1;
     A.sel         = g_malloc0(pl->n);
     A.info        = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, info_free);
@@ -6773,17 +6824,6 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_start(GTK_BOX(navl), A.btn_zoom, FALSE, FALSE, 0);
     A.rot_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     ro_dim(A.rot_box);
-    const char* rl[2] = {"\u21BA", "\u21BB"};
-    const char* rt[2] = {"Rotate left 90\u00B0: rewrites the photo file, losslessly  ( [ )",
-                         "Rotate right 90\u00B0: rewrites the photo file, losslessly  ( ] )"};
-    for (int i = 0; i < 2; i++) {
-        GtkWidget* b = nofocus(gtk_button_new_with_label(rl[i]));
-        gtk_widget_set_tooltip_text(b, rt[i]);
-        gtk_style_context_add_class(gtk_widget_get_style_context(b), "tiny");
-        g_object_set_data(G_OBJECT(b), "dir", GINT_TO_POINTER(i ? 1 : -1));
-        g_signal_connect(b, "clicked", G_CALLBACK(on_rotate_btn), NULL);
-        gtk_box_pack_start(GTK_BOX(A.rot_box), b, FALSE, FALSE, 0);
-    }
     A.btn_fix = nofocus(gtk_button_new_with_label("Fix"));
     gtk_widget_set_tooltip_text(A.btn_fix,
                                 "Levels + white balance: stretch each colour channel to full range (more contrast, "
@@ -6987,9 +7027,24 @@ int ui_run(PhotoList*  pl,
     gtk_label_set_xalign(GTK_LABEL(A.lbl_taken), 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_taken), "dim");
     gtk_box_pack_start(GTK_BOX(det), A.lbl_taken, FALSE, FALSE, 0);
-    GtkWidget* drow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    A.btn_rate      = nofocus(gtk_button_new());
-    GtkWidget* ra   = gtk_drawing_area_new();
+    GtkWidget* drow   = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    A.rot_pair        = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    const char* rl[2] = {"\u21BA", "\u21BB"};
+    const char* rt[2] = {
+        "Rotate left 90\u00B0: rewrites the photo file, losslessly  ( [ ). In the grid: every selected photo",
+        "Rotate right 90\u00B0: rewrites the photo file, losslessly  ( ] ). In the grid: every selected photo"};
+    for (int i = 0; i < 2; i++) {
+        GtkWidget* b = nofocus(gtk_button_new_with_label(rl[i]));
+        gtk_widget_set_tooltip_text(b, rt[i]);
+        gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+        ro_dim(b);
+        g_object_set_data(G_OBJECT(b), "dir", GINT_TO_POINTER(i ? 1 : -1));
+        g_signal_connect(b, "clicked", G_CALLBACK(on_rotate_btn), NULL);
+        gtk_box_pack_start(GTK_BOX(A.rot_pair), b, FALSE, FALSE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(drow), A.rot_pair, FALSE, FALSE, 0);
+    A.btn_rate    = nofocus(gtk_button_new());
+    GtkWidget* ra = gtk_drawing_area_new();
     gtk_widget_set_size_request(ra, 22, 20);
     g_signal_connect(ra, "draw", G_CALLBACK(on_rate_draw), NULL);
     gtk_container_add(GTK_CONTAINER(A.btn_rate), ra);
