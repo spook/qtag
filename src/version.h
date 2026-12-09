@@ -2,6 +2,6 @@
 #ifndef QTAG_VERSION_H
 #define QTAG_VERSION_H
 
-#define QTAG_VERSION "0.22.0"
+#define QTAG_VERSION "0.23.0"
 
 #endif

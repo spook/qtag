@@ -512,6 +512,7 @@ int main(void) {
         r->size         = 123;
         r->stamp        = g_strdup("1733420000.000000001");
         r->date         = g_strdup("1985-06");
+        r->rating       = 4;
         char* tg[]      = {"People/Jane Doe", "barn", NULL};
         r->tags         = g_strdupv(tg);
         g_ptr_array_add(rows, r);
@@ -519,25 +520,38 @@ int main(void) {
         ok(index_save(ipath, rows, ierr, sizeof ierr) == 0, "index save");
         char* itxt = NULL;
         g_file_get_contents(ipath, &itxt, NULL, NULL);
-        ok(strstr(itxt, "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n") != NULL,
-           "index line is plain CSV");
+        ok(strstr(itxt, "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,4,People/Jane Doe,barn\n") != NULL &&
+               strstr(itxt, "date,rating,tag"),
+           "index line is plain CSV, with the rating");
         g_free(itxt);
         g_file_set_contents(ipath,
-                            "# comment\n"
-                            "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,People/Jane Doe,barn\n"
+                            "# qtag photo index: path,size,changed,date,rating,tag,...\n"
+                            "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,4,People/Jane Doe,barn\n"
                             "nofields\n"
-                            "b.jpg,-5,1,\n"
-                            "c.jpg,7,1.2,\n",
+                            "b.jpg,-5,1,,,\n"
+                            "c.jpg,7,1.2,,-1\n"
+                            "d.jpg,7,1.2,,9,x\n",
                             -1,
                             NULL);
         int         bad = 0;
         GHashTable* t   = index_load(ipath, &bad);
         IndexRow*   a   = t ? g_hash_table_lookup(t, "sub dir/a, b.jpg") : NULL;
         IndexRow*   cr  = t ? g_hash_table_lookup(t, "c.jpg") : NULL;
-        ok(a && a->size == 123 && !strcmp(a->date, "1985-06") && g_strv_length(a->tags) == 2 &&
+        IndexRow*   dr  = t ? g_hash_table_lookup(t, "d.jpg") : NULL;
+        ok(a && a->size == 123 && !strcmp(a->date, "1985-06") && a->rating == 4 && g_strv_length(a->tags) == 2 &&
                !strcmp(a->tags[1], "barn"),
            "index load");
-        ok(cr && !*cr->date && g_strv_length(cr->tags) == 0 && bad == 2, "index load: no tags, bad lines skipped");
+        ok(cr && !*cr->date && cr->rating == -1 && g_strv_length(cr->tags) == 0 && bad == 2,
+           "index load: no tags, rejected, bad lines skipped");
+        ok(dr && dr->rating == 5, "index load: a rating beyond 5 is held at 5");
+        g_hash_table_destroy(t);
+        g_file_set_contents(ipath,
+                            "# qtag photo index: path,size,changed,date,tag,tag,...\n"
+                            "a.jpg,1,1.0,1999,barn\n",
+                            -1,
+                            NULL);
+        t = index_load(ipath, &bad);
+        ok(t && g_hash_table_size(t) == 0, "an index file from before the rating column is read as empty");
         g_hash_table_destroy(t);
         g_ptr_array_free(rows, TRUE);
         unlink(ipath);

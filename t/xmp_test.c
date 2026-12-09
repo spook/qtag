@@ -165,6 +165,19 @@ static void sidecar_tests(const char* jpg) {
                      sizeof err) == 0,
        "fresh sidecar with tags, comment and date");
     g_free(k);
+    char* r1 = g_build_filename(dir, "rated.MOV", NULL); /* a sidecar with the rating, for 10-xmp.t */
+    g_file_set_contents(r1, "x", -1, NULL);
+    int rr = 0;
+    ok(xmp_write_rated(r1, NULL, -1, NULL, NULL, 0, XMP_LIKE_STARS, err, sizeof err) == 0 &&
+           xmp_read_full(r1, NULL, NULL, NULL, &rr) == 0 && rr == 4,
+       "rating in a fresh sidecar");
+    ok(xmp_write_all(r1, (char*[]){"Barn"}, 1, NULL, NULL, 0, err, sizeof err) == 0 &&
+           xmp_read_full(r1, NULL, NULL, NULL, &rr) == 0 && rr == 4,
+       "sidecar: tags written, rating kept");
+    ok(xmp_write_rated(r1, NULL, -1, NULL, NULL, 0, -1, err, sizeof err) == 0 &&
+           xmp_read_full(r1, NULL, NULL, NULL, &rr) == 0 && rr == -1,
+       "sidecar: disliked");
+    g_free(r1);
     g_free(dir);
     g_free(v);
     g_free(side);
@@ -248,6 +261,34 @@ int main(int argc, char** argv) {
     ok(xmp_write_all(p, NULL, -1, "meta only", "2000", 1, err, sizeof err) == 0 &&
            tags_are(p, (char*[]){"Pets/Rex", "Animals/Cats", "barn", "Crittersville", "new"}, 5),
        "n<0 leaves tags alone");
+    xmp_write_all(p, (char*[]){"NOELLA", "barn"}, 2, "keep me", "2001-02-03T04:05:06", 1, err, sizeof err);
+
+    /* the rating (xmp:Rating), the heart */
+    int r = -9;
+    ok(xmp_read_full(p, NULL, NULL, NULL, &r) == 0 && r == 0, "no rating: 0");
+    ok(xmp_write_rated(p, NULL, -1, NULL, NULL, 0, XMP_LIKE_STARS, err, sizeof err) == 0, "write a rating alone");
+    ok(xmp_read_full(p, NULL, NULL, NULL, &r) == 0 && r == 4 && xmp_rating_state(r) == 1, "read 4 stars: liked");
+    ok(xmp_read_meta(p, &m) == 0 && m.rating == 4 && m.comment && !strcmp(m.comment, "keep me"),
+       "rating in the meta; comment kept");
+    xmp_meta_clear(&m);
+    ok(tags_are(p, (char*[]){"NOELLA", "barn"}, 2), "tags kept");
+    ok(xmp_write_all(p, (char*[]){"NOELLA", "barn", "x"}, 3, "keep me", "2001-02-03T04:05:06", 1, err, sizeof err) ==
+               0 &&
+           xmp_read_full(p, NULL, NULL, NULL, &r) == 0 && r == 4,
+       "a write that says nothing about the rating keeps it");
+    ok(xmp_write_rated(p, NULL, -1, NULL, NULL, 0, -1, err, sizeof err) == 0 &&
+           xmp_read_full(p, NULL, NULL, NULL, &r) == 0 && r == -1 && xmp_rating_state(r) == -1,
+       "-1: disliked (rejected)");
+    ok(xmp_write_rated(p, NULL, -1, NULL, NULL, 0, 3, err, sizeof err) == 0 &&
+           xmp_read_full(p, NULL, NULL, NULL, &r) == 0 && r == 3 && xmp_rating_state(r) == 0,
+       "3 stars: neither");
+    ok(xmp_write_rated(p, NULL, -1, NULL, NULL, 0, 5, err, sizeof err) == 0 && xmp_rating_state(5) == 1 &&
+           xmp_rating_state(2) == 0,
+       "5 stars: liked");
+    ok(xmp_write_rated(p, NULL, -1, NULL, NULL, 0, 0, err, sizeof err) == 0 &&
+           xmp_read_full(p, NULL, NULL, NULL, &r) == 0 && r == 0,
+       "0 removes the rating");
+    ok(xmp_rating_for(1) == 4 && xmp_rating_for(-1) == -1 && xmp_rating_for(0) == 0, "state to rating");
     xmp_write_all(p, (char*[]){"NOELLA", "barn"}, 2, "keep me", "2001-02-03T04:05:06", 1, err, sizeof err);
 
     sidecar_tests(p);

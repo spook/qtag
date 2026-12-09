@@ -88,12 +88,12 @@ photo( 'undated/h.jpg', '2023-01-02' );
 my $st = `stat -c '%s %.9Z' $lib/undated/h.jpg`;
 my ( $size, $ct ) = split ' ', $st;
 open my $ix, '>', "$lib/qtag-index.csv" or die;
-print $ix "undated/h.jpg,$size,$ct,2024-05-06,tagA\n";    # the index says 2024 (and is current)
+print $ix "# qtag photo index: path,size,changed,date,rating,tag,...\nundated/h.jpg,$size,$ct,2024-05-06,4,tagA\n";    # the index says 2024 (and is current)
 close $ix;
 $out = `./qtag --check-paths $lib`;
 like( $out, qr{^undated/h\.jpg -> 2024/20240506/20240506-h\.jpg}m, 'date taken from a current index line' );
 $out = `./qtag --fix-paths $lib`;
-like( `cat $lib/qtag-index.csv`, qr{^2024/20240506/20240506-h\.jpg,\d+,\d+\.\d+,2024-05-06,tagA$}m, 'index line moved with the photo' );
+like( `cat $lib/qtag-index.csv`, qr{^2024/20240506/20240506-h\.jpg,\d+,\d+\.\d+,2024-05-06,4,tagA$}m, 'index line moved with the photo (rating kept)' );
 
 # A pattern of one's own, and a bad one.
 open my $c, '>', "$dir/own.cfg" or die;

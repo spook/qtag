@@ -45,7 +45,7 @@ typedef struct {
 } RenameRec;
 
 /* A queued operation. */
-enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE };
+enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE };
 typedef struct Job {
     int kind;
     /* rename */
@@ -59,6 +59,7 @@ typedef struct Job {
     guint8*    ok;      /* delete: which files went to the Trash; move: which were moved */
     GPtrArray* targets; /* move: where each of paths goes */
     guint8*    conv;    /* move: 1 where the photo is converted to JPEG (NULL: none) */
+    int        rate;    /* rating job: the xmp:Rating to write (0 removes it) */
     gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
     char*      first_err;
     long       total;
@@ -213,6 +214,11 @@ typedef struct {
     int            ccols;     /* columns for the photo's own tag chips (wider: fewer) */
     GHashTable*    collapsed; /* "c:Group" / "s:Group" -> collapsed */
     gboolean       meta_dirty;
+    int            rating;     /* the on-screen photo's xmp:Rating (-1 to 5, 0 none) */
+    gboolean       rate_dirty; /* rating changed, not saved yet */
+    GtkWidget*     btn_rate;   /* the heart */
+    GtkWidget*     btn_frate;  /* grid filter: by rating */
+    int            filt_rate;  /* 0 any, 1 liked, 2 disliked, 3 not disliked */
     gboolean       meta_updating;
     char*          orig_date;
     int            entry_prev_len;
@@ -892,9 +898,10 @@ static void flush(void) {
     if (A.read_only) { /* nothing is ever written */
         A.dirty      = FALSE;
         A.meta_dirty = FALSE;
+        A.rate_dirty = FALSE;
         return;
     }
-    if (A.cur < 0 || (!A.dirty && !A.meta_dirty))
+    if (A.cur < 0 || (!A.dirty && !A.meta_dirty && !A.rate_dirty))
         return;
     apply_renames(A.loaded_gen);
     A.loaded_gen = A.rename_gen;
@@ -914,14 +921,15 @@ static void flush(void) {
     }
     char err[160] = "";
     g_mutex_lock(&write_lock);
-    int rc = xmp_write_all(moved_to(A.pl->paths[A.cur]),
-                           (char**)A.tags->pdata,
-                           A.dirty ? (int)A.tags->len : -1,
-                           cm,
-                           dt,
-                           A.meta_dirty,
-                           err,
-                           sizeof err);
+    int rc = xmp_write_rated(moved_to(A.pl->paths[A.cur]),
+                             (char**)A.tags->pdata,
+                             A.dirty ? (int)A.tags->len : -1,
+                             cm,
+                             dt,
+                             A.meta_dirty,
+                             A.rate_dirty ? A.rating : XMP_RATING_KEEP,
+                             err,
+                             sizeof err);
     g_mutex_unlock(&write_lock);
     if (rc == 0) {
         if (A.meta_dirty) {
@@ -932,6 +940,7 @@ static void flush(void) {
             info_refresh(A.pl->paths[A.cur]);
         A.dirty      = FALSE;
         A.meta_dirty = FALSE;
+        A.rate_dirty = FALSE;
         tagcache_drop(A.cur);
     }
     else
@@ -2076,6 +2085,10 @@ static void load_meta(long idx) {
     A.orig_date     = g_strdup(m.date ? m.date : "");
     A.meta_updating = FALSE;
     A.meta_dirty    = FALSE;
+    A.rating        = m.rating;
+    A.rate_dirty    = FALSE;
+    if (A.btn_rate)
+        gtk_widget_queue_draw(A.btn_rate);
     gtk_style_context_remove_class(gtk_widget_get_style_context(A.date_entry), "bad");
     xmp_meta_clear(&m);
 }
@@ -2456,9 +2469,10 @@ typedef struct {
     char**    tags;  /* its tags, normalized (NULL-terminated) */
     char**    ftags; /* the same, case-folded */
     int       nt;
-    gint64    size;  /* for the index file */
-    char*     stamp; /* change time when read */
-    char*     date;  /* the date used ("" none) */
+    gint64    size;   /* for the index file */
+    char*     stamp;  /* change time when read */
+    char*     date;   /* the date used ("" none) */
+    int       rating; /* xmp:Rating, 0 when none */
 } Info;
 
 /* Free an Info. */
@@ -2474,14 +2488,15 @@ static void info_free(gpointer p) {
 }
 
 /* An Info from normalized tags (taken) and a date. */
-static Info* info_make(GPtrArray* tags, const char* date, gint64 size, char* stamp) {
-    Info* in  = g_new0(Info, 1);
-    in->dkey  = layout_date_key(date);
-    in->date  = g_strdup(in->dkey ? date : "");
-    in->size  = size;
-    in->stamp = stamp;
-    in->nt    = (int)tags->len;
-    in->ftags = g_new0(char*, tags->len + 1);
+static Info* info_make(GPtrArray* tags, const char* date, gint64 size, char* stamp, int rating) {
+    Info* in   = g_new0(Info, 1);
+    in->rating = rating;
+    in->dkey   = layout_date_key(date);
+    in->date   = g_strdup(in->dkey ? date : "");
+    in->size   = size;
+    in->stamp  = stamp;
+    in->nt     = (int)tags->len;
+    in->ftags  = g_new0(char*, tags->len + 1);
     for (guint j = 0; j < tags->len; j++)
         in->ftags[j] = tag_fold(tags->pdata[j]);
     g_ptr_array_add(tags, NULL);
@@ -2496,7 +2511,8 @@ static Info* info_read(const char* path, GPtrArray* norm) {
     GPtrArray*  t       = g_ptr_array_new_with_free_func(g_free);
     char*       date    = NULL;
     char*       taken   = NULL;
-    xmp_read_index(path, t, &date, &taken);
+    int         rating  = 0;
+    xmp_read_full(path, t, &date, &taken, &rating);
     tags_split_commas(t);
     GPtrArray* nt = g_ptr_array_new();
     for (guint j = 0; j < t->len; j++) {
@@ -2510,7 +2526,8 @@ static Info* info_read(const char* path, GPtrArray* norm) {
     Info* in = info_make(nt,
                          layout_date_key(date) ? date : taken,
                          have_st ? (gint64)st.st_size : -1,
-                         have_st ? media_stamp(path, &st) : g_strdup(""));
+                         have_st ? media_stamp(path, &st) : g_strdup(""),
+                         rating);
     g_ptr_array_free(t, TRUE);
     g_free(date);
     g_free(taken);
@@ -2541,7 +2558,7 @@ static Info* info_from_index(const char* path, GPtrArray* norm) {
         if (norm)
             g_ptr_array_add(norm, g_strdup(*t));
     }
-    return info_make(nt, r->date, r->size, sp);
+    return info_make(nt, r->date, r->size, sp, r->rating);
 }
 
 /* Remember what we know about path (takes in). */
@@ -2554,6 +2571,132 @@ static void info_store(const char* path, Info* in) {
 /* The file was written: read it again (any thread). */
 static void info_refresh(const char* path) {
     info_store(path, info_read(path, NULL));
+}
+
+/*
+ *  -- The heart rating: liked, disliked, or neither (xmp:Rating: 4 stars, rejected, anything else) --
+ */
+
+/* The indexed rating of path (0 when not indexed). */
+static int info_rating(const char* path) {
+    g_mutex_lock(&A.info_lock);
+    Info* in = g_hash_table_lookup(A.info, path);
+    int   r  = in ? in->rating : 0;
+    g_mutex_unlock(&A.info_lock);
+    return r;
+}
+
+/* A heart centred at cx,cy, about 2r wide. */
+static void heart_path(cairo_t* cr, double cx, double cy, double r) {
+    cairo_new_path(cr);
+    cairo_move_to(cr, cx, cy + r * 0.92);
+    cairo_curve_to(cr, cx - r * 1.45, cy + r * 0.05, cx - r * 0.95, cy - r * 1.0, cx, cy - r * 0.38);
+    cairo_curve_to(cr, cx + r * 0.95, cy - r * 1.0, cx + r * 1.45, cy + r * 0.05, cx, cy + r * 0.92);
+    cairo_close_path(cr);
+}
+
+/*
+ * The rating's icon, drawn here so it looks the same on every system: 1 a filled red heart (liked), 0 a grey
+ * outline heart (not rated), -1 a sick green face (disliked).
+ */
+static void draw_rating_icon(cairo_t* cr, int state, double cx, double cy, double r) {
+    cairo_save(cr);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    if (state > 0) {
+        heart_path(cr, cx, cy, r);
+        cairo_set_source_rgb(cr, 0.86, 0.10, 0.22);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, 0.55, 0.04, 0.12);
+        cairo_set_line_width(cr, MAX(1.0, r / 9));
+        cairo_stroke(cr);
+    }
+    else if (state == 0) {
+        heart_path(cr, cx, cy, r);
+        cairo_set_source_rgb(cr, 0.58, 0.58, 0.60);
+        cairo_set_line_width(cr, MAX(1.2, r / 7));
+        cairo_stroke(cr);
+    }
+    else {
+        double lw = MAX(1.0, r / 8);
+        cairo_arc(cr, cx, cy, r * 0.98, 0, 2 * G_PI);
+        cairo_set_source_rgb(cr, 0.60, 0.77, 0.20);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, 0.28, 0.42, 0.07);
+        cairo_set_line_width(cr, lw);
+        cairo_stroke(cr);
+        for (int sgn = -1; sgn <= 1; sgn += 2) { /* x eyes */
+            double ex = cx + sgn * r * 0.36;
+            double ey = cy - r * 0.22;
+            double d  = r * 0.17;
+            cairo_move_to(cr, ex - d, ey - d);
+            cairo_line_to(cr, ex + d, ey + d);
+            cairo_move_to(cr, ex + d, ey - d);
+            cairo_line_to(cr, ex - d, ey + d);
+        }
+        cairo_move_to(cr, cx - r * 0.5, cy + r * 0.42); /* a queasy wobbly mouth */
+        cairo_curve_to(cr, cx - r * 0.3, cy + r * 0.12, cx - r * 0.1, cy + r * 0.72, cx + r * 0.08, cy + r * 0.42);
+        cairo_curve_to(cr, cx + r * 0.24, cy + r * 0.16, cx + r * 0.38, cy + r * 0.62, cx + r * 0.5, cy + r * 0.36);
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
+
+/* The on-screen photo's heart state. */
+static int rate_shown(void) {
+    return A.cur >= 0 ? xmp_rating_state(A.rating) : 0;
+}
+
+/* Paint the heart button's icon. */
+static gboolean on_rate_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
+    int vw = gtk_widget_get_allocated_width(w);
+    int vh = gtk_widget_get_allocated_height(w);
+    draw_rating_icon(cr, rate_shown(), vw / 2.0, vh / 2.0 + 0.5, MIN(vw, vh) * 0.40);
+    return FALSE;
+}
+
+/* Make the on-screen photo (and every selected photo, in the grid) liked (1), disliked (-1) or neither (0). */
+static void rate_set(int state) {
+    if (ro_refuse() || A.cur < 0)
+        return;
+    int r = xmp_rating_for(state);
+    if (set_mode()) {
+        Job* j   = g_new0(Job, 1);
+        j->kind  = JOB_RATE;
+        j->rate  = r;
+        j->paths = g_ptr_array_new_with_free_func(g_free);
+        for (size_t i = 0; i < A.pl->n; i++)
+            if (A.sel[i])
+                g_ptr_array_add(j->paths, g_strdup(A.pl->paths[i]));
+        j->total = j->paths->len;
+        j->desc  = g_strdup_printf("mark %ld photos as %s",
+                                  j->total,
+                                  state > 0   ? "liked"
+                                   : state < 0 ? "disliked"
+                                               : "not rated");
+        queue_add(j);
+        return;
+    }
+    if (xmp_rating_state(A.rating) == state && (state || !A.rating)) /* nothing to change (other stars stay) */
+        return;
+    A.rating     = r;
+    A.rate_dirty = TRUE;
+    flush(); /* the heart saves at once, with anything else waiting */
+    gtk_widget_queue_draw(A.btn_rate);
+    gtk_widget_queue_draw(A.grid_area);
+    status("%s", state > 0 ? "liked" : state < 0 ? "disliked (marked to remove)" : "not rated");
+}
+
+/* h and y: make it that state, or back to neither when it already is. */
+static void rate_toggle(int target) {
+    int now = rate_shown();
+    rate_set(now == target ? 0 : target);
+}
+
+/* The heart button: neither, liked, disliked, neither ... */
+static void on_rate_click(GtkButton* b, gpointer d) {
+    int now = rate_shown();
+    rate_set(now == 0 ? 1 : now > 0 ? -1 : 0);
 }
 
 /* Might path carry tag (or one under it)? TRUE when it is not indexed yet, so it gets read. */
@@ -2590,19 +2733,30 @@ static long long date_key_of(const char* path) {
 
 /* Is the grid filter on? */
 static gboolean filter_on(void) {
-    return (A.filt && A.filt->len) || A.filt_untagged || A.filt_kind;
+    return (A.filt && A.filt->len) || A.filt_untagged || A.filt_kind || A.filt_rate;
 }
 
 /* Does photo `path` pass the filter? Photos not indexed yet do not. ff: the chips, case-folded. */
 static gboolean filter_match(const char* path, char** ff, int nf) {
     if (A.filt_kind && (media_kind(path) == MEDIA_VIDEO) != (A.filt_kind == 2))
         return FALSE;
-    if (!nf && !A.filt_untagged) /* only the stills / videos choice is on */
+    if (!nf && !A.filt_untagged && !A.filt_rate) /* only the stills / videos choice is on */
         return TRUE;
     info_need(path);
     g_mutex_lock(&A.info_lock);
     Info*    in = g_hash_table_lookup(A.info, path);
     gboolean r  = FALSE;
+    if (in && A.filt_rate) {
+        int st = xmp_rating_state(in->rating);
+        if (A.filt_rate == 1 ? st <= 0 : A.filt_rate == 2 ? st >= 0 : st < 0) {
+            g_mutex_unlock(&A.info_lock);
+            return FALSE;
+        }
+        if (!nf && !A.filt_untagged) {
+            g_mutex_unlock(&A.info_lock);
+            return TRUE;
+        }
+    }
     if (in) {
         int want = nf + (A.filt_untagged ? 1 : 0);
         int hits = 0;
@@ -2954,6 +3108,19 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
         }
         if (media_kind(A.pl->paths[i]) == MEDIA_VIDEO)
             draw_play_badge(cr, x + S / 2.0, y + S / 2.0, MAX(8, S / 8));
+        int heart = xmp_rating_state(info_rating(A.pl->paths[i]));
+        if (heart < 0) { /* disliked: faded, so the bad ones recede */
+            cairo_set_source_rgba(cr, 0.13, 0.13, 0.14, 0.45);
+            cairo_rectangle(cr, x, y, S, S);
+            cairo_fill(cr);
+        }
+        if (heart) {
+            double hr = MAX(7.0, S / 11.0);
+            cairo_arc(cr, x + S - hr - 4, y + hr + 4, hr + 3, 0, 2 * G_PI);
+            cairo_set_source_rgba(cr, 0, 0, 0, 0.45);
+            cairo_fill(cr);
+            draw_rating_icon(cr, heart, x + S - hr - 4, y + hr + 4.5, hr);
+        }
         if (g_hash_table_contains(A.pending_del, A.pl->paths[i])) { /* queued for the Trash: a red cross */
             cairo_set_source_rgba(cr, 0.85, 0.15, 0.1, 0.85);
             cairo_set_line_width(cr, 4);
@@ -3253,7 +3420,9 @@ static void filter_clear(void) {
     g_ptr_array_set_size(A.filt, 0);
     A.filt_untagged = FALSE;
     A.filt_kind     = 0;
+    A.filt_rate     = 0;
     gtk_button_set_label(GTK_BUTTON(A.btn_fkind), "stills + videos");
+    gtk_button_set_label(GTK_BUTTON(A.btn_frate), "any rating");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_funt), FALSE); /* its handler refilters */
     filter_changed();
 }
@@ -3345,6 +3514,14 @@ static void filter_kind_next(void) {
     A.filt_kind = (A.filt_kind + 1) % 3;
     gtk_button_set_label(GTK_BUTTON(A.btn_fkind),
                          (const char*[]){"stills + videos", "stills only", "videos only"}[A.filt_kind]);
+    filter_changed();
+}
+
+/* The rating choice: any, liked, disliked, not disliked. */
+static void filter_rate_next(void) {
+    A.filt_rate = (A.filt_rate + 1) % 4;
+    gtk_button_set_label(GTK_BUTTON(A.btn_frate),
+                         (const char*[]){"any rating", "\u2665 liked", "disliked", "not disliked"}[A.filt_rate]);
     filter_changed();
 }
 
@@ -3501,6 +3678,9 @@ static gboolean grid_key(guint k, GdkModifierType m) {
             return TRUE;
         case GDK_KEY_v:
             filter_kind_next();
+            return TRUE;
+        case GDK_KEY_H:
+            filter_rate_next();
             return TRUE;
         case GDK_KEY_x:
             filter_clear();
@@ -3717,6 +3897,7 @@ static void delete_finish(Job* j) {
     if (curp && g_hash_table_contains(gone_set, curp)) { /* its edits are moot */
         A.dirty      = FALSE;
         A.meta_dirty = FALSE;
+        A.rate_dirty = FALSE;
     }
     size_t w = 0;
     for (size_t r = 0; r < n; r++) {
@@ -3771,6 +3952,9 @@ static void delete_finish(Job* j) {
             gtk_label_set_text(GTK_LABEL(A.lbl_taken), "");
             A.meta_updating = FALSE;
             A.meta_dirty    = FALSE;
+            A.rate_dirty    = FALSE;
+            A.rating        = 0;
+            gtk_widget_queue_draw(A.btn_rate);
             gtk_widget_queue_draw(A.canvas);
             gtk_widget_queue_draw(A.grid_area);
             grid_adjust();
@@ -4391,6 +4575,12 @@ static gboolean on_key(GtkWidget* w, GdkEventKey* e, gpointer d) {
         case GDK_KEY_o:
             queue_dialog();
             return TRUE;
+        case GDK_KEY_h:
+            rate_toggle(1);
+            return TRUE;
+        case GDK_KEY_y:
+            rate_toggle(-1);
+            return TRUE;
     }
     if (k >= GDK_KEY_0 && k <= GDK_KEY_9 && (m & GDK_MOD1_MASK)) { /* Alt+digit: suggestions */
         int i = k == GDK_KEY_0 ? 9 : k - GDK_KEY_1;
@@ -4887,6 +5077,7 @@ static IndexRow* row_of(const char* rel, const Info* in) {
     r->size     = in->size;
     r->stamp    = g_strdup(in->stamp);
     r->date     = g_strdup(in->date);
+    r->rating   = in->rating;
     r->tags     = g_strdupv(in->tags);
     return r;
 }
@@ -4898,6 +5089,7 @@ static IndexRow* row_copy(const IndexRow* s) {
     r->size     = s->size;
     r->stamp    = g_strdup(s->stamp);
     r->date     = g_strdup(s->date);
+    r->rating   = s->rating;
     r->tags     = g_strdupv(s->tags);
     return r;
 }
@@ -5566,6 +5758,11 @@ static gpointer job_thread(gpointer p) {
             rc = retag_file(path, j->old, j->new_name, err, sizeof err);
             g_mutex_unlock(&write_lock);
         }
+        else if (j->kind == JOB_RATE) {
+            g_mutex_lock(&write_lock);
+            rc = xmp_write_rated(moved_to(path), NULL, -1, NULL, NULL, 0, j->rate, err, sizeof err) == 0 ? 1 : -1;
+            g_mutex_unlock(&write_lock);
+        }
         else {
             long       i     = photolist_find(A.pl, path); /* the list does not change while a job runs */
             unsigned   am    = 0;
@@ -5653,6 +5850,17 @@ static void job_finish(void) {
     else if (j->kind == JOB_MOVE) {
         move_finish(j);
     }
+    else if (j->kind == JOB_RATE) {
+        if (j->failed)
+            status("%d photos changed, %d FAILED", j->changed, j->failed);
+        else
+            status("%d of %ld selected photos changed", j->changed, j->total);
+        if (A.cur >= 0 && !A.rate_dirty) {
+            A.rating = info_rating(A.pl->paths[A.cur]);
+            gtk_widget_queue_draw(A.btn_rate);
+        }
+        gtk_widget_queue_draw(A.grid_area);
+    }
     else if (j->kind == JOB_SET) {
         A.set_jobs--;
         if (g_atomic_int_get(&j->cancel))
@@ -5664,7 +5872,7 @@ static void job_finish(void) {
         for (guint i = 0; i < j->adds->len; i++)
             suggest_new(j->adds->pdata[i]);
         tagcache_clear();
-        if (A.cur >= 0 && !A.dirty && !A.meta_dirty)
+        if (A.cur >= 0 && !A.dirty && !A.meta_dirty && !A.rate_dirty)
             load_photo_data(A.cur);
         refresh_tag_ui();
         selection_changed();
@@ -5680,7 +5888,7 @@ static void job_finish(void) {
         tagcache_clear();
     }
     if (j->kind == JOB_RENAME) { /* the files are final: show them as they are on disk */
-        if (A.cur >= 0 && !A.dirty && !A.meta_dirty)
+        if (A.cur >= 0 && !A.dirty && !A.meta_dirty && !A.rate_dirty)
             load_photo_data(A.cur);
         refresh_tag_ui();
         if (set_mode())
@@ -6501,12 +6709,18 @@ int ui_run(PhotoList*  pl,
     A.btn_fkind = nofocus(gtk_button_new_with_label("stills + videos"));
     gtk_widget_set_tooltip_text(A.btn_fkind, "Show stills and videos, only stills, or only videos  (v)");
     g_signal_connect_swapped(A.btn_fkind, "clicked", G_CALLBACK(filter_kind_next), NULL);
+    A.btn_frate = nofocus(gtk_button_new_with_label("any rating"));
+    gtk_widget_set_tooltip_text(A.btn_frate,
+                                "Show all photos, only the liked ones (\u2665), only the disliked ones, or all but "
+                                "the disliked  (Shift+H)");
+    g_signal_connect_swapped(A.btn_frate, "clicked", G_CALLBACK(filter_rate_next), NULL);
     A.fcount = gtk_label_new("");
     gtk_style_context_add_class(gtk_widget_get_style_context(A.fcount), "dim");
-    for (GtkWidget** w = (GtkWidget*[]){fclr, fref, A.btn_fany, A.btn_funt, A.btn_fkind, NULL}; *w; w++)
+    for (GtkWidget** w = (GtkWidget*[]){fclr, fref, A.btn_fany, A.btn_funt, A.btn_fkind, A.btn_frate, NULL}; *w; w++)
         gtk_style_context_add_class(gtk_widget_get_style_context(*w), "tiny");
     gtk_label_set_ellipsize(GTK_LABEL(A.fcount), PANGO_ELLIPSIZE_END);
     gtk_box_pack_start(GTK_BOX(fb2), A.fcount, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(fb2), A.btn_frate, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(fb2), A.btn_fkind, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(fb2), A.btn_funt, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(fb2), A.btn_fany, FALSE, FALSE, 0);
@@ -6758,6 +6972,23 @@ int ui_run(PhotoList*  pl,
     gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_taken), "dim");
     gtk_box_pack_start(GTK_BOX(det), A.lbl_taken, FALSE, FALSE, 0);
     GtkWidget* drow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    A.btn_rate      = nofocus(gtk_button_new());
+    GtkWidget* ra   = gtk_drawing_area_new();
+    gtk_widget_set_size_request(ra, 22, 20);
+    g_signal_connect(ra, "draw", G_CALLBACK(on_rate_draw), NULL);
+    gtk_container_add(GTK_CONTAINER(A.btn_rate), ra);
+    gtk_widget_set_tooltip_text(A.btn_rate,
+                                "Rating: like or dislike this photo (saved as xmp:Rating, which other photo programs "
+                                "read)\n"
+                                "\u2661  grey outline heart: not rated\n"
+                                "\u2665  red heart: liked (4 stars)\n"
+                                "sick green face: disliked (rejected), a photo to remove\n"
+                                "Click to go to the next one; keys h (like) and y (dislike) toggle.\n"
+                                "In the grid it applies to every selected photo.");
+    gtk_widget_set_valign(A.btn_rate, GTK_ALIGN_CENTER);
+    g_signal_connect(A.btn_rate, "clicked", G_CALLBACK(on_rate_click), NULL);
+    ro_dim(A.btn_rate);
+    gtk_box_pack_start(GTK_BOX(drow), A.btn_rate, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(drow), gtk_label_new("Date"), FALSE, FALSE, 0);
     A.date_entry = gtk_entry_new();
     gtk_entry_set_width_chars(GTK_ENTRY(A.date_entry), 16);
@@ -6801,9 +7032,9 @@ int ui_run(PhotoList*  pl,
 
     GtkWidget* help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
-        "g grid   in the grid: s by date, f filter, a all/any, u untagged, x clear, r refilter\n"
+        "g grid   in the grid: s by date, f filter, a all/any, u untagged, H rating, x clear, r refilter\n"
         "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel\n"
-        "p copy previous tags   u next untagged   v play video   Del trash   "
+        "h like  y dislike  (heart)   p copy previous tags   u next untagged   v play video   Del trash   "
         "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "
         "fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);

@@ -220,8 +220,8 @@ It lasts for the session; it is not saved.
 **Index file.** `qtag-index.csv` in the browsed directory (or `--cache FILE`) replaces `qtag-tags.txt`
 (which can be deleted). One line per photo, plain CSV you can read or edit:
 
-    path,size,changed,date,tag,tag,...
-    2019/img 01.jpg,336020,1796521177.791107264,1999-12-25 10:15:28,People/Jane Doe,barn
+    path,size,changed,date,rating,tag,tag,...
+    2019/img 01.jpg,336020,1796521177.791107264,1999-12-25 10:15:28,4,People/Jane Doe,barn
 
 The path is relative to the browsed directory and is quoted only if it contains a comma or a quote;
 `changed` is the file's status-change time, which every write changes (even when the modification time
@@ -448,3 +448,22 @@ undated-string = undated
   index file and photos the arguments came to), `NAMES` (how each path reads: dates, serial, slug,
   extension, and what would happen), `CONFIG` (every config section as interpreted, defaults filled in),
   `TAGS` (each photo's tags).
+
+## v0.23: the heart (like / dislike)
+
+A rating as simple as it gets: liked, disliked, or neither.
+
+- **Stored as `xmp:Rating`**, the standard XMP field that Lightroom, darktable, digiKam, Shotwell and exiftool
+  read and write (in the JPEG, or in the sidecar for other files). Liked writes 4 stars, disliked writes `-1`
+  (the standard "rejected"), neither removes the field. 4 or 5 stars from another program count as liked, `-1`
+  as disliked; 1 to 3 stars are shown as neither and left alone until you change the heart.
+- **Button** beside the date in the Details pane: a grey outline heart (not rated), a red heart (liked), a sick
+  green face (disliked); click to go round, hover for the explanation. Keys: `h` like, `y` dislike (again: back
+  to neither). Drawn with cairo, so it needs no emoji font.
+- **Grid:** a heart or face on the corner of each thumbnail (disliked photos are faded). The keys and the
+  button apply to all selected photos, as a queued operation. **Shift+H** (or the new button in the filter bar)
+  cycles any rating, liked, disliked, all but disliked; it combines with the tag and stills/videos filters.
+  To clear out the bad ones: filter on *disliked*, select all, Delete (to the Trash).
+- **Index file** gains a `rating` column. An index file from 0.22 or older is ignored and rebuilt, so the first
+  start reads every photo once.
+- `--test-only=TAGS` shows `[liked]`, `[disliked]` or `[N stars]` after each photo's tags.

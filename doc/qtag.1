@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 0.22.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 0.23.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -327,6 +327,22 @@ Switch between the photo and the thumbnail grid.
 .B e
 Show or hide the tag panel.
 .TP
+.BR h ", " y
+Like the photo (\fBh\fR, the heart), or dislike it (\fBy\fR, "yucky"); pressed again, back to neither.
+Beside the date is the rating button, which goes neither (a grey outline heart), liked
+(a red heart), disliked (a sick green face) and round again; hover for the explanation.
+The rating is saved at once as
+.BR xmp:Rating ,
+the field Lightroom, darktable, digiKam and exiftool use: liked writes 4 stars, disliked writes \-1
+(\(lqrejected\(rq), neither removes it.
+A photo another program gave 4 or 5 stars shows as liked, \-1 as disliked; 1 to 3 stars show as
+neither and are left alone until you change the heart.
+In the grid a heart or a face sits on the thumbnail corner (disliked photos are also faded),
+and the keys and the button apply to every selected photo as a queued operation.
+Disliking only marks a photo: filter on
+.B disliked
+and select them all to move them to the Trash.
+.TP
 .BR d ", " m
 Edit the photo's date, comment.
 The divider under the comment box sets its height; the divider above the
@@ -437,11 +453,12 @@ also matches every
 .BR People/ ...
 tag.
 .TP
-.BR a ", " u ", " v ", " x ", " r
+.BR a ", " u ", " v ", " H ", " x ", " r
 Filter: match all or any of the tags; photos with no tags; show stills and
-videos, only stills, or only videos (it combines with the tags); clear the filter;
-apply it again (it is not reapplied after every edit, so photos do not vanish
-while you tag them).
+videos, only stills, or only videos; any rating, only liked, only disliked, or all but
+the disliked (Shift+H); clear the filter; apply it again (it is not reapplied after
+every edit, so photos do not vanish while you tag them).
+The stills/videos and rating choices combine with the tags.
 .TP
 .B Tools
 (button)
@@ -512,15 +529,19 @@ Plain CSV, one line per photo:
 .RS
 .PP
 .EX
-path,size,changed,date,tag,tag,...
-2019/img 01.jpg,336020,1796521177.791107264,1999\-12\-25,People/Jane Doe
+path,size,changed,date,rating,tag,tag,...
+2019/img 01.jpg,336020,1796521177.791107264,1999\-12\-25,4,People/Jane Doe
 .EE
 .PP
 The path is relative to
 .IR DIR ;
 .I changed
 is the file's status-change time (seconds.nanoseconds), which every write changes;
-a photo whose size and change time still match its line is not opened at startup.
+a photo whose size and change time still match its line is not opened at startup;
+.I rating
+is its xmp:Rating (empty when it has none).
+A file written by qtag 0.22 or older (no rating in its header line) is ignored and written afresh,
+so the first start after upgrading reads every photo once.
 Lines starting with # are comments; fields are quoted only when they contain a comma or a quote.
 The file is saved when the scan finishes and on quit.
 It can be deleted at any time; the next start reads every photo again.

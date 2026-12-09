@@ -733,18 +733,25 @@ void pathfix_dump_tags(const PhotoList* pl, const char* root, const char* cache_
             g_free(sp);
         }
         fprintf(out, "%s:", rel);
+        int rating = 0;
         if (cur) {
             for (char** t = r->tags; t && *t; t++)
                 fprintf(out, "%s%s", t == r->tags ? " " : ", ", *t);
+            rating = r->rating;
         }
         else {
             GPtrArray* t = g_ptr_array_new_with_free_func(g_free);
-            if (xmp_read_tags(path, t) != 0)
+            if (xmp_read_full(path, t, NULL, NULL, &rating) != 0)
                 fprintf(out, " (cannot read)");
             for (guint k = 0; k < t->len; k++)
                 fprintf(out, "%s%s", k ? ", " : " ", (char*)t->pdata[k]);
             g_ptr_array_free(t, TRUE);
         }
+        int state = xmp_rating_state(rating);
+        if (state)
+            fprintf(out, " [%s]", state > 0 ? "liked" : "disliked");
+        else if (rating)
+            fprintf(out, " [%d star%s]", rating, rating == 1 ? "" : "s");
         fputc('\n', out);
     }
     if (rows)

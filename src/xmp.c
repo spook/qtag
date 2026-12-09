@@ -262,6 +262,28 @@ char* xmp_tiff_file_date(const char* path) {
     return d;
 }
 
+/* xmp:Rating from XMP text: -1 to 5, 0 when absent or unreadable. */
+static int parse_rating(const char* xml, size_t len) {
+    char* t = parse_text(xml, len, "xmp:Rating");
+    if (!t)
+        return 0;
+    char* end = NULL;
+    long  v   = strtol(t, &end, 10);
+    int   ok  = end != t;
+    g_free(t);
+    return ok ? (v < -1 ? -1 : v > 5 ? 5 : (int)v) : 0;
+}
+
+/* The heart state of a rating. */
+int xmp_rating_state(int rating) {
+    return rating >= XMP_LIKE_STARS ? 1 : rating == -1 ? -1 : 0;
+}
+
+/* The rating for a heart state. */
+int xmp_rating_for(int state) {
+    return state > 0 ? XMP_LIKE_STARS : state < 0 ? -1 : 0;
+}
+
 /* The sidecar's XMP text: g_malloc'd, or NULL when there is no sidecar yet (or it cannot be read). */
 static char* sidecar_text(const char* path, size_t* len) {
     char* side = media_sidecar(path);
@@ -276,7 +298,7 @@ static char* sidecar_text(const char* path, size_t* len) {
 
 /* Tags, comment and dates of a file whose tags live in a sidecar (any out pointer may be NULL). 0 if the file
  * itself is there, with or without a sidecar. */
-static int sidecar_read(const char* path, GPtrArray* tags, XmpMeta* m, char** date, char** taken) {
+static int sidecar_read(const char* path, GPtrArray* tags, XmpMeta* m, char** date, char** taken, int* rating) {
     if (access(path, R_OK) != 0)
         return -1;
     size_t len = 0;
@@ -287,9 +309,12 @@ static int sidecar_read(const char* path, GPtrArray* tags, XmpMeta* m, char** da
         if (m) {
             m->comment = parse_text(x, len, "dc:description");
             m->date    = parse_text(x, len, "photoshop:DateCreated");
+            m->rating  = parse_rating(x, len);
         }
         if (date && !*date)
             *date = parse_text(x, len, "photoshop:DateCreated");
+        if (rating)
+            *rating = parse_rating(x, len);
         g_free(x);
     }
     if (m)
@@ -303,7 +328,7 @@ static int sidecar_read(const char* path, GPtrArray* tags, XmpMeta* m, char** da
 int xmp_read_meta(const char* path, XmpMeta* m) {
     memset(m, 0, sizeof *m); /* as promised: a file without a sidecar leaves it empty */
     if (media_uses_sidecar(path))
-        return sidecar_read(path, NULL, m, NULL, NULL);
+        return sidecar_read(path, NULL, m, NULL, NULL, NULL);
     FILE* fp = fopen(path, "rb");
     if (!fp)
         return -1;
@@ -334,6 +359,8 @@ int xmp_read_meta(const char* path, XmpMeta* m) {
                     m->comment = parse_text(x, xl, "dc:description");
                 if (!m->date)
                     m->date = parse_text(x, xl, "photoshop:DateCreated");
+                if (!m->rating)
+                    m->rating = parse_rating(x, xl);
             }
             else if (!m->taken) {
                 m->taken = exif_date(d, len);
@@ -359,8 +386,15 @@ void xmp_meta_clear(XmpMeta* m) {
 
 /* Read tags (and, when asked, the XMP and EXIF dates) from the header segments in one pass. */
 int xmp_read_index(const char* path, GPtrArray* out, char** date, char** taken) {
+    return xmp_read_full(path, out, date, taken, NULL);
+}
+
+/* The same, with the rating too. */
+int xmp_read_full(const char* path, GPtrArray* out, char** date, char** taken, int* rating) {
+    if (rating)
+        *rating = 0;
     if (media_uses_sidecar(path))
-        return sidecar_read(path, out, NULL, date, taken);
+        return sidecar_read(path, out, NULL, date, taken, rating);
     FILE* fp = fopen(path, "rb");
     if (!fp)
         return -1;
@@ -378,16 +412,19 @@ int xmp_read_index(const char* path, GPtrArray* out, char** date, char** taken) 
         if (len < 2)
             break;
         len -= 2;
-        if (h[1] == 0xE1 && len >= 6 && (date || taken || len >= XMP_HDR_LEN)) {
+        if (h[1] == 0xE1 && len >= 6 && (date || taken || rating || len >= XMP_HDR_LEN)) {
             unsigned char* d = g_malloc(len);
             if (fread(d, 1, len, fp) != len) {
                 g_free(d);
                 break;
             }
             if (len >= XMP_HDR_LEN && is_xmp(d, len)) {
-                parse_subject((char*)d + XMP_HDR_LEN, len - XMP_HDR_LEN, out);
+                if (out)
+                    parse_subject((char*)d + XMP_HDR_LEN, len - XMP_HDR_LEN, out);
                 if (date && !*date)
                     *date = parse_text((char*)d + XMP_HDR_LEN, len - XMP_HDR_LEN, "photoshop:DateCreated");
+                if (rating && !*rating)
+                    *rating = parse_rating((char*)d + XMP_HDR_LEN, len - XMP_HDR_LEN);
             }
             else if (taken && !*taken) {
                 *taken = exif_date(d, len);
@@ -440,7 +477,7 @@ static char* hier_element(char** tags, int n) {
 }
 
 /* A fresh XMP packet carrying only the tags. */
-static char* fresh_packet(const char* elem, const char* e2, const char* e3) {
+static char* fresh_packet(const char* elem, const char* e2, const char* e3, const char* e4) {
     return g_strconcat(
         "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
         "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
@@ -449,6 +486,7 @@ static char* fresh_packet(const char* elem, const char* e2, const char* e3) {
         elem,
         e2,
         e3,
+        e4,
         "</rdf:Description></rdf:RDF></x:xmpmeta>\n"
         "<?xpacket end=\"w\"?>",
         NULL);
@@ -528,6 +566,11 @@ static char* text_elem(const char* kind, const char* text) {
         xml_escape_append(g, text);
         g_string_append(g, "</rdf:li></rdf:Alt></dc:description>");
     }
+    else if (!strcmp(kind, "rating")) {
+        g_string_append(g, "<xmp:Rating xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">");
+        xml_escape_append(g, text);
+        g_string_append(g, "</xmp:Rating>");
+    }
     else {
         g_string_append(g, "<photoshop:DateCreated xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\">");
         xml_escape_append(g, text);
@@ -542,7 +585,8 @@ static char* edit_packet(const char* old,
                          const char* hier,
                          const char* desc,
                          const char* date,
-                         int         set_meta) {
+                         int         set_meta,
+                         const char* rate) {
     GString* g  = g_string_new(old);
     gboolean ok = !subj || set_elem(g, "<dc:subject", "</dc:subject>", subj);
     /* a packet that also has the hierarchical list (digiKam, Lightroom, exiftool) keeps it in step */
@@ -552,6 +596,10 @@ static char* edit_packet(const char* old,
         strip_attr(g, "photoshop:DateCreated");
         ok = set_elem(g, "<dc:description", "</dc:description>", desc) &&
              set_elem(g, "<photoshop:DateCreated", "</photoshop:DateCreated>", date);
+    }
+    if (ok && rate) { /* xmp:Rating: replace the element or the attribute form; "" removes it */
+        strip_attr(g, "xmp:Rating");
+        ok = set_elem(g, "<xmp:Rating", "</xmp:Rating>", rate);
     }
     if (!ok) {
         g_string_free(g, TRUE);
@@ -601,6 +649,16 @@ int xmp_write_tags(const char* path, char** tags, int n, char* err, size_t errle
     return xmp_write_all(path, tags, n, NULL, NULL, 0, err, errlen);
 }
 
+/* The rating element for a value (empty string: remove); NULL when it is to be kept. */
+static char* rating_elem(int rating) {
+    if (rating == XMP_RATING_KEEP)
+        return NULL;
+    char* v = g_strdup_printf("%d", rating);
+    char* e = rating == 0 ? g_strdup("") : text_elem("rating", v);
+    g_free(v);
+    return e;
+}
+
 /* Write tags (n < 0: leave them), and when set_meta comment and date, to the sidecar of path, creating it when
  * there is none. The file itself is not touched. Atomic. */
 static int sidecar_write(const char* path,
@@ -609,6 +667,7 @@ static int sidecar_write(const char* path,
                          const char* comment,
                          const char* date,
                          int         set_meta,
+                         int         rating,
                          char*       err,
                          size_t      errlen) {
     struct stat st;
@@ -616,18 +675,19 @@ static int sidecar_write(const char* path,
         g_strlcpy(err, "cannot read file", errlen);
         return -1;
     }
-    size_t len   = 0;
-    char*  old   = sidecar_text(path, &len);
-    char*  side  = media_sidecar(path);
-    char*  elem  = n < 0 ? NULL : subject_element(tags, n);
-    char*  hier  = n < 0 ? NULL : hier_element(tags, n);
-    char*  delem = text_elem("desc", set_meta ? comment : NULL);
-    char*  telem = text_elem("date", set_meta ? date : NULL);
-    char*  packet =
-        old ? edit_packet(old, elem, hier, delem, telem, set_meta) : fresh_packet(elem ? elem : "", delem, telem);
-    char*       dir = g_path_get_dirname(side);
-    char*       tmp = g_build_filename(dir, ".qtag-XXXXXX", NULL);
-    int         rc  = -1;
+    size_t      len    = 0;
+    char*       old    = sidecar_text(path, &len);
+    char*       side   = media_sidecar(path);
+    char*       elem   = n < 0 ? NULL : subject_element(tags, n);
+    char*       hier   = n < 0 ? NULL : hier_element(tags, n);
+    char*       delem  = text_elem("desc", set_meta ? comment : NULL);
+    char*       telem  = text_elem("date", set_meta ? date : NULL);
+    char*       relem  = rating_elem(rating);
+    char*       packet = old ? edit_packet(old, elem, hier, delem, telem, set_meta, relem)
+                             : fresh_packet(elem ? elem : "", delem, telem, relem ? relem : "");
+    char*       dir    = g_path_get_dirname(side);
+    char*       tmp    = g_build_filename(dir, ".qtag-XXXXXX", NULL);
+    int         rc     = -1;
     struct stat ss;
     mode_t      mode = stat(side, &ss) == 0 ? (ss.st_mode & 07777) : (st.st_mode & 0666);
     if (!packet) {
@@ -661,6 +721,7 @@ static int sidecar_write(const char* path,
     g_free(hier);
     g_free(delem);
     g_free(telem);
+    g_free(relem);
     g_free(packet);
     g_free(dir);
     g_free(tmp);
@@ -676,8 +737,21 @@ int xmp_write_all(const char* path,
                   int         set_meta,
                   char*       err,
                   size_t      errlen) {
+    return xmp_write_rated(path, tags, n, comment, date, set_meta, XMP_RATING_KEEP, err, errlen);
+}
+
+/* Rewrite tags, optionally comment and date, and optionally the rating. */
+int xmp_write_rated(const char* path,
+                    char**      tags,
+                    int         n,
+                    const char* comment,
+                    const char* date,
+                    int         set_meta,
+                    int         rating,
+                    char*       err,
+                    size_t      errlen) {
     if (media_uses_sidecar(path))
-        return sidecar_write(path, tags, n, comment, date, set_meta, err, errlen);
+        return sidecar_write(path, tags, n, comment, date, set_meta, rating, err, errlen);
     size_t         size = 0;
     struct stat    st;
     unsigned char* b      = slurp(path, &size, &st);
@@ -689,6 +763,7 @@ int xmp_write_all(const char* path,
     char*          dir    = NULL;
     char*          delem  = NULL;
     char*          telem  = NULL;
+    char*          relem  = NULL;
 #define FAIL(msg)                    \
     do {                             \
         g_strlcpy(err, msg, errlen); \
@@ -729,16 +804,17 @@ int xmp_write_all(const char* path,
     hier  = n < 0 ? NULL : hier_element(tags, n);
     delem = text_elem("desc", set_meta ? comment : NULL);
     telem = text_elem("date", set_meta ? date : NULL);
+    relem = rating_elem(rating);
     if (xe) {
         size_t plen = xe - xs - 4 - XMP_HDR_LEN;
         char*  old  = g_strndup((char*)b + xs + 4 + XMP_HDR_LEN, plen);
-        packet      = edit_packet(old, elem, hier, delem, telem, set_meta);
+        packet      = edit_packet(old, elem, hier, delem, telem, set_meta, relem);
         g_free(old);
         if (!packet)
             FAIL("existing XMP not editable");
     }
     else {
-        packet = fresh_packet(elem ? elem : "", delem, telem);
+        packet = fresh_packet(elem ? elem : "", delem, telem, relem ? relem : "");
     }
     size_t paylen = XMP_HDR_LEN + strlen(packet);
     if (paylen + 2 > 65535)
@@ -779,6 +855,7 @@ out:
     g_free(hier);
     g_free(delem);
     g_free(telem);
+    g_free(relem);
     g_free(packet);
     g_free(tmp);
     g_free(dir);
