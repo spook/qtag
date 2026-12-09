@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.0.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.0.1" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -520,6 +520,70 @@ boxes can be read and selected but not edited, and the window title says
 Run qtag without
 .B \-r
 to edit.
+.SH DATE FORMATS
+The Date box (and the date set on several selected photos) accepts these, and shows the date it understood, as
+.IR YYYY\-MM\-DD ,
+when Enter is pressed.
+Nothing is saved if the text is not understood (the box turns red).
+.TP
+.B "ISO order"
+.IR YYYY ,
+.IR YYYY\-MM
+or
+.IR YYYY\-MM\-DD ,
+then an optional time
+.IR HH:MM[:SS]
+(a
+.B T
+or a space between); the separators
+.BR \- ", " / ", " : " and " .
+are all accepted.
+.B 20260102
+is read as 2026\-01\-02.
+.TP
+.B "Numeric, month first"
+.BR 1/2/26 ", " 1/2/2026 ", " 01/02/26 :
+the US order, month/day/year.
+.B 13/1/26
+cannot be month/day, so a first number above 12 means day/month/year: 13 January 2026.
+When both numbers are 12 or below it is month/day.
+.B 6/1987
+and
+.B 6/87
+are month and year (a two\-digit second number is read as a month and year only if it is above 31:
+.B 1/2
+is refused as too vague).
+.TP
+.B "Month names"
+In any usual order, with or without a comma, a dot or an ordinal:
+.BR "Mar 13 61" ", " "Jun 5th 53" ", " "June 5, 1987" ", " "5 Jun 1987" ", " "5th of June 1987" ", " "1987 Jun 5" ,
+and a month alone:
+.BR "Jun 1987" ", " "June 87" .
+Names are the full word or any abbreviation of at least three letters (Sept too).
+A day without a year (Jun 5) is refused.
+.TP
+.B "Two\-digit years"
+Up to this year's last two digits are 20yy and above that 19yy: in 2026, 26 is 2026, 53 is 1953 and 61 is 1961.
+.TP
+.B Times
+After any date: 14:30, 14:30:09, 3:45pm, 12:05 AM.
+A time needs a full date.
+.TP
+.B Several photos
+The parts typed replace the photos' parts and the parts left out stay:
+.B 2007
+keeps month and day,
+.B "Jun 87"
+and
+.B 2007\-06
+keep the day,
+.B 2007\-06\-15
+replaces all, and
+.B 00
+clears a part (only the ISO form takes it):
+.B 2007\-00\-00
+leaves just the year.
+A kept day that does not exist in the new month (31 kept into June) leaves that photo as it was.
 .SH OPERATIONS QUEUE
 Tag renames, edits to a selection of photos, renames and moves to match dates, and
 deletions run in the background,

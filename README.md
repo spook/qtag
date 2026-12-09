@@ -25,7 +25,9 @@ pages: `qtag(1)` and `qtag.cfg(5)` (`man -l doc/qtag.1`).
   `qtag --check` reports every tag that breaks it.
 - **The heart.** Like or dislike a photo (or every selected photo) with `h` and `y` or the heart button, stored as
   the standard `xmp:Rating` so other programs read it; filter on it; clear out the disliked ones with Delete.
-- **Dates.** Edit a photo's date and comment in the Details pane. With several photos selected the Date box sets
+- **Dates.** Edit a photo's date and comment in the Details pane. The Date box reads ISO dates and everyday ones:
+  `1/2/26` (month first; `13/1/26` is day first), `Mar 13 61`, `Jun 5th 53`, `5 Jun 1987`, `June 1987`, with a time
+  if you like. With several photos selected the Date box sets
   the date of all of them: the parts you type replace theirs, the parts you leave out stay (`2007-06` keeps each
   day, `2007-00-00` leaves just the year).
 - **File names and folders follow the date.** One pattern (`[naming]`, default
@@ -156,8 +158,23 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
 
 ### Dates, names and folders
 
-- The **Date** box in the Details pane takes `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, with an optional time (saved as XMP
-  `photoshop:DateCreated`); the camera's EXIF date is shown beside it. `m` edits the comment (`dc:description`).
+- The **Date** box in the Details pane (saved as XMP `photoshop:DateCreated`; the camera's EXIF date is shown beside
+  it) takes `YYYY`, `YYYY-MM` or `YYYY-MM-DD` with an optional time, and everyday formats, which Enter turns into the
+  ISO form so you see how it was read: `m` edits the comment (`dc:description`).
+
+  | typed | read as |
+  |---|---|
+  | `1/2/26`, `1/2/2026`, `01/02/26` | 2026-01-02 (US order, month/day/year) |
+  | `13/1/26` | 2026-01-13 (a first number above 12 can only be a day: day/month/year) |
+  | `6/1987`, `6/87` | 1987-06 |
+  | `Mar 13 61`, `Jun 5th 53` | 1961-03-13, 1953-06-05 |
+  | `June 5, 1987`, `5 Jun 1987`, `5th of June 1987`, `1987 Jun 5` | 1987-06-05 |
+  | `Jun 1987`, `June 87` | 1987-06 |
+  | `20260102` | 2026-01-02 |
+  | `1/2/26 3:45pm`, `Mar 13 61 14:30:09` | 2026-01-02T15:45, 1961-03-13T14:30:09 |
+
+  A two-digit year up to this year's last two digits is 20yy, above it 19yy (in 2026: 26 is 2026, 53 is 1953). Text
+  that is not clearly a date (`1/2`, `Jun 5`, `2/30/26`) is refused and nothing is saved. The man page has the rules.
 - With two or more photos selected, type a date and press Enter, Tab or click elsewhere (with the same photos
   selected) to set it on all of them, as a queued job. What you type replaces only the parts you type:
 
@@ -170,7 +187,7 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
   | `2007-00-00` (or `2007-00`) | the year only |
   | `2007-06-15 08:30` | that day and time |
 
-  A kept day that does not exist in the new month (31 kept into June) is left as it was and counted as failed. No tag
+  The same formats work here (`Jun 87` keeps each photo's day, like `2007-06`); `00` to clear a part only in the ISO form. A kept day that does not exist in the new month (31 kept into June) is left as it was and counted as failed. No tag
   is added or removed. The files are then renamed and moved to match (see below).
 - **The naming pattern.** `[naming]` in `qtag.cfg` holds one pattern that says where a photo with a given date belongs:
 

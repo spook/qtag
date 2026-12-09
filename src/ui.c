@@ -934,7 +934,7 @@ static void flush(void) {
             dt = g_strdup("");
         }
         else if (!(dt = date_normalize(typed))) {
-            status("date \"%s\" not valid: not saved (use YYYY, YYYY-MM or YYYY-MM-DD)", typed);
+            status("date \"%s\" not valid: not saved (use YYYY-MM-DD, 1/2/26, Mar 13 1961 ...)", typed);
             dt = g_strdup(A.orig_date ? A.orig_date : "");
         }
         g_free(typed);
@@ -1775,7 +1775,8 @@ static void refresh_tag_ui(void) {
                  "type replaces that part, a part you leave out stays: 2007 keeps month and "
                  "day, 2007-06 keeps the day, 2007-06-15 replaces all, 00 clears a part "
                  "(2007-00-00 leaves just the year)"
-               : "YYYY, YYYY-MM or YYYY-MM-DD, with an optional time (HH:MM[:SS])");
+               : "YYYY, YYYY-MM or YYYY-MM-DD, or 1/2/26, Mar 13 1961 and the like (month/day/year; 13/1/26 is day "
+                 "first), with an optional time");
     }
     layout_chips();
     sync_sug();
@@ -2171,7 +2172,7 @@ static void set_date_apply(const char* text) {
     }
     char* ok = date_merge(typed, "2000-01-01");
     if (!ok) {
-        status("date \"%s\" not valid: use YYYY, YYYY-MM or YYYY-MM-DD, 00 clears a part (time optional)", typed);
+        status("date \"%s\" not valid: use YYYY-MM-DD, 1/2/26, Mar 13 1961 ..., 00 clears a part", typed);
         g_free(typed);
         return;
     }
@@ -2224,7 +2225,7 @@ static void on_date_activate(GtkEntry* e, gpointer d) {
         gtk_widget_grab_focus(A.canvas);
     }
     else if (*t) {
-        status("date not valid: use YYYY, YYYY-MM or YYYY-MM-DD (time optional)");
+        status("date not valid: use YYYY-MM-DD, 1/2/26, Mar 13 1961 ... (time optional)");
     }
     else {
         gtk_widget_grab_focus(A.canvas);
@@ -7252,7 +7253,9 @@ int ui_run(PhotoList*  pl,
     gtk_entry_set_width_chars(GTK_ENTRY(A.date_entry), 16);
     gtk_entry_set_max_width_chars(GTK_ENTRY(A.date_entry), 19);
     gtk_entry_set_placeholder_text(GTK_ENTRY(A.date_entry), "YYYY-MM-DD");
-    gtk_widget_set_tooltip_text(A.date_entry, "YYYY, YYYY-MM or YYYY-MM-DD, with an optional time (HH:MM[:SS])");
+    gtk_widget_set_tooltip_text(A.date_entry,
+                                "YYYY, YYYY-MM or YYYY-MM-DD, or 1/2/26, Mar 13 1961 and the like (month/day/year; "
+                                "13/1/26 is day first), with an optional time");
     gtk_widget_set_valign(A.date_entry, GTK_ALIGN_CENTER);
     g_signal_connect(A.date_entry, "changed", G_CALLBACK(on_meta_changed), NULL);
     g_signal_connect(A.date_entry, "activate", G_CALLBACK(on_date_activate), NULL);

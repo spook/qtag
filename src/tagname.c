@@ -122,9 +122,230 @@ static int num(const char** p, int maxd, int* v) {
     return n;
 }
 
+/* Two-digit years: up to this year's last two digits is 20yy, above it 19yy (26 is 2026, 53 is 1953 in 2026). */
+static int year_of(int n, int digits) {
+    if (digits >= 4)
+        return n;
+    GDateTime* now = g_date_time_new_now_local();
+    int        cur = g_date_time_get_year(now) % 100;
+    g_date_time_unref(now);
+    return n <= cur ? 2000 + n : 1900 + n;
+}
+
+/* Month 1..12 of a month name or its abbreviation ("mar", "Sept", "march."), 0 if it is not one. */
+static int month_word(const char* w) {
+    static const char* const names[12] = {"january",
+                                          "february",
+                                          "march",
+                                          "april",
+                                          "may",
+                                          "june",
+                                          "july",
+                                          "august",
+                                          "september",
+                                          "october",
+                                          "november",
+                                          "december"};
+    size_t                   n         = strlen(w);
+    if (n < 3 || n > 9)
+        return 0;
+    for (int m = 0; m < 12; m++)
+        if (!g_ascii_strncasecmp(w, names[m], n) || (m == 8 && !g_ascii_strcasecmp(w, "sept")))
+            return m + 1;
+    return 0;
+}
+
+/* Split a trailing time (H:MM[:SS], optionally am or pm) off s in place; it comes back as "THH:MM[:SS]" (g_free),
+ * "" when there is none, NULL when it is there but wrong. */
+static char* take_time(char* s) {
+    char* col = strchr(s, ':');
+    if (!col)
+        return g_strdup("");
+    char* b = col;
+    while (b > s && g_ascii_isdigit(b[-1]))
+        b--;
+    int         hh;
+    int         mi;
+    int         ss = -1;
+    const char* p  = b;
+    if (!num(&p, 2, &hh) || *p != ':')
+        return NULL;
+    p++;
+    if (num(&p, 2, &mi) != 2)
+        return NULL;
+    if (*p == ':') {
+        p++;
+        if (num(&p, 2, &ss) != 2)
+            return NULL;
+    }
+    while (*p == ' ')
+        p++;
+    if (*p) {
+        gboolean pm = g_ascii_tolower(*p) == 'p';
+        if (!((g_ascii_tolower(*p) == 'a' || pm) && g_ascii_tolower(p[1]) == 'm' && !p[2]) || hh < 1 || hh > 12)
+            return NULL;
+        hh = hh % 12 + (pm ? 12 : 0);
+    }
+    if (hh > 23 || mi > 59 || ss > 59)
+        return NULL;
+    *b = 0;
+    g_strchomp(s);
+    return ss >= 0 ? g_strdup_printf("T%02d:%02d:%02d", hh, mi, ss) : g_strdup_printf("T%02d:%02d", hh, mi);
+}
+
+/*
+ * Turn a typed date into YYYY[-MM[-DD]][THH:MM[:SS]], or NULL. A date that starts with a four-digit year is left to
+ * the strict parser. Otherwise: M/D/YY, M/D/YYYY and M/YYYY (US order; D/M/YY when the first number is above 12:
+ * 13/1/26), month names in any usual order ("Mar 13 61", "Jun 5th 53", "5 Jun 1987", "June 5, 1987", "Jun 1987"),
+ * YYYYMMDD, and a time after any of them (3:45pm). Two-digit years: see year_of.
+ */
+static char* date_canon(const char* raw) {
+    char* t = g_strstrip(g_strdup(raw ? raw : ""));
+    if (!*t) {
+        return t;
+    }
+    size_t nd = 0;
+    while (g_ascii_isdigit(t[nd]))
+        nd++;
+    if (nd == 8 && !t[8]) { /* 20260102 */
+        char* r = g_strdup_printf("%.4s-%.2s-%.2s", t, t + 4, t + 6);
+        g_free(t);
+        return r;
+    }
+    if (nd == 4) {
+        gboolean words = FALSE;
+        for (const char* c = t; *c; c++)
+            if (g_ascii_isalpha(*c) && !((*c == 'T' || *c == 't') && g_ascii_isdigit(c[-1]) && g_ascii_isdigit(c[1])))
+                words = TRUE;
+        if (!words)
+            return t;
+    }
+
+    char* tm = take_time(t);
+    if (!tm) {
+        g_free(t);
+        return NULL;
+    }
+    int         nums[3];
+    int         ndig[3];
+    int         nn       =  0;
+    int         month    =  0;
+    int         mpos     = -1; /* how many numbers came before the month word */
+    int         bad      =  0;
+    gboolean    afternum = FALSE;
+    const char* p        = t;
+    while (*p && !bad) {
+        if (g_ascii_isdigit(*p)) {
+            if (nn == 3) {
+                bad = 1;
+                break;
+            }
+            const char* q = p;
+            int         v = 0;
+            while (g_ascii_isdigit(*p)) {
+                v = v * 10 + (*p - '0');
+                p++;
+                if (v > 99999)
+                    bad = 1;
+            }
+            nums[nn]   = v;
+            ndig[nn++] = (int)(p - q);
+            afternum   = TRUE;
+        }
+        else if (g_ascii_isalpha(*p)) {
+            const char* q = p;
+            while (g_ascii_isalpha(*p))
+                p++;
+            if (*p == '.')
+                p++;
+            char* w = g_strndup(q, p - q);
+            g_strchomp(g_strdelimit(w, ".", ' '));
+            int m = month_word(w);
+            if (m && !month) {
+                month = m;
+                mpos  = nn;
+            }
+            else if (!(afternum && (!g_ascii_strcasecmp(w, "st") || !g_ascii_strcasecmp(w, "nd") ||
+                                    !g_ascii_strcasecmp(w, "rd") || !g_ascii_strcasecmp(w, "th"))) &&
+                     g_ascii_strcasecmp(w, "of") && g_ascii_strcasecmp(w, "the"))
+                bad = 1;
+            g_free(w);
+            afternum = FALSE;
+        }
+        else if (strchr(" ,/-.", *p)) {
+            p++;
+            afternum = FALSE;
+        }
+        else
+            bad = 1;
+    }
+    int y  = 0;
+    int mo = 0;
+    int d  = 0;
+    if (!bad && !month && nn == 3) {
+        int a = nums[0];
+        int b = nums[1];
+        if (ndig[0] > 2 || ndig[1] > 2 || (ndig[2] != 2 && ndig[2] != 4))
+            bad = 1;
+        else if (a > 12 && b <= 12) { /* day first */
+            d  = a;
+            mo = b;
+        }
+        else {
+            mo = a;
+            d  = b;
+        }
+        y = year_of(nums[2], ndig[2]);
+    }
+    else if (!bad && !month && nn == 2) { /* month and year: 6/1987, 6/87 */
+        if (ndig[0] > 2 || (ndig[1] != 4 && !(ndig[1] == 2 && nums[1] > 31)))
+            bad = 1;
+        mo = nums[0];
+        y  = year_of(nums[1], ndig[1]);
+    }
+    else if (!bad && month && nn >= 1 && nn <= 2) {
+        mo = month;
+        if (nn == 2) {
+            int di = mpos == 2 ? -1 : 0; /* the month after both numbers: not a form we read */
+            if (di < 0)
+                bad = 1;
+            else if (ndig[0] == 4 && ndig[1] <= 2) { /* 1987 Jun 5 */
+                y = nums[0];
+                d = nums[1];
+            }
+            else if (ndig[0] <= 2 && (ndig[1] == 2 || ndig[1] == 4)) { /* Mar 13 61, 5 Jun 1987 */
+                d = nums[0];
+                y = year_of(nums[1], ndig[1]);
+            }
+            else
+                bad = 1;
+        }
+        else if (ndig[0] == 4 || (ndig[0] == 2 && nums[0] > 31)) { /* Jun 1987, Jun 87 */
+            y = year_of(nums[0], ndig[0]);
+        }
+        else
+            bad = 1;
+    }
+    else
+        bad = 1;
+    char* out = NULL;
+    if (!bad && y >= 1000 && y <= 2999 && mo >= 1 && mo <= 12 && (!d || g_date_valid_dmy(d, mo, y))) {
+        out = d ? g_strdup_printf("%04d-%02d-%02d%s", y, mo, d, tm) : g_strdup_printf("%04d-%02d", y, mo);
+        if (!d && *tm) {
+            g_free(out);
+            out = NULL;
+        }
+    }
+    g_free(tm);
+    g_free(t);
+    return out;
+}
+
 /* Tidy a typed date: YYYY, YYYY-MM, YYYY-MM-DD, optionally THH:MM[:SS]. */
 char* date_normalize(const char* raw) {
-    char*       t   = g_strstrip(g_strdup(raw));
+    char* t = date_canon(raw);
+    if (!t)
+        return NULL;
     const char* p   = t;
     char*       out = NULL;
     int         y;
@@ -201,7 +422,9 @@ typedef struct {
 
 /* Take YYYY[-MM[-DD[ THH:MM[:SS]]]] apart (00 allowed for a month or day); 0 if it is not that. */
 static int date_parts(const char* raw, DateParts* o) {
-    char*       t  = g_strstrip(g_strdup(raw ? raw : ""));
+    char* t = date_canon(raw);
+    if (!t)
+        return 0;
     const char* p  = t;
     int         ok = 0;
     o->y = o->mo = o->d = o->hh = o->mi = o->ss = -1;
