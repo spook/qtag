@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.0.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.1.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -310,7 +310,11 @@ The bar below it seeks.
 Moving to another photo or to the grid stops it.
 .TP
 .B drag, middle button
-Pan.
+Pan the zoomed photo.
+When the photo fits the window a plain left drag takes the file out of the window instead
+(see
+.BR "DRAGGING PHOTOS OUT" );
+when zoomed in, hold Ctrl for that.
 .TP
 .BR "[" ", " "]"
 Rotate the photo file 90\(de left, right (in the grid: every selected photo, in the background;
@@ -584,6 +588,28 @@ clears a part (only the ISO form takes it):
 .B 2007\-00\-00
 leaves just the year.
 A kept day that does not exist in the new month (31 kept into June) leaves that photo as it was.
+.SH DRAGGING PHOTOS OUT
+Photos can be dragged out of the window and dropped on a file manager, a mail or chat window, an upload page or
+any other program that accepts files.
+The drop copies the files: the originals stay where they are, and what is dropped carries the tags as they are
+shown (anything waiting to be saved is written first).
+Photos that keep their tags in a sidecar are dropped together with it (\fBclip.mp4\fR and \fBclip.mp4.xmp\fR).
+Photos queued for the Trash are not offered.
+Dragging works in read-only mode too.
+.TP
+.B Photo view
+Drag the photo while it fits the window (the zoom button reads 100%).
+When it is zoomed in, a plain drag pans, so hold Ctrl and drag to take the file instead.
+A click on a video's frame, without moving, still plays it.
+.TP
+.B Grid
+Drag any thumbnail.
+With no set selected (nothing, or one photo) only the photo you drag goes.
+With a set of two or more selected, the whole set goes, together with the photo you drag when it is not part of the
+set; the selection itself is left as it was.
+A plain click, without a drag, on a photo outside the set still selects just that photo.
+The picture that follows the pointer is the photo's thumbnail, with the number of photos when there are several.
+Programs that take text (a terminal, an editor) receive the full paths, one per line.
 .SH OPERATIONS QUEUE
 Tag renames, edits to a selection of photos, renames and moves to match dates, and
 deletions run in the background,

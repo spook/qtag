@@ -42,6 +42,8 @@ pages: `qtag(1)` and `qtag.cfg(5)` (`man -l doc/qtag.1`).
   Delete moves to the desktop Trash and Restore puts things back; quitting with work queued waits for it; signals
   finish the current operation. An index file makes later starts skip unchanged photos. A read-only mode (`-r`)
   writes nothing at all.
+- **Drag and drop out.** Drag the photo, or in the grid a thumbnail or the whole selection, onto a file manager, a mail
+  or chat window or any program that takes files: the files are copied, with their sidecars.
 - **Remembers.** The last photo and view of each library, the thumbnail size and the date sync boxes.
 - **Batch use.** `--check`, `--check-paths`, `--fix-paths`, `--convert`, `--reindex`, `--split-commas`,
   `--test-only`: no window, plain text output, exit status 1 when something needs attention.
@@ -88,7 +90,8 @@ Deleting moves photos to the desktop Trash through GIO, so it needs no extra pac
 | copy previous photo's tags | p |
 | next untagged photo | u |
 | zoom | mouse wheel (about the pointer); + / -; f fit; z 1:1; double-click toggles fit / 1:1 |
-| pan | MB2 (or left) drag |
+| pan the zoomed photo | MB2 (or left) drag |
+| drag the photo out to a file manager or other program | left drag while it fits the window; Ctrl + left drag when zoomed in (in the grid: drag any thumbnail) |
 | quit (saves) | q, Ctrl+Q |
 
 Tags are matched ignoring case, and cleaned up on entry (trimmed, spaces collapsed, leading or trailing `/ \\ | , ; : #` removed). A tag matching a known one takes that tag's spelling.
@@ -229,6 +232,21 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
   converted (`jpg` must stay allowed), nor are animated GIFs and WebPs, raw files and videos.
 - A config file with a mistake does not stop the window: it says what is wrong and offers Quit or Continue, going on
   without the broken part (a bad `[naming]` turns syncing off). The command-line modes stop with exit status 1.
+
+### Dragging photos out
+
+Photos can be dragged out of the window and dropped on a file manager, a mail or chat window, an upload page or any
+other program that accepts files. The drop copies the files; the originals stay put. What is dropped carries the tags as
+they are shown (anything waiting to be saved is written first). A photo that keeps its tags in a sidecar goes together
+with it (`clip.mp4` and `clip.mp4.xmp`). Photos queued for the Trash are left out. It works in read-only mode too.
+
+- **Photo view:** drag the photo while it fits the window. Zoomed in, a plain drag pans, so hold Ctrl and drag to take
+  the file. A click on a video's frame, without moving, still plays it.
+- **Grid:** drag any thumbnail. With no set selected (nothing, or one photo) only the photo you drag goes. With a set of
+  two or more selected, the whole set goes, plus the photo you drag when it is not in the set; the selection is left
+  as it was. A plain click without a drag on a photo outside the set still selects just that photo.
+- The pointer carries the photo's thumbnail, with the number of photos when there are several. A program that takes
+  text (a terminal, an editor) receives the full paths, one per line.
 
 ### Rotate, fix, videos
 

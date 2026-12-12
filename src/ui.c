@@ -210,6 +210,13 @@ typedef struct {
     long           anchor;
     guint          coll_timer; /* deferred "click on a member collapses the set" */
     gint           sel_gen;    /* bumps whenever the selection changes */
+    long           drag_idx;   /* photo under a pressed button that may turn into a drag, else -1 */
+    double         drag_x;     /* where it was pressed */
+    double         drag_y;
+    long           rel_sel;     /* on release, without a drag: select just this photo (index + 1; 0 none) */
+    gboolean       press_video; /* a video was pressed: play it on release, unless it was dragged */
+    GPtrArray*     drag_paths;  /* the files of the drag in progress (photos and their sidecars) */
+    long           drag_icon;   /* the photo whose thumbnail is the drag icon */
     gboolean       date_gen_set;
     guint64        date_sig; /* the selection a date being typed for a set belongs to (see sel_signature) */
     guint          info_timer;
@@ -1995,10 +2002,145 @@ static gboolean on_scroll(GtkWidget* w, GdkEventScroll* e, gpointer d) {
     return TRUE;
 }
 
-/* MB2 starts a pan; side buttons page; double click toggles fit / 1:1. */
+/*
+ *  -- Dragging photos out to a file manager or any other drop target --
+ */
+
+/* The files a drag that started on photo idx carries: with a set of 2 or more selected (grid), the set and idx too if
+ * it is not in it; otherwise idx alone. Each photo's sidecar goes with it. Photos queued for the Trash are left out. */
+static GPtrArray* drag_files_for(long idx, gboolean use_set) {
+    GPtrArray* r = g_ptr_array_new_with_free_func(g_free);
+    for (size_t i = 0; i < A.pl->n; i++) {
+        gboolean take = (long)i == idx || (use_set && A.sel_n >= 2 && A.sel[i]);
+        if (!take || g_hash_table_contains(A.pending_del, A.pl->paths[i]))
+            continue;
+        g_ptr_array_add(r, g_strdup(A.pl->paths[i]));
+        if (media_uses_sidecar(A.pl->paths[i])) {
+            char* sc = media_sidecar(A.pl->paths[i]);
+            if (g_file_test(sc, G_FILE_TEST_EXISTS))
+                g_ptr_array_add(r, sc);
+            else
+                g_free(sc);
+        }
+    }
+    return r;
+}
+
+/* The drop target asks for the data: file URIs, or the paths as text (for terminals and editors). */
+static void on_drag_data_get(GtkWidget* w, GdkDragContext* c, GtkSelectionData* sd, guint info, guint t, gpointer d) {
+    if (!A.drag_paths)
+        return;
+    flush(); /* the copies carry the tags as shown */
+    if (info == 0) {
+        char** uris = g_new0(char*, A.drag_paths->len + 1);
+        for (guint i = 0; i < A.drag_paths->len; i++)
+            uris[i] = g_filename_to_uri(A.drag_paths->pdata[i], NULL, NULL);
+        gtk_selection_data_set_uris(sd, uris);
+        g_strfreev(uris);
+    }
+    else {
+        char** v = g_new0(char*, A.drag_paths->len + 1);
+        for (guint i = 0; i < A.drag_paths->len; i++)
+            v[i] = A.drag_paths->pdata[i];
+        char* txt = g_strjoinv("\n", v);
+        gtk_selection_data_set_text(sd, txt, -1);
+        g_free(txt);
+        g_free(v);
+    }
+}
+
+/* The picture that follows the pointer: the photo's thumbnail, with the number of photos when there are several. */
+static void on_drag_begin(GtkWidget* w, GdkDragContext* c, gpointer d) {
+    if (!A.drag_paths || !A.thumbs || A.drag_icon < 0)
+        return;
+    GdkPixbuf* pb = thumbs_get(A.thumbs, A.drag_icon, 128);
+    if (!pb)
+        return;
+    int    pw = gdk_pixbuf_get_width(pb);
+    int    ph = gdk_pixbuf_get_height(pb);
+    double sc = 96.0 / MAX(pw, ph);
+    int    iw = MAX(1, (int)(pw * sc));
+    int    ih = MAX(1, (int)(ph * sc));
+    int    n  = 0;
+    for (guint i = 0; i < A.drag_paths->len; i++)
+        if (media_kind(A.drag_paths->pdata[i]) != MEDIA_NONE) /* a sidecar is not a photo */
+            n++;
+    cairo_surface_t* sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw + 12, ih + 12);
+    cairo_t*         cr = cairo_create(sf);
+    cairo_save(cr);
+    cairo_scale(cr, sc, sc);
+    gdk_cairo_set_source_pixbuf(cr, pb, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+    cairo_paint_with_alpha(cr, 0.9);
+    cairo_restore(cr);
+    if (n > 1) {
+        char* t = g_strdup_printf("%d", n);
+        cairo_set_font_size(cr, 13);
+        cairo_text_extents_t te;
+        cairo_text_extents(cr, t, &te);
+        double r = MAX(10.0, te.width / 2 + 5);
+        cairo_arc(cr, iw - 2 + 0.0, 8 + 0.0, r, 0, 2 * G_PI);
+        cairo_set_source_rgb(cr, 0.85, 0.2, 0.2);
+        cairo_fill(cr);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_move_to(cr, iw - 2 - te.width / 2 - te.x_bearing, 8 + te.height / 2);
+        cairo_show_text(cr, t);
+        g_free(t);
+    }
+    cairo_destroy(cr);
+    GdkPixbuf* ic = gdk_pixbuf_get_from_surface(sf, 0, 0, iw + 12, ih + 12);
+    cairo_surface_destroy(sf);
+    if (ic) {
+        gtk_drag_set_icon_pixbuf(c, ic, iw / 2, ih / 2);
+        g_object_unref(ic);
+    }
+}
+
+/* Over (dropped, cancelled or refused): forget the files. */
+static void on_drag_end(GtkWidget* w, GdkDragContext* c, gpointer d) {
+    if (A.drag_paths)
+        g_ptr_array_free(A.drag_paths, TRUE);
+    A.drag_paths = NULL;
+}
+
+/* Start dragging photo idx (and the selected set, in the grid) out of the window; ev is the motion event that
+ * crossed the drag threshold. */
+static void drag_files_start(GtkWidget* w, GdkEventMotion* ev, long idx, gboolean use_set) {
+    A.drag_idx = -1;
+    A.rel_sel  = 0;
+    if (A.coll_timer) {
+        g_source_remove(A.coll_timer);
+        A.coll_timer = 0;
+    }
+    if (idx < 0 || idx >= (long)A.pl->n || A.drag_paths)
+        return;
+    GPtrArray* f = drag_files_for(idx, use_set);
+    if (!f->len) {
+        g_ptr_array_free(f, TRUE);
+        status("nothing to drag: the photo is queued for the Trash");
+        return;
+    }
+    A.drag_paths         = f;
+    A.drag_icon          = idx;
+    A.press_video        = FALSE;
+    GtkTargetEntry tg[2] = {{"text/uri-list", 0, 0}, {"text/plain", 0, 1}};
+    GtkTargetList* tl    = gtk_target_list_new(tg, 2);
+    gtk_drag_begin_with_coordinates(w, tl, GDK_ACTION_COPY, 1, (GdkEvent*)ev, (int)ev->x, (int)ev->y);
+    gtk_target_list_unref(tl);
+}
+
+/* MB2 starts a pan; side buttons page; double click toggles fit / 1:1. A left press on the photo that fits the window
+ * (or with Ctrl, when zoomed in) may become a drag of the file out of the window; a video then plays on release
+ * instead. */
 static gboolean on_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
     gtk_widget_grab_focus(w);
-    if (e->type == GDK_BUTTON_PRESS && e->button == 1 && cur_is_video() && A.fit_mode) {
+    if (e->type == GDK_BUTTON_PRESS && e->button == 1 && A.cur >= 0 && (A.fit_mode || (e->state & GDK_CONTROL_MASK))) {
+        A.drag_idx    = A.cur; /* the motion handler starts the drag once the pointer has moved far enough */
+        A.drag_x      = e->x;
+        A.drag_y      = e->y;
+        A.press_video = cur_is_video() && A.fit_mode;
+    }
+    else if (e->type == GDK_BUTTON_PRESS && e->button == 1 && cur_is_video() && A.fit_mode) {
         video_play(); /* a click on a video's frame plays it */
     }
     else if (e->type == GDK_2BUTTON_PRESS && e->button == 1) {
@@ -2025,6 +2167,13 @@ static gboolean on_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
 
 /* End a pan. */
 static gboolean on_release(GtkWidget* w, GdkEventButton* e, gpointer d) {
+    if (e->button == 1 && A.drag_idx >= 0) { /* pressed, not dragged */
+        A.drag_idx = -1;
+        if (A.press_video) {
+            A.press_video = FALSE;
+            video_play(); /* a click on a video's frame plays it */
+        }
+    }
     if (A.panning) {
         A.panning = FALSE;
         gdk_window_set_cursor(gtk_widget_get_window(w), NULL);
@@ -2034,6 +2183,11 @@ static gboolean on_release(GtkWidget* w, GdkEventButton* e, gpointer d) {
 
 /* Drag pans the zoomed photo. */
 static gboolean on_motion(GtkWidget* w, GdkEventMotion* e, gpointer d) {
+    if (A.drag_idx >= 0 && (e->state & GDK_BUTTON1_MASK) &&
+        gtk_drag_check_threshold(w, A.drag_x, A.drag_y, e->x, e->y)) {
+        drag_files_start(w, e, A.drag_idx, FALSE);
+        return TRUE;
+    }
     if (!A.panning)
         return FALSE;
     A.ox += e->x - A.px;
@@ -3394,7 +3548,9 @@ static void on_tab(GtkButton* b, gpointer d) {
 /* Timer: a plain click on a member of a set, not followed by a double click, collapses the set to it. */
 static gboolean coll_cb(gpointer d) {
     A.coll_timer = 0;
-    if (A.grid_mode)
+    if (A.drag_idx >= 0) /* the button is still down: it may be a drag of the whole set; decide on release */
+        A.rel_sel = (long)GPOINTER_TO_SIZE(d);
+    else if (A.grid_mode)
         sel_only((long)GPOINTER_TO_SIZE(d) - 1);
     return G_SOURCE_REMOVE;
 }
@@ -3711,6 +3867,10 @@ static gboolean on_grid_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
     }
     if (e->type != GDK_BUTTON_PRESS || idx < 0)
         return TRUE;
+    A.drag_idx = idx; /* may turn into a drag out of the window (on_grid_motion) */
+    A.drag_x   = e->x;
+    A.drag_y   = e->y;
+    A.rel_sel  = 0;
     if (e->state & GDK_SHIFT_MASK) {
         sel_range(A.anchor >= 0 ? A.anchor : idx, idx, idx);
     }
@@ -3729,10 +3889,32 @@ static gboolean on_grid_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
         g_object_get(gtk_settings_get_default(), "gtk-double-click-time", &ms, NULL);
         A.coll_timer = g_timeout_add(ms + 60, coll_cb, GSIZE_TO_POINTER(idx + 1));
     }
+    else if (A.sel_n >= 2) { /* a drag from here takes the set and this photo; only a plain click replaces the set */
+        A.rel_sel = idx + 1;
+    }
     else {
         sel_only(idx);
     }
     return TRUE;
+}
+
+/* Button up: a press that did not become a drag selects just that photo (when the set was kept for a drag). */
+static gboolean on_grid_release(GtkWidget* w, GdkEventButton* e, gpointer d) {
+    if (e->button != 1)
+        return FALSE;
+    long rs   = A.rel_sel;
+    A.rel_sel = 0;
+    if (A.drag_idx >= 0 && rs > 0 && A.grid_mode)
+        sel_only(rs - 1);
+    A.drag_idx = -1;
+    return TRUE;
+}
+
+/* Pointer moved with the button down on a photo: far enough, and it is a drag of that photo (or of the set). */
+static gboolean on_grid_motion(GtkWidget* w, GdkEventMotion* e, gpointer d) {
+    if (A.drag_idx >= 0 && (e->state & GDK_BUTTON1_MASK) && gtk_drag_check_threshold(w, A.drag_x, A.drag_y, e->x, e->y))
+        drag_files_start(w, e, A.drag_idx, TRUE);
+    return FALSE;
 }
 
 /* Thumbnail size slider (or Ctrl+wheel): keep the same photos in view. */
@@ -6805,6 +6987,8 @@ int ui_run(PhotoList*  pl,
     }
     A.state_gsize = A.gsize;
     A.anchor      = -1;
+    A.drag_idx    = -1;
+    A.drag_icon   = -1;
     A.sel         = g_malloc0(pl->n);
     A.info        = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, info_free);
     g_mutex_init(&A.info_lock);
@@ -6906,6 +7090,9 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.canvas, "button-press-event", G_CALLBACK(on_press), NULL);
     g_signal_connect(A.canvas, "button-release-event", G_CALLBACK(on_release), NULL);
     g_signal_connect(A.canvas, "motion-notify-event", G_CALLBACK(on_motion), NULL);
+    g_signal_connect(A.canvas, "drag-data-get", G_CALLBACK(on_drag_data_get), NULL);
+    g_signal_connect(A.canvas, "drag-begin", G_CALLBACK(on_drag_begin), NULL);
+    g_signal_connect(A.canvas, "drag-end", G_CALLBACK(on_drag_end), NULL);
     A.stack = gtk_stack_new();
     gtk_stack_add_named(GTK_STACK(A.stack), A.canvas, "single");
     A.player = player_new(player_msg);
@@ -6914,11 +7101,18 @@ int ui_run(PhotoList*  pl,
     GtkWidget* gbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     A.grid_area     = gtk_drawing_area_new();
     gtk_widget_set_can_focus(A.grid_area, TRUE);
-    gtk_widget_add_events(A.grid_area, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_BUTTON_PRESS_MASK);
+    gtk_widget_add_events(A.grid_area,
+                          GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+                              GDK_BUTTON1_MOTION_MASK);
     g_signal_connect(A.grid_area, "draw", G_CALLBACK(on_grid_draw), NULL);
     g_signal_connect(A.grid_area, "size-allocate", G_CALLBACK(on_grid_size), NULL);
     g_signal_connect(A.grid_area, "scroll-event", G_CALLBACK(on_grid_scroll), NULL);
     g_signal_connect(A.grid_area, "button-press-event", G_CALLBACK(on_grid_press), NULL);
+    g_signal_connect(A.grid_area, "button-release-event", G_CALLBACK(on_grid_release), NULL);
+    g_signal_connect(A.grid_area, "motion-notify-event", G_CALLBACK(on_grid_motion), NULL);
+    g_signal_connect(A.grid_area, "drag-data-get", G_CALLBACK(on_drag_data_get), NULL);
+    g_signal_connect(A.grid_area, "drag-begin", G_CALLBACK(on_drag_begin), NULL);
+    g_signal_connect(A.grid_area, "drag-end", G_CALLBACK(on_drag_end), NULL);
     A.gadj = gtk_adjustment_new(0, 0, 1, 1, 1, 1);
     g_signal_connect_swapped(A.gadj, "value-changed", G_CALLBACK(gtk_widget_queue_draw), A.grid_area);
     gtk_box_pack_start(GTK_BOX(gbox), A.grid_area, TRUE, TRUE, 0);
