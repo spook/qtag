@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.1.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.2.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -184,6 +184,17 @@ Honours
 .B \-\-no\-cache
 and
 .BR \-\-config .
+.TP
+.BI \-\-import= PATH
+Copy the photos in PATH (a file, or a folder searched below) into the library, filed as the
+.B [naming]
+pattern says (see DROPPING PHOTOS IN), print one line per photo, and exit.
+May be given several times.
+.TP
+.B \-\-move
+With
+.BR \-\-import :
+move them in instead of copying.
 .TP
 .B \-\-fix\-paths
 As
@@ -610,6 +621,20 @@ set; the selection itself is left as it was.
 A plain click, without a drag, on a photo outside the set still selects just that photo.
 The picture that follows the pointer is the photo's thumbnail, with the number of photos when there are several.
 Programs that take text (a terminal, an editor) receive the full paths, one per line.
+.SH DROPPING PHOTOS IN
+Photos and folders dropped anywhere on the window are brought into the library and filed where the
+.B [naming]
+pattern says, by the photo's own date (Date field, else EXIF), else the date in its file name, else
+.BR undated .
+They are copied; hold
+.B Shift
+while dropping to move them instead (the originals are removed once the copy is in place).
+With the pattern off they keep their names and go in the library's top folder.
+Folders are searched below, and only photos and videos are taken; a sidecar goes with its photo.
+Nothing is overwritten: a different file with the name of one already there gets \-2, \-3 after its name, and an
+identical one is skipped (with Shift its original is removed).
+The work runs in the background queue; afterwards the new photos are in the list and are the selection.
+Photos dragged out of qtag's own window are ignored, and read-only mode refuses drops.
 .SH OPERATIONS QUEUE
 Tag renames, edits to a selection of photos, renames and moves to match dates, and
 deletions run in the background,

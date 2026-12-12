@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "check.h"
+#include "import.h"
 #include "media.h"
 #include "naming.h"
 #include "pathfix.h"
@@ -213,6 +214,10 @@ static void usage(void) {
         "      --reindex[=auto|all]  bring the index file up to date without opening a window, then\n"
         "                          exit: auto (the default) reads only photos that changed, all reads\n"
         "                          every photo again (the value must be attached with '=')\n"
+        "      --import=PATH     copy the photos in PATH (a file or a folder; repeat the option) into the\n"
+        "                          library, filed as the [naming] pattern says, then exit; one with the\n"
+        "                          same name and contents is skipped, one with the same name only gets -2\n"
+        "      --move            with --import: move them in instead (the originals are removed)\n"
         "      --split-commas    rewrite tags like \"Dogs, cats\" as separate tags, then exit\n"
         "      --test-only=WHAT  print what qtag worked out, then exit (changes nothing):\n"
         "                          ARGS   : the library, index file and photos the arguments came to\n"
@@ -276,6 +281,8 @@ int main(int argc, char** argv) {
     int         convert   = 0;
     int         reindex   = 0; /* 1 auto, 2 all */
     const char* test_only = NULL;
+    GPtrArray*  imports   = g_ptr_array_new();
+    int         move_in   = 0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (only_args || a[0] != '-' || !a[1])
@@ -306,6 +313,10 @@ int main(int argc, char** argv) {
             fix_paths = 1;
         else if (!strcmp(a, "--convert"))
             convert = 1;
+        else if (!strcmp(a, "--move"))
+            move_in = 1;
+        else if ((v = opt_value(argc, argv, &i, "--import")))
+            g_ptr_array_add(imports, (gpointer)v);
         else if (!strcmp(a, "--reindex") || !strcmp(a, "--reindex=auto"))
             reindex = 1;
         else if (!strcmp(a, "--reindex=all") || !strcmp(a, "--reindex=force"))
@@ -338,6 +349,18 @@ int main(int argc, char** argv) {
                     a);
             return 2;
         }
+    }
+    if (move_in && !imports->len) {
+        fprintf(stderr,
+                "qtag: --move goes with --import\n"
+                "Try 'qtag --help' for more information.\n");
+        return 2;
+    }
+    if (imports->len && (read_only || split || check || chk_paths || fix_paths || reindex || test_only)) {
+        fprintf(stderr,
+                "qtag: --import cannot be used with --read-only or the other checking and fixing modes\n"
+                "Try 'qtag --help' for more information.\n");
+        return 2;
     }
     if (read_only && (split || fix_paths)) {
         fprintf(stderr,
@@ -373,7 +396,7 @@ int main(int argc, char** argv) {
                 "Try 'qtag --help' for more information.\n");
         return 2;
     }
-    int      cli    = split || check || chk_paths || fix_paths || reindex || test_only; /* no window */
+    int      cli    = split || check || chk_paths || fix_paths || reindex || test_only || imports->len; /* no window */
     GString* warn   = g_string_new(NULL); /* config problems to show in the window */
     char*    warned = NULL;               /* the file already warned about */
 
@@ -599,6 +622,8 @@ int main(int argc, char** argv) {
     }
     g_free(warned);
 
+    if (imports->len)
+        return import_run(imports, root, naming, move_in, stdout) ? 1 : 0;
     if (check)
         return check_run(&pl, root, policy, stdout) ? 1 : 0;
     if (test_only && !g_ascii_strcasecmp(test_only, "names")) {

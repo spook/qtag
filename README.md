@@ -21,6 +21,8 @@ pages: `qtag(1)` and `qtag.cfg(5)` (`man -l doc/qtag.1`).
   Ctrl+A. Tags are added to or removed from the whole selection (never replaced), as a queued background job. The
   thumbnail size is remembered.
 - **Grid filter.** By tag (several, match all or any, groups included), untagged, stills or videos, and rating.
+- **Drag in and out.** Drop photos or folders on the window to copy them into the library, filed by their date under
+  the naming pattern (Shift: move); drag photos out to a file manager, mail or chat.
 - **Tagging policy** (`qtag.cfg`): group tags that need a subtag, synonyms, rewrite rules with the photo's year;
   `qtag --check` reports every tag that breaks it.
 - **The heart.** Like or dislike a photo (or every selected photo) with `h` and `y` or the heart button, stored as
@@ -248,6 +250,23 @@ with it (`clip.mp4` and `clip.mp4.xmp`). Photos queued for the Trash are left ou
 - The pointer carries the photo's thumbnail, with the number of photos when there are several. A program that takes
   text (a terminal, an editor) receives the full paths, one per line.
 
+### Dropping photos in
+
+Drop photos or folders from a file manager (or any program that drags files) anywhere on the window to bring them into
+the library. They are **copied** and filed where the `[naming]` pattern says: the folder and file name come from the
+photo's own date (Date field, else EXIF), else from the date in its name (`IMG_20190511_125331.JPG` becomes
+`2019/0511/20190511-125331-img.jpg`), else `undated`. Hold **Shift** while dropping to **move** them instead (the
+originals are removed once the copy is in place). With the pattern off, they keep their names and go in the library's
+top folder.
+
+- Folders are searched below; only photos and videos are taken. A sidecar goes with its photo.
+- Nothing is ever overwritten: a photo with the name of one already there but other contents gets `-2`, `-3` after its
+  name; one identical to it is skipped (with Shift, its original is removed as the move asks).
+- It runs in the background queue. When it finishes the new photos are in the list and are the selection, ready to tag.
+- Photos dragged out of qtag's own window are ignored; read-only mode refuses drops.
+- On the command line: `qtag --import=PATH [--import=PATH]... [--move] [DIR]` does the same without a window and
+  prints one line per photo.
+
 ### Rotate, fix, videos
 
 - **Rotate** (buttons left of the heart, or `[` and `]`) turns a JPEG 90 degrees left or right by rewriting the file
@@ -353,6 +372,7 @@ bar. Every write path also refuses in the code, not just in the controls.
           --check           report tags that break the policy
           --check-paths     report photos whose name or folder does not match their date
           --fix-paths       rename and move those photos        --convert   also convert other still formats
+          --import=PATH     copy photos or folders into the library, filed by [naming]   --move  move them in
           --reindex[=auto|all]   bring the index file up to date, no window
           --split-commas    rewrite "Dogs, cats" as separate tags
           --test-only=WHAT  ARGS, NAMES, CONFIG or TAGS: print what qtag worked out, change nothing

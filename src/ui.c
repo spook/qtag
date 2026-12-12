@@ -14,6 +14,7 @@
 
 #include "cache.h"
 #include "fix.h"
+#include "import.h"
 #include "index.h"
 #include "layout.h"
 #include "lowprio.h"
@@ -45,7 +46,7 @@ typedef struct {
 } RenameRec;
 
 /* A queued operation. */
-enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE, JOB_DATE };
+enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE, JOB_DATE, JOB_IMPORT };
 typedef struct Job {
     int kind;
     /* rename */
@@ -58,6 +59,7 @@ typedef struct Job {
     GPtrArray* removes;
     guint8*    ok;      /* delete: which files went to the Trash; move: which were moved */
     GPtrArray* targets; /* move: where each of paths goes */
+    int        move;    /* import: move the originals in (else copy) */
     guint8*    conv;    /* move: 1 where the photo is converted to JPEG (NULL: none) */
     int        rate;    /* rating job: the xmp:Rating to write (0 removes it) */
     int        dir;     /* rotate job: +1 right, -1 left */
@@ -2028,6 +2030,12 @@ static GPtrArray* drag_files_for(long idx, gboolean use_set) {
 
 /* The drop target asks for the data: file URIs, or the paths as text (for terminals and editors). */
 static void on_drag_data_get(GtkWidget* w, GdkDragContext* c, GtkSelectionData* sd, guint info, guint t, gpointer d) {
+    if (g_getenv("QTAG_DND_DEBUG"))
+        fprintf(stderr,
+                "qtag dnd: data-get info=%u target=%s files=%u\n",
+                info,
+                gdk_atom_name(gtk_selection_data_get_target(sd)),
+                A.drag_paths ? A.drag_paths->len : 0);
     if (!A.drag_paths)
         return;
     flush(); /* the copies carry the tags as shown */
@@ -2096,8 +2104,19 @@ static void on_drag_begin(GtkWidget* w, GdkDragContext* c, gpointer d) {
     }
 }
 
+/* Debugging aid (QTAG_DND_DEBUG=1): why the target refused or the drag was cancelled. */
+static gboolean on_drag_failed(GtkWidget* w, GdkDragContext* c, GtkDragResult r, gpointer d) {
+    if (g_getenv("QTAG_DND_DEBUG"))
+        fprintf(stderr,
+                "qtag dnd: failed result=%d (0 no-target 1 user-cancelled 2 timeout 3 grab-broken 4 error)\n",
+                (int)r);
+    return FALSE;
+}
+
 /* Over (dropped, cancelled or refused): forget the files. */
 static void on_drag_end(GtkWidget* w, GdkDragContext* c, gpointer d) {
+    if (g_getenv("QTAG_DND_DEBUG"))
+        fprintf(stderr, "qtag dnd: end action=%d\n", (int)gdk_drag_context_get_selected_action(c));
     if (A.drag_paths)
         g_ptr_array_free(A.drag_paths, TRUE);
     A.drag_paths = NULL;
@@ -2112,6 +2131,8 @@ static void drag_files_start(GtkWidget* w, GdkEventMotion* ev, long idx, gboolea
         g_source_remove(A.coll_timer);
         A.coll_timer = 0;
     }
+    if (g_getenv("QTAG_DND_DEBUG"))
+        fprintf(stderr, "qtag dnd: start idx=%ld use_set=%d busy=%d\n", idx, use_set, A.drag_paths != NULL);
     if (idx < 0 || idx >= (long)A.pl->n || A.drag_paths)
         return;
     GPtrArray* f = drag_files_for(idx, use_set);
@@ -5647,6 +5668,230 @@ static void queue_move(GPtrArray* from, GPtrArray* to, guint8* conv) {
     queue_add(j);
 }
 
+/*
+ *  -- Photos dropped on the window: copied (Shift: moved) into the library, filed by the [naming] pattern --
+ */
+
+/* Background: copy or move each dropped photo (and its sidecar) to its place. */
+static gpointer import_thread(gpointer p) {
+    Job* j = p;
+    lowprio_thread(0);
+    for (long k = 0; k < j->total; k++) {
+        if (g_atomic_int_get(&j->cancel))
+            break;
+        char        err[200] = "";
+        const char* from     = j->paths->pdata[k];
+        const char* to       = j->targets->pdata[k];
+        g_mutex_lock(&write_lock);
+        int rc = import_file(from, to, j->move, err, sizeof err);
+        g_mutex_unlock(&write_lock);
+        if (rc == 0) {
+            j->ok[k]    = 1;
+            j->infos[k] = info_read(to, NULL);
+            g_atomic_int_inc(&j->changed);
+        }
+        else {
+            g_atomic_int_inc(&j->failed);
+            if (!j->first_err) {
+                char* b      = g_path_get_basename(from);
+                j->first_err = g_strdup_printf("%s: %s", b, err);
+                g_free(b);
+            }
+        }
+        g_atomic_int_set(&j->done, (gint)k + 1);
+    }
+    g_atomic_int_set(&j->finished, TRUE);
+    return NULL;
+}
+
+/* Main loop, after an import: the new photos join the list and are the selection. */
+static void import_finish(Job* j) {
+    flush(); /* edits to the photo shown go out while the list is as they expect it */
+    GPtrArray* added = g_ptr_array_new_with_free_func(g_free);
+    g_mutex_lock(&A.info_lock);
+    for (long k = 0; k < j->total; k++) {
+        if (!j->ok[k])
+            continue;
+        g_hash_table_replace(A.info, g_strdup(j->targets->pdata[k]), j->infos[k]);
+        for (int t = 0; j->infos[k] && t < ((Info*)j->infos[k])->nt; t++)
+            vocab_add(((Info*)j->infos[k])->tags[t]);
+        j->infos[k] = NULL;
+        g_ptr_array_add(added, g_strdup(j->targets->pdata[k]));
+    }
+    g_mutex_unlock(&A.info_lock);
+    if (added->len) {
+        for (guint i = 0; i < added->len; i++)
+            photolist_add(A.pl, added->pdata[i]);
+        photolist_sort(A.pl);
+        g_free(A.sel);
+        A.sel      = g_malloc0(A.pl->n + 1);
+        A.sel_n    = 0;
+        A.cur      = -1;
+        long first = -1;
+        for (guint i = 0; i < added->len; i++) {
+            long x = photolist_find(A.pl, added->pdata[i]);
+            if (x < 0)
+                continue;
+            A.sel[x] = 1;
+            A.sel_n++;
+            if (first < 0 || x < first)
+                first = x;
+        }
+        lay_invalidate();
+        cache_clear(A.cache);
+        thumbs_reset(A.thumbs);
+        tagcache_clear();
+        A.anchor = first;
+        if (A.grid_mode)
+            grid_adjust();
+        if (first >= 0) {
+            focus_photo(first);
+            if (A.grid_mode)
+                grid_ensure_visible(first);
+        }
+        selection_changed();
+        update_name_label();
+        update_info_label();
+        gtk_widget_queue_draw(A.grid_area);
+        gtk_widget_queue_draw(A.canvas);
+    }
+    g_ptr_array_free(added, TRUE);
+    if (j->failed) {
+        status("%d %s, %d FAILED: %s", j->changed, j->move ? "moved in" : "copied in", j->failed, j->first_err);
+        GtkWidget* m = gtk_message_dialog_new(GTK_WINDOW(A.win),
+                                              GTK_DIALOG_MODAL,
+                                              GTK_MESSAGE_WARNING,
+                                              GTK_BUTTONS_CLOSE,
+                                              "%d photo(s) could not be brought in.",
+                                              j->failed);
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(m), "%s", j->first_err);
+        gtk_dialog_run(GTK_DIALOG(m));
+        gtk_widget_destroy(m);
+    }
+    else
+        status("%d %s, now selected", j->changed, j->move ? "moved in" : "copied in");
+}
+
+/* Queue bringing in the photos among srcs (files and folders); move: the originals go. */
+static void import_queue(GPtrArray* srcs, gboolean move) {
+    PhotoList   pl = {0};
+    GHashTable* cl = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GPtrArray*  f  = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray*  t  = g_ptr_array_new_with_free_func(g_free);
+    long        du = 0;
+    import_collect(srcs, &pl);
+    for (size_t i = 0; i < pl.n; i++) {
+        int   dup = 0;
+        char* to  = import_target(A.naming, A.root, pl.paths[i], cl, &dup);
+        if (dup || !strcmp(to, pl.paths[i])) {
+            if (dup && move)
+                import_discard(pl.paths[i], to); /* identical to one already in: the move leaves just that one */
+            du++;
+            g_free(to);
+            continue;
+        }
+        g_ptr_array_add(f, g_strdup(pl.paths[i]));
+        g_ptr_array_add(t, to);
+    }
+    photolist_free(&pl);
+    g_hash_table_destroy(cl);
+    if (!f->len) {
+        status(du ? "nothing to bring in: %ld already there" : "nothing to bring in: no photos among those dropped",
+               du);
+        g_ptr_array_free(f, TRUE);
+        g_ptr_array_free(t, TRUE);
+        return;
+    }
+    Job* j     = g_new0(Job, 1);
+    j->kind    = JOB_IMPORT;
+    j->paths   = f;
+    j->targets = t;
+    j->move    = move;
+    j->total   = f->len;
+    j->ok      = g_malloc0(j->total + 1);
+    j->infos   = g_new0(gpointer, j->total + 1);
+    j->desc    = g_strdup_printf("%s %ld photo%s in", move ? "move" : "copy", j->total, j->total == 1 ? "" : "s");
+    queue_add(j);
+}
+
+/* Is Shift down now? (Dropping with it moves instead of copying.) */
+static gboolean shift_down(GtkWidget* w) {
+    GdkWindow*      gw = gtk_widget_get_window(w);
+    GdkDevice*      dv = gdk_seat_get_pointer(gdk_display_get_default_seat(gtk_widget_get_display(w)));
+    GdkModifierType m  = 0;
+    if (gw && dv)
+        gdk_window_get_device_position(gw, dv, NULL, NULL, &m);
+    return (m & GDK_SHIFT_MASK) != 0;
+}
+
+/* Something is dragged over the window: copy, or move with Shift; our own photos are not welcome. */
+static gboolean on_drop_motion(GtkWidget* w, GdkDragContext* c, gint x, gint y, guint t, gpointer d) {
+    GdkDragAction a = 0;
+    if (g_getenv("QTAG_DND_DEBUG"))
+        fprintf(stderr,
+                "qtag dnd: drop-motion actions=%d own=%d\n",
+                (int)gdk_drag_context_get_actions(c),
+                gtk_drag_get_source_widget(c) != NULL);
+    if (!A.read_only && !gtk_drag_get_source_widget(c)) {
+        GdkDragAction have = gdk_drag_context_get_actions(c);
+        a                  = shift_down(w) && (have & GDK_ACTION_MOVE) ? GDK_ACTION_MOVE : (have & GDK_ACTION_COPY);
+    }
+    if (g_getenv("QTAG_DND_DEBUG")) {
+        GdkAtom ta = gtk_drag_dest_find_target(w, c, NULL);
+        fprintf(stderr,
+                "qtag dnd: status %d target=%s at %d,%d widget=%s\n",
+                (int)a,
+                ta ? gdk_atom_name(ta) : "none",
+                x,
+                y,
+                G_OBJECT_TYPE_NAME(w));
+    }
+    gdk_drag_status(c, a, t);
+    return TRUE;
+}
+
+/* Dropped: ask for the file list. */
+static gboolean on_drop(GtkWidget* w, GdkDragContext* c, gint x, gint y, guint t, gpointer d) {
+    if (g_getenv("QTAG_DND_DEBUG"))
+        fprintf(stderr, "qtag dnd: drop action=%d\n", (int)gdk_drag_context_get_selected_action(c));
+    if (A.read_only || gtk_drag_get_source_widget(c) || !gdk_drag_context_get_selected_action(c))
+        return FALSE;
+    gtk_drag_get_data(w, c, gdk_atom_intern_static_string("text/uri-list"), t);
+    return TRUE;
+}
+
+/* The file list arrived. */
+static void
+on_drop_data(GtkWidget* w, GdkDragContext* c, gint x, gint y, GtkSelectionData* sd, guint info, guint t, gpointer d) {
+    gboolean ok   = FALSE;
+    gboolean move = gdk_drag_context_get_selected_action(c) == GDK_ACTION_MOVE;
+    char**   uris = gtk_selection_data_get_uris(sd);
+    if (uris && !A.read_only) {
+        GPtrArray* srcs = g_ptr_array_new_with_free_func(g_free);
+        for (char** u = uris; *u; u++) {
+            char* f = g_filename_from_uri(*u, NULL, NULL);
+            if (f)
+                g_ptr_array_add(srcs, f);
+        }
+        if (srcs->len) {
+            ok = TRUE;
+            import_queue(srcs, move);
+        }
+        g_ptr_array_free(srcs, TRUE);
+    }
+    g_strfreev(uris);
+    gtk_drag_finish(c, ok, FALSE, t); /* the originals are never deleted by the source: a move is ours to do */
+}
+
+/* Make w accept dropped photos. */
+static void drop_target(GtkWidget* w) {
+    GtkTargetEntry tg[1] = {{"text/uri-list", 0, 0}};
+    gtk_drag_dest_set(w, 0, tg, 1, GDK_ACTION_COPY | GDK_ACTION_MOVE);
+    g_signal_connect(w, "drag-motion", G_CALLBACK(on_drop_motion), NULL);
+    g_signal_connect(w, "drag-drop", G_CALLBACK(on_drop), NULL);
+    g_signal_connect(w, "drag-data-received", G_CALLBACK(on_drop_data), NULL);
+}
+
 /* The photo's date as indexed (g_free; NULL if none). */
 static char* info_date(const char* path) {
     g_mutex_lock(&A.info_lock);
@@ -6250,6 +6495,9 @@ static void job_finish(void) {
     else if (j->kind == JOB_MOVE) {
         move_finish(j);
     }
+    else if (j->kind == JOB_IMPORT) {
+        import_finish(j);
+    }
     else if (j->kind == JOB_DATE) {
         date_finish(j);
     }
@@ -6411,9 +6659,10 @@ static void queue_pump(void) {
     }
     A.job = j;
     j->th = g_thread_new("job",
-                         j->kind == JOB_DELETE ? delete_thread
-                         : j->kind == JOB_MOVE ? move_thread
-                                               : job_thread,
+                         j->kind == JOB_DELETE   ? delete_thread
+                         : j->kind == JOB_MOVE   ? move_thread
+                         : j->kind == JOB_IMPORT ? import_thread
+                                                 : job_thread,
                          j);
     status("%s…", j->desc);
 }
@@ -7023,6 +7272,7 @@ int ui_run(PhotoList*  pl,
     gtk_window_set_title(GTK_WINDOW(A.win), A.read_only ? "qtag " QTAG_VERSION " (read-only)" : "qtag " QTAG_VERSION);
     gtk_window_set_default_size(GTK_WINDOW(A.win), 1400, 900);
     g_signal_connect(A.win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    drop_target(A.win);
     g_signal_connect(A.win, "delete-event", G_CALLBACK(on_delete), NULL);
     g_signal_connect(A.win, "key-press-event", G_CALLBACK(on_key), NULL);
     gtk_widget_add_events(A.win, GDK_BUTTON_PRESS_MASK);
@@ -7093,6 +7343,7 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.canvas, "drag-data-get", G_CALLBACK(on_drag_data_get), NULL);
     g_signal_connect(A.canvas, "drag-begin", G_CALLBACK(on_drag_begin), NULL);
     g_signal_connect(A.canvas, "drag-end", G_CALLBACK(on_drag_end), NULL);
+    g_signal_connect(A.canvas, "drag-failed", G_CALLBACK(on_drag_failed), NULL);
     A.stack = gtk_stack_new();
     gtk_stack_add_named(GTK_STACK(A.stack), A.canvas, "single");
     A.player = player_new(player_msg);
@@ -7113,6 +7364,7 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.grid_area, "drag-data-get", G_CALLBACK(on_drag_data_get), NULL);
     g_signal_connect(A.grid_area, "drag-begin", G_CALLBACK(on_drag_begin), NULL);
     g_signal_connect(A.grid_area, "drag-end", G_CALLBACK(on_drag_end), NULL);
+    g_signal_connect(A.grid_area, "drag-failed", G_CALLBACK(on_drag_failed), NULL);
     A.gadj = gtk_adjustment_new(0, 0, 1, 1, 1, 1);
     g_signal_connect_swapped(A.gadj, "value-changed", G_CALLBACK(gtk_widget_queue_draw), A.grid_area);
     gtk_box_pack_start(GTK_BOX(gbox), A.grid_area, TRUE, TRUE, 0);
