@@ -7,7 +7,8 @@
 
 /* qsort_r comparator: unknown dates last, then by date, then by photo index. */
 static int by_date(const void* a, const void* b, void* d) {
-    const long long* k  = d;
+    const long long* k  = ((void**)d)[0];
+    int              dn = *(int*)((void**)d)[1];
     long             x  = *(const long*)a;
     long             y  = *(const long*)b;
     long long        kx = k[x];
@@ -15,7 +16,7 @@ static int by_date(const void* a, const void* b, void* d) {
     if ((kx == 0) != (ky == 0))
         return kx == 0 ? 1 : -1;
     if (kx != ky)
-        return kx < ky ? -1 : 1;
+        return (kx < ky ? -1 : 1) * (dn ? -1 : 1);
     return x < y ? -1 : x > y;
 }
 
@@ -27,7 +28,8 @@ void layout_build(Layout*          L,
                   int              cols,
                   int              ch,
                   int              divh,
-                  const long long* dkey) {
+                  const long long* dkey,
+                  int              desc) {
     memset(L, 0, sizeof *L);
     if (cols < 1)
         cols = 1;
@@ -46,8 +48,10 @@ void layout_build(Layout*          L,
         L->ord[i] = subset ? subset[i] : i;
     for (long i = 0; i < total; i++)
         L->pos[i] = -1;
-    if (dkey)
-        qsort_r(L->ord, n, sizeof(long), by_date, (void*)dkey);
+    if (dkey) {
+        void* ctx[2] = {(void*)dkey, &desc};
+        qsort_r(L->ord, n, sizeof(long), by_date, ctx);
+    }
     for (long p = 0; p < n; p++)
         L->pos[L->ord[p]] = p;
 

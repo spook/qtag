@@ -33,7 +33,7 @@ typedef struct {
  * zero): with it the photos are sorted by date (ties keep file order), each day starts a new row under a `divh` px
  * divider, and unknown dates go last. Without it the photos stay in file order and there are no dividers.
  */
-void layout_build(Layout* L, long total, const long* subset, long n, int cols, int ch, int divh, const long long* dkey);
+void layout_build(Layout* L, long total, const long* subset, long n, int cols, int ch, int divh, const long long* dkey, int desc);
 
 void layout_free(Layout* L);
 

@@ -138,7 +138,7 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
 
 - `g` toggles the grid; Ctrl+wheel, `+` / `-` or the slider sizes the thumbnails (and is remembered). Thumbnails load
   in the background, nearest the screen first, and are read ahead up to six screens each way.
-- **by date** (`s`) groups the thumbnails under one divider per day ("2026-10-05 Sat · 12 photos"), oldest first;
+- **by date ↑ / ↓ / by filename** (`s` cycles) groups the thumbnails under one divider per day ("2026-10-05 Sat · 12 photos"), oldest first (↑) or newest first (↓), or shows file order;
   years and months known only partly get dividers of their own; photos with no date go last.
 - Click selects, Shift-click a range, Ctrl-click or Space adds or removes, arrows move, Shift+arrows extend,
   Ctrl+A selects all, Esc collapses to one photo. Double-click (or Enter) opens a photo, or edits a set.

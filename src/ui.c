@@ -194,6 +194,8 @@ typedef struct {
     int         lay_ch;
     int         lay_fgen;
     gboolean    date_sort; /* the user wants the grid by date */
+    gboolean    sort_desc; /* ... newest first */
+    gboolean    lay_desc;
     GHashTable* info;      /* path -> Info, filled by the index scan */
     GMutex      info_lock;
     gboolean    index_applied; /* the grid has been regrouped / refiltered after the scan */
@@ -3114,7 +3116,7 @@ static void lay_ensure(void) {
     gboolean dated = A.date_sort && g_atomic_int_get(&A.scan_done);
     if (A.filt_dirty)
         filter_compute();
-    if (A.lay_ok && A.lay_cols == cols && A.lay_ch == ch && A.lay_n == (long)A.pl->n && A.lay_dated == dated &&
+    if (A.lay_ok && A.lay_cols == cols && A.lay_ch == ch && A.lay_n == (long)A.pl->n && A.lay_dated == dated && A.lay_desc == A.sort_desc &&
         A.lay_fgen == A.filt_gen)
         return;
     long long* dk = NULL;
@@ -3125,13 +3127,14 @@ static void lay_ensure(void) {
     }
     layout_free(&A.L);
     gboolean f = filter_on() && A.filt_set;
-    layout_build(&A.L, (long)A.pl->n, f ? A.filt_set : NULL, f ? A.filt_m : 0, cols, ch, DIVH, dk);
+    layout_build(&A.L, (long)A.pl->n, f ? A.filt_set : NULL, f ? A.filt_m : 0, cols, ch, DIVH, dk, A.sort_desc);
     g_free(dk);
     A.lay_ok         = TRUE;
     A.lay_cols       = cols;
     A.lay_ch         = ch;
     A.lay_n          = (long)A.pl->n;
     A.lay_dated      = dated;
+    A.lay_desc       = A.sort_desc;
     A.lay_fgen       = A.filt_gen;
     gboolean ordered = dated || f;
     thumbs_set_order(A.thumbs, ordered ? A.L.ord : NULL, A.L.n, ordered ? A.L.pos : NULL, A.L.total);
@@ -3644,21 +3647,34 @@ static void regroup(void) {
     gtk_widget_queue_draw(A.grid_area);
 }
 
-static gboolean sort_guard; /* the button is being set from code */
+/* The sort button's label for the current order. */
+static const char* sort_label(void) {
+    return !A.date_sort ? "by filename" : A.sort_desc ? "by date \u2193" : "by date \u2191";
+}
 
-/* Group the grid by photo date, or back to file order (dates come from the index scan). */
-static void set_date_sort(gboolean on) {
-    if (on == A.date_sort)
+/* Set the grid order: file order, or by date oldest first (\u2191) or newest first (\u2193). */
+static void set_sort(gboolean dated, gboolean desc) {
+    desc = dated && desc;
+    if (dated == A.date_sort && desc == A.sort_desc)
         return;
-    A.date_sort = on;
-    sort_guard  = TRUE;
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_sort), on);
-    sort_guard = FALSE;
+    A.date_sort = dated;
+    A.sort_desc = desc;
+    gtk_button_set_label(GTK_BUTTON(A.btn_sort), sort_label());
     regroup();
-    if (on && !g_atomic_int_get(&A.scan_done))
+    if (dated && !g_atomic_int_get(&A.scan_done))
         status("the grid groups by date when indexing finishes");
     else
-        status(on ? "grid grouped by photo date" : "grid in file order");
+        status(!dated ? "grid in file name order" : desc ? "grid by photo date, newest first" : "grid by photo date, oldest first");
+}
+
+/* Next order: date up, date down, filename. */
+static void sort_next(void) {
+    if (!A.date_sort)
+        set_sort(TRUE, FALSE);
+    else if (!A.sort_desc)
+        set_sort(TRUE, TRUE);
+    else
+        set_sort(FALSE, FALSE);
 }
 
 /* After the shown set changed: keep the cursor on a shown photo, the selection within what is shown. */
@@ -3819,10 +3835,9 @@ static void filter_rate_next(void) {
     filter_changed();
 }
 
-/* "by date" button. */
-static void on_btn_sort(GtkToggleButton* b, gpointer d) {
-    if (!sort_guard)
-        set_date_sort(gtk_toggle_button_get_active(b));
+/* Sort button: cycles the grid order. */
+static void on_btn_sort(GtkButton* b, gpointer d) {
+    sort_next();
 }
 
 /* Grid resized: refit the scroll range. */
@@ -4009,7 +4024,7 @@ static gboolean grid_key(guint k, GdkModifierType m) {
             filter_refresh();
             return TRUE;
         case GDK_KEY_s:
-            set_date_sort(!A.date_sort);
+            sort_next();
             return TRUE;
     }
     if (!A.L.n && !(m & GDK_CONTROL_MASK) && k != GDK_KEY_Return && k != GDK_KEY_KP_Enter && k != GDK_KEY_Escape)
@@ -7489,10 +7504,9 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.grid_scale, "value-changed", G_CALLBACK(on_gsize), NULL);
     gtk_widget_set_no_show_all(A.grid_scale, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.grid_scale, FALSE, FALSE, 0);
-    A.btn_sort = nofocus(gtk_toggle_button_new_with_label("by date"));
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_sort), TRUE);
-    gtk_widget_set_tooltip_text(A.btn_sort, "Group the grid by photo date, with a divider per day  (s)");
-    g_signal_connect(A.btn_sort, "toggled", G_CALLBACK(on_btn_sort), NULL);
+    A.btn_sort = nofocus(gtk_button_new_with_label("by date \u2191"));
+    gtk_widget_set_tooltip_text(A.btn_sort, "Grid order: by date oldest first, newest first, or by filename  (s)");
+    g_signal_connect(A.btn_sort, "clicked", G_CALLBACK(on_btn_sort), NULL);
     gtk_widget_set_no_show_all(A.btn_sort, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.btn_sort, FALSE, FALSE, 0);
     A.btn_tools = nofocus(gtk_button_new_with_label("Tools"));
@@ -7740,7 +7754,7 @@ int ui_run(PhotoList*  pl,
 
     GtkWidget* help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
-        "g grid   in the grid: s by date, f filter, a all/any, u untagged, H rating, x clear, r refilter\n"
+        "g grid   in the grid: s date up/down/filename, f filter, a all/any, u untagged, H rating, x clear, r refilter\n"
         "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel\n"
         "h like  y dislike  (heart)   p copy previous tags   u next untagged   v play video   Del trash   "
         "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "

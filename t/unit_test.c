@@ -504,7 +504,7 @@ int main(void) {
     /* grid layout: 7 photos, 3 columns, rows 100 px, dividers 30 px */
     {
         Layout L;
-        layout_build(&L, 7, NULL, 0, 3, 100, 30, NULL);
+        layout_build(&L, 7, NULL, 0, 3, 100, 30, NULL, 0);
         ok(L.nsec == 0 && L.nrows == 3 && L.height == 300, "layout file order: 3 rows, no dividers");
         ok(L.ord[4] == 4 && L.col[4] == 1 && L.row[4] == 1, "layout file order: photo 4 is row 1 col 1");
         ok(layout_vmove(&L, 4, 1) == 6 && layout_vmove(&L, 5, 1) == 6 && layout_vmove(&L, 1, -1) == 1,
@@ -525,7 +525,7 @@ int main(void) {
                            20261006080000LL,
                            20261005080000LL,
                            20261006080000LL};
-        layout_build(&L, 7, NULL, 0, 3, 100, 30, dk);
+        layout_build(&L, 7, NULL, 0, 3, 100, 30, dk, 0);
         long want[7] = {1, 5, 0, 3, 4, 6, 2};
         int  same    = 1;
         for (int i = 0; i < 7; i++)
@@ -549,13 +549,13 @@ int main(void) {
                layout_date_key(NULL) == 0,
            "date key: rejects junk");
         long sub[3] = {0, 2, 5};
-        layout_build(&L, 7, sub, 3, 3, 100, 30, dk);
+        layout_build(&L, 7, sub, 3, 3, 100, 30, dk, 0);
         ok(L.n == 3 && L.ord[0] == 5 && L.ord[1] == 0 && L.ord[2] == 2 && L.pos[1] == -1 && L.pos[2] == 2,
            "subset: only those photos, by date; others have pos -1");
         ok(L.nsec == 2 && L.sec[0].count == 2 && L.sec[1].day == 0, "subset: sections recounted");
         ok(layout_vmove(&L, -1, 1) == 0, "vmove from a hidden photo goes to the first shown");
         layout_free(&L);
-        layout_build(&L, 0, NULL, 0, 3, 100, 30, NULL);
+        layout_build(&L, 0, NULL, 0, 3, 100, 30, NULL, 0);
         ok(L.nrows == 0 && layout_vmove(&L, 0, 1) == 0, "empty layout");
         layout_free(&L);
     }
