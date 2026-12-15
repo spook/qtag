@@ -74,7 +74,10 @@ run('tar', '--transform', "s,^,qtag-$version/,", '-czf', "$top/SOURCES/qtag-$ver
 
 copy('packaging/qtag.spec', "$top/SPECS/qtag.spec") or die "spec: $!\n";
 
-run('rpmbuild', $srpm ? '-ba' : '-bb',
+# On Debian and Ubuntu rpm cannot see the dev packages that satisfy BuildRequires (its database is empty), so skip that check there.
+my @nodeps = -e '/etc/debian_version' ? ('--nodeps') : ();
+
+run('rpmbuild', $srpm ? '-ba' : '-bb', @nodeps,
     '--define', "_topdir $top", '--define', "qtag_version $version",
     "$top/SPECS/qtag.spec"
 );
