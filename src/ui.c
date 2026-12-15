@@ -3552,6 +3552,18 @@ static void show_panel(gboolean on) {
     }
 }
 
+/* "Tags on this photo" always gets at least a quarter of the pane's height (more when the photo has many tags). */
+static void on_tagspane_size(GtkWidget* w, GdkRectangle* r, gpointer d) {
+    static int last = -1;
+    int        h    = r->height / 4 - 40; /* less the heading row and the panel's padding */
+    if (h < 0)
+        h = 0;
+    if (abs(h - last) > 2) {
+        last = h;
+        gtk_widget_set_size_request(A.cur_box, -1, h);
+    }
+}
+
 /* Collapse or expand the details pane, keeping its tab. */
 static void show_details(gboolean on) {
     if (on == A.det_open)
@@ -3655,7 +3667,7 @@ static void regroup(void) {
 
 /* The sort button's label for the current order. */
 static const char* sort_label(void) {
-    return !A.date_sort ? "by filename" : A.sort_desc ? "by date \u2193" : "by date \u2191";
+    return !A.date_sort ? "by file" : A.sort_desc ? "by date \u2193" : "by date \u2191";
 }
 
 /* Set the grid order: file order, or by date oldest first (\u2191) or newest first (\u2193). */
@@ -7511,7 +7523,8 @@ int ui_run(PhotoList*  pl,
     gtk_widget_set_no_show_all(A.grid_scale, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.grid_scale, FALSE, FALSE, 0);
     A.btn_sort = nofocus(gtk_button_new_with_label("by date \u2191"));
-    gtk_widget_set_tooltip_text(A.btn_sort, "Grid order: by date oldest first, newest first, or by filename  (s)");
+    gtk_widget_set_tooltip_text(A.btn_sort, "Grid order: by date oldest first, newest first, or by file name  (s)");
+    gtk_label_set_width_chars(GTK_LABEL(gtk_bin_get_child(GTK_BIN(A.btn_sort))), 9); /* same width in all three states */
     g_signal_connect(A.btn_sort, "clicked", G_CALLBACK(on_btn_sort), NULL);
     gtk_widget_set_no_show_all(A.btn_sort, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.btn_sort, FALSE, FALSE, 0);
@@ -7599,6 +7612,7 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_start(GTK_BOX(panel), hrow, FALSE, FALSE, 0);
     A.cur_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_box_pack_start(GTK_BOX(panel), A.cur_box, FALSE, FALSE, 0);
+    g_signal_connect(vp, "size-allocate", G_CALLBACK(on_tagspane_size), NULL);
     gtk_box_pack_start(GTK_BOX(panel), divider(TRUE), FALSE, FALSE, 0); /* what is on the photo ends here */
 
     GtkWidget* add_head = heading("ADD TAGS  ( / or t or Enter to focus; Tab completes one part )");
