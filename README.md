@@ -164,7 +164,7 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
 ### Dates, names and folders
 
 - The **Date** box in the Details pane (saved as XMP `photoshop:DateCreated`; the camera's EXIF date is shown beside
-  it) takes `YYYY`, `YYYY-MM` or `YYYY-MM-DD` with an optional time, and everyday formats, which Enter turns into the
+  it) takes `YYYY`, `YYYY-MM` or `YYYY-MM-DD` with an optional time, approximate dates, decades and ranges (see below), and everyday formats, which Enter turns into the
   ISO form so you see how it was read: `m` edits the comment (`dc:description`).
 
   | typed | read as |
@@ -180,6 +180,50 @@ file with a new XMP `dc:subject`; mtime and permissions are kept.
 
   A two-digit year up to this year's last two digits is 20yy, above it 19yy (in 2026: 26 is 2026, 53 is 1953). Text
   that is not clearly a date (`1/2`, `Jun 5`, `2/30/26`) is refused and nothing is saved. The man page has the rules.
+#### Approximate dates, decades and ranges
+
+A photo can't always be dated exactly, so the Date field can say how sure you are. **The Date field stores the fuzz;
+the file and folder names never do.** Keeping the two apart is the point: the Date keeps what you know, and the
+names stay plain digits that any file system, sync tool or backup can carry.
+
+| meaning | stored in the Date field (XMP `photoshop:DateCreated`) | used in the file and folder names |
+|---|---|---|
+| exact day, month, year | `1950-06-05`, `1950-06`, `1950` | the same |
+| approximately | `~1950`, `~1950-06` | `1950`, `1950-06` |
+| the whole 1950s | `195X` | `1950` |
+| early, mid, late 1950s | `195E`, `195M`, `195L` | `1950` (not 1953 or 1957) |
+| a range | `1950-1960`, `1950-06-1951-03` | `1950`, `1950-06` (its first date) |
+| approximate range | `~1950-1960` | `1950` |
+
+A file's name and folder always follow the **earliest** year, month or day, so a name never contains `~`, `/`, `X`,
+`E`, `M` or `L`. The path check counts a path date equal to the start as agreeing with the Date, so nothing is
+flagged. The camera's EXIF date is never changed.
+
+**Typing.** Be generous; Enter turns it into the stored form so you see how it was read:
+
+| you type | stored |
+|---|---|
+| `~1950`, `c1950`, `c. 1950`, `ca 1950`, `circa 1950`, `about 1950`, `abt 1950`, `around 1950`, `est 1950` | `~1950` |
+| `circa Mar 1950` | `~1950-03` |
+| `1950s`, `1950's`, `195X`, `50s`, `'50s` | `195X` |
+| `early 1950s`, `early 50s`, `195e`, `195XE` | `195E` |
+| `mid-1950s`, `195m` | `195M` |
+| `late 1950's`, `195l`, `195t`, `195XL` | `195L` |
+| `1950-1960`, `1950 - 1960`, `1950~1960`, `1950/1960`, `1950 to 1960`, `between 1950 and 1960`, `BET 1950 AND 1960` | `1950-1960` |
+| `1950-60` | `1950-1960` |
+| `Mar 1950 to Jun 1951` | `1950-03-1951-06` |
+| `1960-1950` (backwards) | `1950-1960` |
+
+**Dash or month?** The digit count after a dash decides: exactly two digits is a month (then a day), so `1950-06` is
+June 1950; four digits is the end of a range, so `1950-1960` and `1950-06-1951-03` are ranges. The only shorthand is
+a two-digit end year that cannot be a month (13 to 99) after a bare year: `1950-60` is 1950-1960, `1950-06` is June.
+`~` before a date means approximately; between two dates it means a range. `195` alone and `1955s` are refused.
+
+**In the grid** the dates sort by their earliest instant. `195E`, `195M` and `195L` sort into the decade (at 1950,
+1953 and 1957, the whole-decade `195X` first) and get their own dividers ("1950s", "late 1950s", "c. 1950"); a range
+or an approximate month sits with the exact dates at its start. With several photos selected, a fuzzy date typed
+replaces each photo's whole date (a decade or range has no month or day to keep).
+
 - With two or more photos selected, type a date and press Enter, Tab or click elsewhere (with the same photos
   selected) to set it on all of them, as a queued job. What you type replaces only the parts you type:
 

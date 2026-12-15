@@ -4,6 +4,8 @@
  * a camera's IMG_20190511_125331.JPG) are read by a smart reader that looks for a plausible date. */
 #include "naming.h"
 
+#include "fuzzydate.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,6 +136,8 @@ int ndate_parse(const char* s, NDate* d) {
     memset(d, 0, sizeof *d);
     if (!s)
         return 0;
+    char fz[24];
+    s = fuzzy_start(s, fz, sizeof fz); /* a fuzzy date files by its earliest year, month or day */
     while (*s == ' ')
         s++;
     const char* p = s;

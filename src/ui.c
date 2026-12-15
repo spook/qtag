@@ -3279,6 +3279,12 @@ static char* section_label(long long day, long count) {
     char*              when;
     if (!day)
         when = g_strdup("No date");
+    else if (!m && d == 5)
+        when = g_strdup_printf("c. %04d", y);
+    else if (!m && d >= 1 && d <= 4) {
+        static const char* const part[] = {"", "", "early ", "mid ", "late "};
+        when                            = g_strdup_printf("%s%ds", part[d], y / 10 * 10);
+    }
     else if (!m)
         when = g_strdup_printf("%04d", y);
     else if (!d || !g_date_valid_dmy(d, m, y))

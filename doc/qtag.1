@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.2.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.4.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -480,7 +480,8 @@ Open the photo; with several selected, edit their tags together.
 Thumbnail size.
 .TP
 .B s
-Group by photo date (the default), with a divider per day, or show file order.
+Cycle the grid order: by date oldest first (the default, label "by date \(ua"), by date newest first ("by date \(da"), or by
+filename (file order, no dividers). Dates are grouped under a divider per day.
 The date is the one set in qtag (XMP
 .BR photoshop:DateCreated ),
 else the camera's EXIF date taken; photos without one go last.
@@ -583,6 +584,117 @@ Up to this year's last two digits are 20yy and above that 19yy: in 2026, 26 is 2
 .B Times
 After any date: 14:30, 14:30:09, 3:45pm, 12:05 AM.
 A time needs a full date.
+.TP
+.B "Approximate dates, decades and ranges"
+Not every photo can be dated exactly.
+The Date field can say how sure you are.
+These are the forms it
+.I stores
+(what the Date box shows after Enter, and what the sidecar's
+.B photoshop:DateCreated
+holds):
+.RS
+.TP
+.B 1950\fR, \fB1950\-06\fR, \fB1950\-06\-05
+Exact to the year, month or day, as above.
+A year alone means "some time in 1950", not "uncertain".
+.TP
+.B ~1950\fR, \fB~1950\-06
+Approximately: the real date may be a little outside that year or month.
+.TP
+.B 195X
+The 1950s, the whole decade.
+.TP
+.B 195E\fR, \fB195M\fR, \fB195L
+Early, mid or late in the 1950s.
+Only the decade is meant: no years are implied.
+.TP
+.B 1950\-1960
+A range: from the first date to the second, each to any precision, always written with a dash:
+.BR 1950\-06\-1951\-03 ", " 1950\-06\-05\-1950\-06\-09 .
+.TP
+.B ~1950\-1960
+An approximate range.
+.RE
+.PP
+.B What goes in file and folder names.
+Never the fuzz: a photo's file name and folder come from the
+.I earliest
+year, month or day of its date, so none of these characters
+.RB ( ~ ", " / ", " X ", " E ", " M ", " L )
+ever reach a file system, whatever file systems the library is copied through.
+.BR ~1950 ", "
+.BR 195X ", " 195E ", " 195M ", " 195L
+(all four, not 1953 or 1957) and
+.B 1950\-1960
+are filed as
+.BR 1950 ;
+.B ~1950\-06
+and
+.B 1950\-06\-1951\-03
+as
+.BR 1950\-06 .
+The Date field keeps the fuzz; the name only follows its start.
+The path check treats a path date equal to the start as agreeing, so nothing is reported as a conflict.
+A photo's EXIF date is never changed.
+.PP
+.B How a range is told from a month.
+A dash followed by exactly two digits is a month (then a day):
+.B 1950\-06
+is June.
+A dash followed by four digits starts the end year of a range:
+.B 1950\-1960
+and
+.BR 1950\-06\-1951 .
+The one shorthand is a two-digit end year that cannot be a month, 13 to 99, after a bare year:
+.B 1950\-60
+is 1950\-1960, while
+.B 1950\-06
+is still June.
+The ends are put in order if typed backwards, and a range whose ends are equal is just that date.
+.PP
+.B Accepted when typing.
+Anything the exact dates take can be an end or the approximate date (Mar 1950, 5 Jun 1950), and:
+.RS
+.TP
+Approximate
+.BR ~1950 ", " c1950 ", " "c. 1950" ", " "ca 1950" ", " "circa 1950" ", " "about 1950" ", " "abt 1950" ", " "around 1950" ,
+.BR "approx 1950" ", " "roughly 1950" ", " "est 1950" ", " "cal 1950" ": all stored as " ~1950 .
+.TP
+Decade
+.BR 195X ", " 1950s ", " "1950's" ", " 50s ", " "'50s" :
+stored as
+.BR 195X .
+.B 195e
+.BR 195m ", " 195l ", " 195t
+(T also means late) or with the X,
+.BR 195XE ,
+or with a word:
+.BR "early 1950s" ", " "mid\-1950s" ", " "late 1950's" ", " "early 50s" .
+A bare
+.B 195
+or a year that is not a decade start
+.RB ( 1955s )
+is refused.
+Two-digit decades follow the two-digit year rule: in 2026, 20s is 2020s and 50s is 1950s.
+.TP
+Range
+.BR 1950\-1960 ", " "1950 \- 1960" ", " 1950~1960 ", " 1950/1960 ", " "1950 to 1960" ,
+.BR "between 1950 and 1960" ", " "from 1950 to 1960" ", " "BET 1950 AND 1960" ,
+an en or em dash, and
+.BR "Mar 1950 to Jun 1951" .
+.RE
+.PP
+.B In the grid.
+Dates sort by their earliest instant.
+Decade parts sort into the decade (early at the start, mid in 1953, late in 1957, the whole decade first), and each
+gets its own divider ("1950s", "late 1950s", "c. 1950").
+Ranges and approximate months sit with the exact dates at their start.
+.B ~1950
+sorts just after the exact year 1950.
+.PP
+With several photos selected, a fuzzy date typed replaces each photo's whole date, since a decade or range has no
+month or day to keep; an exact date typed over a fuzzy one replaces it too.
 .TP
 .B Several photos
 The parts typed replace the photos' parts and the parts left out stay:

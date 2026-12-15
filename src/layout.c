@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #include "layout.h"
 
+#include "fuzzydate.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -167,6 +169,18 @@ static long digits(const char** p, int n) {
 long long layout_date_key(const char* s) {
     if (!s)
         return 0;
+    Fuzzy fz;
+    if (fuzzy_parse(s, &fz)) {
+        if (fz.kind == FZ_DECADE) { /* its own group, in the year it starts: day field 1 whole, 2 early, 3 mid, 4 late */
+            int       d  = fz.part == 'X' ? 1 : fz.part == 'E' ? 2 : fz.part == 'M' ? 3 : 4;
+            int       y  = fz.decade + (fz.part == 'M' ? 3 : fz.part == 'L' ? 7 : 0);
+            return (long long)y * 10000000000LL + d * 1000000LL;
+        }
+        long long k = layout_date_key(fz.start);
+        if (fz.kind == FZ_APPROX && k && !(k / 100000000 % 100))
+            k += 5 * 1000000LL; /* a year known only roughly: its own group, "c. 1950" */
+        return k;
+    }
     while (*s == ' ')
         s++;
     long y = digits(&s, 4);

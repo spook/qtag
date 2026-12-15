@@ -27,6 +27,9 @@ const char* tag_under(const char* t, const char* parent);
  * separators); NULL if it is not a plausible date. g_free the result. */
 char* date_normalize(const char* raw);
 
+/* The same for an exact date only: no ~, decade or range. */
+char* date_normalize_exact(const char* raw);
+
 /*
  * Set part of a date. typed is YYYY[-MM[-DD[ HH:MM[:SS]]]] with 00 allowed for the month or the day; current is the
  * photo's date (may be NULL or ""). A part that is typed replaces that part; a part that is left out stays as it

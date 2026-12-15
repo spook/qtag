@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../src/fuzzydate.h"
 #include "../src/index.h"
 #include "../src/layout.h"
 #include "../src/naming.h"
@@ -730,6 +731,80 @@ int main(void) {
                          sizeof perr) &&
                strstr(perr, "target"),
            "empty target rejected");
+    }
+
+    /* approximate dates, decades and ranges */
+    {
+        const char* in[][2] = {
+            {"~1950", "~1950"},
+            {"about 1950", "~1950"},
+            {"circa Mar 1950", "~1950-03"},
+            {"c1950", "~1950"},
+            {"est. 1950", "~1950"},
+            {"195X", "195X"},
+            {"195e", "195E"},
+            {"195XM", "195M"},
+            {"195t", "195L"},
+            {"1950s", "195X"},
+            {"1950's", "195X"},
+            {"late 1950's", "195L"},
+            {"mid-1950s", "195M"},
+            {"early 50s", "195E"},
+            {"1950-1960", "1950-1960"},
+            {"1950~1960", "1950-1960"},
+            {"1950/1960", "1950-1960"},
+            {"1950 - 1960", "1950-1960"},
+            {"1950 to 1960", "1950-1960"},
+            {"BET 1950 AND 1960", "1950-1960"},
+            {"1950-60", "1950-1960"},
+            {"1960-1950", "1950-1960"},
+            {"1950-06-1951-03", "1950-06-1951-03"},
+            {"~1950-1960", "~1950-1960"},
+            {"1950-1950", "1950"},
+            {"1950-06", "1950-06"},
+            {"1950-12", "1950-12"},
+            {"1950-06-05", "1950-06-05"},
+            {"195", NULL},
+            {"1955s", NULL},
+            {"1950-30", NULL},
+            {"1950-13", NULL},
+            {"~", NULL},
+            {NULL, NULL}};
+        for (int i = 0; in[i][0]; i++) {
+            char* r  = date_normalize(in[i][0]);
+            char* nm = g_strdup_printf("fuzzy date \"%s\" -> %s", in[i][0], in[i][1] ? in[i][1] : "(reject)");
+            ok(in[i][1] ? (r && !strcmp(r, in[i][1])) : r == NULL, nm);
+            g_free(nm);
+            g_free(r);
+        }
+        char  buf[24];
+        char* lab = fuzzy_label("195L");
+        ok(!strcmp(fuzzy_start("195L", buf, sizeof buf), "1950") && !strcmp(lab, "late 1950s"), "195L files under 1950");
+        g_free(lab);
+        ok(!strcmp(fuzzy_start("~1950-06", buf, sizeof buf), "1950-06") &&
+               !strcmp(fuzzy_start("1950-06-1951-03", buf, sizeof buf), "1950-06") &&
+               !strcmp(fuzzy_start("1950-06-05", buf, sizeof buf), "1950-06-05"),
+           "start of approximate, range and exact dates");
+        lab = fuzzy_label("1950-1960");
+        ok(!strcmp(lab, "1950\u20131960"), "range label");
+        g_free(lab);
+        NDate nd;
+        ok(ndate_parse("195M", &nd) == 1 && nd.v[1] == 1950 && ndate_parse("~1950-06", &nd) == 2 && nd.v[2] == 6 &&
+               ndate_parse("1950-1960", &nd) == 1 && nd.v[1] == 1950,
+           "file naming reads the earliest year or month of a fuzzy date");
+        ok(layout_date_key("195E") < layout_date_key("195M") && layout_date_key("195M") < layout_date_key("195L") &&
+               layout_date_key("1950") < layout_date_key("195E") && layout_date_key("195L") < layout_date_key("1958") &&
+               layout_date_key("195M") > layout_date_key("1953") && layout_date_key("195M") < layout_date_key("1953-01"),
+           "decade parts sort into the decade");
+        ok(layout_date_key("~1950") > layout_date_key("1950") && layout_date_key("~1950") < layout_date_key("1950-01") &&
+               layout_date_key("1950-1960") == layout_date_key("1950"),
+           "approximate year groups after the plain year; a range sorts at its start");
+        char* mg = date_merge("~1950", "2001-02-03");
+        ok(mg && !strcmp(mg, "~1950"), "typed fuzzy date replaces the whole date");
+        g_free(mg);
+        mg = date_merge("1960-05-06", "195L");
+        ok(mg && !strcmp(mg, "1960-05-06"), "typed exact date replaces a fuzzy one");
+        g_free(mg);
     }
 
     printf("1..%d\n", tests);

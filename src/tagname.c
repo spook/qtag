@@ -1,6 +1,8 @@
 /* tagname.c: tag validation and case folding. */
 #include "tagname.h"
 
+#include "fuzzydate.h"
+
 #include <glib.h>
 #include <string.h>
 
@@ -341,8 +343,14 @@ static char* date_canon(const char* raw) {
     return out;
 }
 
-/* Tidy a typed date: YYYY, YYYY-MM, YYYY-MM-DD, optionally THH:MM[:SS]. */
+/* Tidy a typed date: an approximate date, decade or range (see fuzzydate.h), else an exact one. */
 char* date_normalize(const char* raw) {
+    char* f = fuzzy_normalize(raw);
+    return f ? f : date_normalize_exact(raw);
+}
+
+/* Tidy a typed exact date: YYYY, YYYY-MM, YYYY-MM-DD, optionally THH:MM[:SS]. */
+char* date_normalize_exact(const char* raw) {
     char* t = date_canon(raw);
     if (!t)
         return NULL;
@@ -462,6 +470,9 @@ done:
 
 /* Typed parts replace the date's parts; the parts not typed stay. See tagname.h. */
 char* date_merge(const char* typed, const char* current) {
+    char* fz = fuzzy_normalize(typed); /* approximate, decade or range: replaces the whole date */
+    if (fz)
+        return fz;
     DateParts t;
     DateParts c;
     if (!date_parts(typed, &t))
