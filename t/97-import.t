@@ -59,6 +59,11 @@ close $x;
 $out = `./qtag --import=$in/sub/dated.jpg $lib 2>&1`;
 like( $out, qr{-> 2021/0304/20210304-dated-2\.jpg}, 'a name in use gets -2' );
 
+# no extension: the contents say it is a JPEG, so it is brought in as one, filed by its date
+photo( "$in/sub/noext", '2022-02-03' );
+$out = `./qtag --import=$in/sub/noext $lib 2>&1`;
+like( $out, qr{-> 2022/0203/20220203-noext\.jpg}, 'no extension: sniffed as a JPEG, named by the pattern' );
+
 # move
 $out = `./qtag --import=$in --move $lib 2>&1`;
 is( $? >> 8, 0, 'move succeeds' ) or diag $out;

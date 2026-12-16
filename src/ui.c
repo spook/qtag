@@ -16,6 +16,7 @@
 #include "fix.h"
 #include "import.h"
 #include "index.h"
+#include "jpeg.h"
 #include "layout.h"
 #include "lowprio.h"
 #include "media.h"
@@ -64,6 +65,8 @@ typedef struct Job {
     int        rate;    /* rating job: the xmp:Rating to write (0 removes it) */
     int        dir;     /* rotate job: +1 right, -1 left */
     char*      typed;   /* date job: the date as typed; its parts replace the photos' (date_merge) */
+    GPtrArray* dates;   /* date job (instead of typed): each photo's own new date, for photos that have none */
+    int        force;   /* with dates: written even over a date the photo has */
     gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
     char*      first_err;
     long       total;
@@ -146,8 +149,11 @@ typedef struct {
     GtkWidget*     tools_sum;
     GtkWidget*     tools_fix;
     GtkWidget*     tools_conv;
+    GtkWidget*     tools_tv; /* the Tools list */
     GtkWidget*     comment_view;
     GtkWidget*     lbl_taken;
+    GtkWidget*     lbl_px;    /* Pixel Size of the photo shown */
+    GtkWidget*     lbl_fsize; /* and its File Size */
     GtkWidget*     btn_path;
     GtkWidget*     panel;
     GtkWidget*     stack;
@@ -196,7 +202,7 @@ typedef struct {
     gboolean    date_sort; /* the user wants the grid by date */
     gboolean    sort_desc; /* ... newest first */
     gboolean    lay_desc;
-    GHashTable* info;      /* path -> Info, filled by the index scan */
+    GHashTable* info; /* path -> Info, filled by the index scan */
     GMutex      info_lock;
     gboolean    index_applied; /* the grid has been regrouped / refiltered after the scan */
 
@@ -340,6 +346,7 @@ static void     update_info_label(void);
 static void     update_name_label(void);
 static gboolean set_mode(void);
 static void     tagcache_drop(long idx);
+static long     sticky_section(double val, double* ypos);
 static void     tagcache_clear(void);
 static void     update_name_label(void);
 static void     load_meta(long idx);
@@ -356,6 +363,53 @@ static void status(const char* fmt, ...) {
     va_end(ap);
     gtk_label_set_text(GTK_LABEL(A.lbl_status), s);
     gtk_widget_set_tooltip_text(A.lbl_status, s); /* the whole message when the bar cuts it short */
+    g_free(s);
+}
+
+/* A timer ran out: close the pop-up error. */
+static gboolean toast_expire(gpointer w) {
+    gtk_widget_destroy(GTK_WIDGET(w));
+    return G_SOURCE_REMOVE;
+}
+
+/* The pop-up was destroyed (by the timer or by a click): its timer is no longer needed. */
+static void toast_gone(GtkWidget* w, gpointer id) {
+    g_source_remove(GPOINTER_TO_UINT(id));
+}
+
+/* A click on the pop-up error closes it early. */
+static gboolean toast_click(GtkWidget* w, GdkEventButton* ev, gpointer d) {
+    gtk_widget_destroy(w);
+    return TRUE;
+}
+
+/* An error too important for the status bar alone: a small pop-up over the window that goes away by itself after a
+ * few seconds (or on a click), and also goes to the status bar. */
+static void toast_error(const char* fmt, ...) G_GNUC_PRINTF(1, 2);
+static void toast_error(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char* s = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    status("%s", s);
+    GtkWidget* w = gtk_window_new(GTK_WINDOW_POPUP);
+    gtk_window_set_transient_for(GTK_WINDOW(w), GTK_WINDOW(A.win));
+    gtk_window_set_position(GTK_WINDOW(w), GTK_WIN_POS_CENTER_ON_PARENT);
+    gtk_widget_add_events(w, GDK_BUTTON_PRESS_MASK);
+    GtkWidget* l = gtk_label_new(s);
+    gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(l), 60);
+    gtk_widget_set_margin_start(l, 24);
+    gtk_widget_set_margin_end(l, 24);
+    gtk_widget_set_margin_top(l, 16);
+    gtk_widget_set_margin_bottom(l, 16);
+    GtkWidget* f = gtk_frame_new(NULL);
+    gtk_container_add(GTK_CONTAINER(f), l);
+    gtk_container_add(GTK_CONTAINER(w), f);
+    guint id = g_timeout_add_seconds(5, toast_expire, w);
+    g_signal_connect(w, "destroy", G_CALLBACK(toast_gone), GUINT_TO_POINTER(id));
+    g_signal_connect(w, "button-press-event", G_CALLBACK(toast_click), NULL);
+    gtk_widget_show_all(w);
     g_free(s);
 }
 
@@ -2411,7 +2465,59 @@ static void on_date_activate(GtkEntry* e, gpointer d) {
 }
 
 /* Photo idx's position text; in the grid also how many are selected. */
+/* "NNN.N kB": decimal units (kB, MB, GB). g_free. */
+static char* size_text(long long b) {
+    if (b < 1000)
+        return g_strdup_printf("%lld bytes", b);
+    static const char* const u[] = {"kB", "MB", "GB", "TB"};
+    double                   v   = b / 1000.0;
+    int                      i   = 0;
+    while (v >= 1000 && i < 3) {
+        v /= 1000;
+        i++;
+    }
+    return g_strdup_printf("%.1f %s", v, u[i]);
+}
+
+/* The Pixel Size (a video's Resolution) and File Size of the photo shown; dimmed and empty with no photo or several
+ * selected. */
+static void file_info_update(void) {
+    if (!A.lbl_px)
+        return;
+    gboolean one   = A.pl->n && A.cur >= 0 && A.cur < (long)A.pl->n && !set_mode() && !(A.grid_mode && A.sel_n == 0);
+    char*    px    = NULL;
+    char*    fs    = NULL;
+    gboolean video = FALSE;
+    if (one) {
+        const char* path = A.pl->paths[A.cur];
+        int         w    = 0;
+        int         h    = 0;
+        MediaKind   k    = media_kind(path);
+        video            = k == MEDIA_VIDEO;
+        if (k == MEDIA_JPEG    ? jpeg_size(path, &w, &h)
+            : k == MEDIA_IMAGE ? gdk_pixbuf_get_file_info(path, &w, &h) != NULL
+                               : video && media_video_size(path, &w, &h))
+            px = g_strdup_printf("%d \u00D7 %d", w, h);
+        else if (!A.grid_mode && A.ow > 0 && A.oh > 0) /* a video or raw on the canvas: the size it has there */
+            px = g_strdup_printf("%d \u00D7 %d", A.ow, A.oh);
+        struct stat st;
+        if (stat(path, &st) == 0)
+            fs = size_text((long long)st.st_size);
+    }
+    char* a = g_strdup_printf("%s: %s", video ? "Resolution" : "Pixel Size", px ? px : "");
+    char* b = g_strdup_printf("File Size: %s", fs ? fs : "");
+    gtk_label_set_text(GTK_LABEL(A.lbl_px), a);
+    gtk_label_set_text(GTK_LABEL(A.lbl_fsize), b);
+    gtk_widget_set_sensitive(A.lbl_px, one);
+    gtk_widget_set_sensitive(A.lbl_fsize, one);
+    g_free(a);
+    g_free(b);
+    g_free(px);
+    g_free(fs);
+}
+
 static void update_info_label(void) {
+    file_info_update();
     if (!A.pl->n) {
         gtk_label_set_text(GTK_LABEL(A.lbl_info), "0 / 0");
         if (A.btn_prev) {
@@ -2767,6 +2873,7 @@ typedef struct {
     char*     stamp;  /* change time when read */
     char*     date;   /* the date used ("" none) */
     int       rating; /* xmp:Rating, 0 when none */
+    char*     type;   /* what its contents are, as an extension ("-" none known) */
 } Info;
 
 /* Free an Info. */
@@ -2778,6 +2885,7 @@ static void info_free(gpointer p) {
     g_strfreev(in->ftags);
     g_free(in->stamp);
     g_free(in->date);
+    g_free(in->type);
     g_free(in);
 }
 
@@ -2822,6 +2930,7 @@ static Info* info_read(const char* path, GPtrArray* norm) {
                          have_st ? (gint64)st.st_size : -1,
                          have_st ? media_stamp(path, &st) : g_strdup(""),
                          rating);
+    in->type = g_strdup(media_type(path));
     g_ptr_array_free(t, TRUE);
     g_free(date);
     g_free(taken);
@@ -2852,7 +2961,10 @@ static Info* info_from_index(const char* path, GPtrArray* norm) {
         if (norm)
             g_ptr_array_add(norm, g_strdup(*t));
     }
-    return info_make(nt, r->date, r->size, sp, r->rating);
+    Info* in = info_make(nt, r->date, r->size, sp, r->rating);
+    /* a line from before the type column, or one qtag did not know (a newer qtag may): look again */
+    in->type = g_strdup(r->type && *r->type && strcmp(r->type, "-") ? r->type : media_type(path));
+    return in;
 }
 
 /* Remember what we know about path (takes in). */
@@ -3116,8 +3228,8 @@ static void lay_ensure(void) {
     gboolean dated = A.date_sort && g_atomic_int_get(&A.scan_done);
     if (A.filt_dirty)
         filter_compute();
-    if (A.lay_ok && A.lay_cols == cols && A.lay_ch == ch && A.lay_n == (long)A.pl->n && A.lay_dated == dated && A.lay_desc == A.sort_desc &&
-        A.lay_fgen == A.filt_gen)
+    if (A.lay_ok && A.lay_cols == cols && A.lay_ch == ch && A.lay_n == (long)A.pl->n && A.lay_dated == dated &&
+        A.lay_desc == A.sort_desc && A.lay_fgen == A.filt_gen)
         return;
     long long* dk = NULL;
     if (dated) {
@@ -3225,8 +3337,8 @@ static void grid_ensure_visible(long idx) {
         return;
     long   r  = A.L.row[A.L.pos[idx]];
     double y0 = (double)A.L.ry[r];
-    if (r == 0 ? A.L.nsec > 0 : A.L.ry[r] - A.L.ry[r - 1] > ch)
-        y0 -= DIVH; /* first row under a divider: show the divider too */
+    if (A.L.nsec > 0)
+        y0 -= DIVH; /* the pinned heading covers the top strip; the first row under a divider shows it too */
     if (y0 < v)
         gtk_adjustment_set_value(A.gadj, y0);
     else if (A.L.ry[r] + ch > v + page)
@@ -3263,6 +3375,9 @@ static long grid_hit(double x, double y) {
     if (fx < 0 || fy < 0)
         return -1;
     lay_ensure();
+    double sy;
+    if (sticky_section(gtk_adjustment_get_value(A.gadj), &sy) >= 0 && y < sy + DIVH)
+        return -1; /* the pinned heading is over this spot */
     long col = (long)(fx / cw);
     long row = layout_row_at(&A.L, ch, fy);
     if (col >= cols || row < 0 || col >= A.L.rcount[row])
@@ -3299,6 +3414,44 @@ static char* section_label(long long day, long count) {
     return r;
 }
 
+/* Draw the heading of section k (date, photo count and the grey line) with its top at y. */
+static void draw_divider_at(cairo_t* cr, PangoLayout* lay, long k, double y, int vw, int pad) {
+    char* t = section_label(A.L.sec[k].day, A.L.sec[k].count);
+    pango_layout_set_text(lay, t, -1);
+    g_free(t);
+    int tw;
+    int th;
+    pango_layout_get_pixel_size(lay, &tw, &th);
+    double ty = y + (DIVH - GGAP - th) / 2.0 + 4;
+    cairo_set_source_rgb(cr, 0.88, 0.88, 0.9);
+    cairo_move_to(cr, pad + GGAP / 2.0, ty);
+    pango_cairo_show_layout(cr, lay);
+    cairo_set_source_rgb(cr, 0.4, 0.4, 0.44);
+    cairo_set_line_width(cr, 1);
+    double ly = ty + th / 2.0 + 0.5;
+    cairo_move_to(cr, pad + GGAP / 2.0 + tw + 10, ly);
+    cairo_line_to(cr, vw - pad - GGAP / 2.0, ly);
+    cairo_stroke(cr);
+}
+
+/* The section whose heading has scrolled off the top and so stays pinned there, or -1 (also in file order). *ypos is
+ * where its heading's top goes: 0, or higher while the next section's heading pushes it up and out. */
+static long sticky_section(double val, double* ypos) {
+    long k = -1;
+    for (long i = 0; i < A.L.nsec; i++)
+        if (A.L.sec[i].y + GGAP / 2.0 - val < 0)
+            k = i;
+    if (k < 0)
+        return -1;
+    *ypos = 0;
+    if (k + 1 < A.L.nsec) {
+        double ny = A.L.sec[k + 1].y + GGAP / 2.0 - val;
+        if (ny < DIVH)
+            *ypos = ny - DIVH;
+    }
+    return k;
+}
+
 /* Draw the date divider lines in the visible part of the grid. */
 static void draw_dividers(cairo_t* cr, int vw, int vh, int cw) {
     if (!A.L.nsec)
@@ -3316,23 +3469,29 @@ static void draw_dividers(cairo_t* cr, int vw, int vh, int cw) {
         double y = A.L.sec[k].y - val + GGAP / 2.0;
         if (y > vh || y + DIVH < 0)
             continue;
-        char* t = section_label(A.L.sec[k].day, A.L.sec[k].count);
-        pango_layout_set_text(lay, t, -1);
-        g_free(t);
-        int tw;
-        int th;
-        pango_layout_get_pixel_size(lay, &tw, &th);
-        double ty = y + (DIVH - GGAP - th) / 2.0 + 4;
-        cairo_set_source_rgb(cr, 0.88, 0.88, 0.9);
-        cairo_move_to(cr, pad + GGAP / 2.0, ty);
-        pango_cairo_show_layout(cr, lay);
-        cairo_set_source_rgb(cr, 0.4, 0.4, 0.44);
-        cairo_set_line_width(cr, 1);
-        double ly = ty + th / 2.0 + 0.5;
-        cairo_move_to(cr, pad + GGAP / 2.0 + tw + 10, ly);
-        cairo_line_to(cr, vw - pad - GGAP / 2.0, ly);
-        cairo_stroke(cr);
+        draw_divider_at(cr, lay, k, y, vw, pad);
     }
+    g_object_unref(lay);
+}
+
+/* The heading of the section being scrolled through, pinned over the top of the grid (on an opaque band, so the
+ * thumbnails slide under it). */
+static void draw_sticky_divider(cairo_t* cr, int vw, int cw) {
+    double ypos;
+    long   k = sticky_section(gtk_adjustment_get_value(A.gadj), &ypos);
+    if (k < 0)
+        return;
+    int pad = (vw - A.lay_cols * cw) / 2;
+    if (pad < 0)
+        pad = 0;
+    cairo_set_source_rgb(cr, 0.13, 0.13, 0.14);
+    cairo_rectangle(cr, 0, ypos, vw, DIVH);
+    cairo_fill(cr);
+    PangoLayout*          lay = pango_cairo_create_layout(cr);
+    PangoFontDescription* fd  = pango_font_description_from_string("Sans Bold 10");
+    pango_layout_set_font_description(lay, fd);
+    pango_font_description_free(fd);
+    draw_divider_at(cr, lay, k, ypos, vw, pad);
     g_object_unref(lay);
 }
 
@@ -3451,6 +3610,7 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
     }
     if (lay)
         g_object_unref(lay);
+    draw_sticky_divider(cr, vw, cw);
     return TRUE;
 }
 
@@ -3682,7 +3842,9 @@ static void set_sort(gboolean dated, gboolean desc) {
     if (dated && !g_atomic_int_get(&A.scan_done))
         status("the grid groups by date when indexing finishes");
     else
-        status(!dated ? "grid in file name order" : desc ? "grid by photo date, newest first" : "grid by photo date, oldest first");
+        status(!dated ? "grid in file name order"
+               : desc ? "grid by photo date, newest first"
+                      : "grid by photo date, oldest first");
 }
 
 /* Next order: date up, date down, filename. */
@@ -5431,6 +5593,7 @@ static IndexRow* row_of(const char* rel, const Info* in) {
     r->stamp    = g_strdup(in->stamp);
     r->date     = g_strdup(in->date);
     r->rating   = in->rating;
+    r->type     = g_strdup(in->type ? in->type : "");
     r->tags     = g_strdupv(in->tags);
     return r;
 }
@@ -5443,6 +5606,7 @@ static IndexRow* row_copy(const IndexRow* s) {
     r->stamp    = g_strdup(s->stamp);
     r->date     = g_strdup(s->date);
     r->rating   = s->rating;
+    r->type     = g_strdup(s->type ? s->type : "");
     r->tags     = g_strdupv(s->tags);
     return r;
 }
@@ -5778,9 +5942,12 @@ static void import_finish(Job* j) {
         if (A.grid_mode)
             grid_adjust();
         if (first >= 0) {
-            focus_photo(first);
-            if (A.grid_mode)
+            if (A.grid_mode) {
+                focus_photo(first);
                 grid_ensure_visible(first);
+            }
+            else
+                show_photo(first); /* the single view moves to the first of the new photos */
         }
         selection_changed();
         update_name_label();
@@ -5790,16 +5957,11 @@ static void import_finish(Job* j) {
     }
     g_ptr_array_free(added, TRUE);
     if (j->failed) {
-        status("%d %s, %d FAILED: %s", j->changed, j->move ? "moved in" : "copied in", j->failed, j->first_err);
-        GtkWidget* m = gtk_message_dialog_new(GTK_WINDOW(A.win),
-                                              GTK_DIALOG_MODAL,
-                                              GTK_MESSAGE_WARNING,
-                                              GTK_BUTTONS_CLOSE,
-                                              "%d photo(s) could not be brought in.",
-                                              j->failed);
-        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(m), "%s", j->first_err);
-        gtk_dialog_run(GTK_DIALOG(m));
-        gtk_widget_destroy(m);
+        toast_error("%d photo(s) could not be brought in (%d %s): %s",
+                    j->failed,
+                    j->changed,
+                    j->move ? "moved in" : "copied in",
+                    j->first_err);
     }
     else
         status("%d %s, now selected", j->changed, j->move ? "moved in" : "copied in");
@@ -5829,8 +5991,10 @@ static void import_queue(GPtrArray* srcs, gboolean move) {
     photolist_free(&pl);
     g_hash_table_destroy(cl);
     if (!f->len) {
-        status(du ? "nothing to bring in: %ld already there" : "nothing to bring in: no photos among those dropped",
-               du);
+        if (du)
+            status("nothing to bring in: %ld already there", du);
+        else
+            toast_error("Nothing was brought in: none of the dropped files is a photo or video qtag can read.");
         g_ptr_array_free(f, TRUE);
         g_ptr_array_free(t, TRUE);
         return;
@@ -5926,6 +6090,15 @@ static void drop_target(GtkWidget* w) {
 }
 
 /* The photo's date as indexed (g_free; NULL if none). */
+/* What path's contents are, as the index scan found (g_free; NULL when not known yet). Any thread. */
+static char* info_type(const char* path) {
+    g_mutex_lock(&A.info_lock);
+    Info* in = g_hash_table_lookup(A.info, path);
+    char* t  = in && in->type ? g_strdup(in->type) : NULL;
+    g_mutex_unlock(&A.info_lock);
+    return t;
+}
+
 static char* info_date(const char* path) {
     g_mutex_lock(&A.info_lock);
     Info* in = g_hash_table_lookup(A.info, path);
@@ -6005,7 +6178,64 @@ static void sync_boxes_init(void) {
 }
 
 /* Tools dialog columns. */
-enum { TC_TICK, TC_CAN, TC_KIND, TC_FROM, TC_TO, TC_WHY, TC_CONV, TC_N };
+enum {
+    TC_TICK,
+    TC_CAN,
+    TC_KIND,
+    TC_FROM,
+    TC_TO,
+    TC_WHY,
+    TC_CONV,
+    TC_DATE,
+    TC_STATE,  /* a date conflict's choice: -1 not a conflict, 0 leave it, 1 the photo's date, 2 the name's */
+    TC_INCON,  /* the tick shows a dash (the name's date) */
+    TC_TAGTO,  /* a conflict's new name with the photo's date */
+    TC_NAMETO, /* with the name's date ("": it stays) */
+    TC_NAMEDATE /* the name's date ("": cannot be used) */,
+    TC_N
+};
+
+/* A date conflict's row shown as choice st (0 leave it, 1 use the photo's date, 2 use the name's). */
+static void tools_conflict_set(GtkTreeIter* it, int st) {
+    char* from;
+    char* tagto;
+    char* nameto;
+    char* nd;
+    gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store),
+                       it,
+                       TC_FROM,
+                       &from,
+                       TC_TAGTO,
+                       &tagto,
+                       TC_NAMETO,
+                       &nameto,
+                       TC_NAMEDATE,
+                       &nd,
+                       -1);
+    if (st == 2 && !*nd)
+        st = 0;
+    gtk_list_store_set(A.tools_store,
+                       it,
+                       TC_STATE,
+                       st,
+                       TC_TICK,
+                       st > 0,
+                       TC_INCON,
+                       st == 2,
+                       TC_KIND,
+                       st == 1   ? "use tag date"
+                       : st == 2 ? "use name date"
+                                 : "date conflict",
+                       TC_TO,
+                       st == 1   ? tagto
+                       : st == 2 ? (*nameto ? nameto : from)
+                                 : "",
+                       -1);
+    g_free(from);
+    g_free(tagto);
+    g_free(nameto);
+    g_free(nd);
+}
 
 /* How many rows are ticked. */
 static int tools_ticked(void) {
@@ -6035,14 +6265,202 @@ static void on_tools_tick(GtkCellRendererToggle* r, char* path, gpointer d) {
         return;
     gboolean t;
     gboolean can;
-    gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store), &it, TC_TICK, &t, TC_CAN, &can, -1);
-    if (can)
+    int      st;
+    gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store), &it, TC_TICK, &t, TC_CAN, &can, TC_STATE, &st, -1);
+    if (st >= 0) /* a date conflict: leave it, use the photo's date, use the name's, round again */
+        tools_conflict_set(&it, (st + 1) % 3);
+    else if (can)
         gtk_list_store_set(A.tools_store, &it, TC_TICK, !t, -1);
     tools_fix_label();
 }
 
-/* Check every photo against the pattern; list the ones that are not where it says. */
+/* A Check running in the background: what it reads, how far it is, and what it found. */
+typedef struct {
+    GPtrArray* paths; /* the photos, relative to root (copies: the list may change meanwhile) */
+    char*      root;
+    gboolean   conv;
+    gint       pos;  /* photos done (atomic) */
+    gint       stop; /* asked to stop (atomic) */
+    GPtrArray* rows[PF_N];
+    long       cnt[PF_N];
+} ToolsScan;
+
+static ToolsScan* tools_scan; /* the Check running, if any */
+static guint      tools_tick; /* its progress timer */
+
+static void tools_scan_free(ToolsScan* ts) {
+    g_ptr_array_free(ts->paths, TRUE);
+    g_free(ts->root);
+    for (int r = 0; r < PF_N; r++)
+        if (ts->rows[r])
+            g_ptr_array_free(ts->rows[r], TRUE);
+    g_free(ts);
+}
+
+/* Show the Check's progress in the summary line. */
+static gboolean tools_progress(gpointer d) {
+    if (!tools_scan || !A.tools_sum) {
+        tools_tick = 0;
+        return G_SOURCE_REMOVE;
+    }
+    char* t = g_strdup_printf("Checking: %d of %u photos read (Stop to give up)…",
+                              g_atomic_int_get(&tools_scan->pos),
+                              tools_scan->paths->len);
+    gtk_label_set_text(GTK_LABEL(A.tools_sum), t);
+    g_free(t);
+    return G_SOURCE_CONTINUE;
+}
+
+/* The Check is over: list what it found (unless it was stopped, or the window is gone). */
+static gboolean tools_check_done(gpointer d) {
+    ToolsScan* ts = d;
+    if (tools_scan != ts || !A.tools_dlg) { /* its window was closed */
+        tools_scan_free(ts);
+        return G_SOURCE_REMOVE;
+    }
+    tools_scan = NULL;
+    if (tools_tick) {
+        g_source_remove(tools_tick);
+        tools_tick = 0;
+    }
+    gtk_button_set_label(GTK_BUTTON(gtk_dialog_get_widget_for_response(GTK_DIALOG(A.tools_dlg), 1)), "Check");
+    if (g_atomic_int_get(&ts->stop)) {
+        gtk_label_set_text(GTK_LABEL(A.tools_sum), "Stopped. Press Check to start again.");
+        tools_scan_free(ts);
+        return G_SOURCE_REMOVE;
+    }
+    gboolean    conv = ts->conv;
+    GPtrArray** rows = ts->rows;
+    long*       cnt  = ts->cnt;
+    /* list order: fix, convert, date from the path, conflict, taken, not in the pattern, animated kept */
+    static const int         order[] = {PF_FIX, PF_CONVERT, PF_DATE, PF_CONFLICT, PF_TAKEN, PF_UNKNOWN, PF_KEPT};
+    static const char* const kname[PF_N] =
+        {"", "fix", "convert", "date conflict", "name taken", "not in pattern", "", "animated, kept", "set date"};
+    g_object_ref(A.tools_store); /* filled while off the view: far quicker for a long list */
+    gtk_tree_view_set_model(GTK_TREE_VIEW(A.tools_tv), NULL);
+    for (guint o = 0; o < G_N_ELEMENTS(order); o++) {
+        int r = order[o];
+        for (guint i = 0; i + 5 < rows[r]->len; i += 6) {
+            const char* rel = rows[r]->pdata[i];
+            const char* dot = strrchr(rel, '.');
+            gboolean    cv =
+                conv && media_kind(rel) == MEDIA_IMAGE && !naming_format_allowed(A.naming, dot ? dot + 1 : "");
+            GtkTreeIter it;
+            gtk_list_store_append(A.tools_store, &it);
+            gtk_list_store_set(A.tools_store,
+                               &it,
+                               TC_TICK,
+                               r == PF_FIX || r == PF_CONVERT || r == PF_DATE,
+                               TC_CAN,
+                               r == PF_FIX || r == PF_CONVERT || r == PF_DATE || r == PF_CONFLICT,
+                               TC_KIND,
+                               kname[r],
+                               TC_FROM,
+                               rel,
+                               TC_TO,
+                               rows[r]->pdata[i + 1],
+                               TC_WHY,
+                               rows[r]->pdata[i + 2],
+                               TC_CONV,
+                               cv && r != PF_KEPT,
+                               TC_DATE,
+                               rows[r]->pdata[i + 3],
+                               TC_STATE,
+                               r == PF_CONFLICT ? 0 : -1,
+                               TC_INCON,
+                               FALSE,
+                               TC_TAGTO,
+                               rows[r]->pdata[i + 1],
+                               TC_NAMETO,
+                               rows[r]->pdata[i + 4],
+                               TC_NAMEDATE,
+                               rows[r]->pdata[i + 5],
+                               -1);
+            if (r == PF_CONFLICT)
+                tools_conflict_set(&it, 0);
+            for (int k = 0; k < 6; k++)
+                g_free(rows[r]->pdata[i + k]);
+        }
+    }
+    GString* t = g_string_new(NULL);
+    g_string_printf(t,
+                    "%zu photos: %ld fine, %ld to fix, %ld to date from their paths, ",
+                    (size_t)ts->paths->len,
+                    cnt[PF_OK],
+                    cnt[PF_FIX],
+                    cnt[PF_DATE]);
+    if (conv)
+        g_string_append_printf(t, "%ld to convert, %ld animated kept, ", cnt[PF_CONVERT], cnt[PF_KEPT]);
+    g_string_append_printf(
+        t,
+        "%ld date conflicts (click the box: use the tag's date, then the name's; right-click for many), "
+        "%ld names taken, %ld not in the pattern",
+        cnt[PF_CONFLICT],
+        cnt[PF_TAKEN],
+        cnt[PF_UNKNOWN]);
+    if (cnt[PF_LEFT])
+        g_string_append_printf(t, ", %ld left alone", cnt[PF_LEFT]);
+    g_string_append_c(t, '.');
+    gtk_label_set_text(GTK_LABEL(A.tools_sum), t->str);
+    g_string_free(t, TRUE);
+    gtk_tree_view_set_model(GTK_TREE_VIEW(A.tools_tv), GTK_TREE_MODEL(A.tools_store));
+    g_object_unref(A.tools_store);
+    tools_scan_free(ts);
+    tools_fix_label();
+    return G_SOURCE_REMOVE;
+}
+
+/* The Check itself, off the window's thread: it reads the start of every photo. */
+static gpointer tools_check_thread(gpointer d) {
+    ToolsScan*  ts      = d;
+    GHashTable* claimed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (int r = 0; r < PF_N; r++)
+        ts->rows[r] = g_ptr_array_new();
+    for (guint i = 0; i < ts->paths->len && !g_atomic_int_get(&ts->stop); i++) {
+        const char* rel  = ts->paths->pdata[i];
+        char*       path = g_build_filename(ts->root, rel, NULL);
+        char*       date = info_date(path);
+        char*       to   = NULL;
+        char*       why  = NULL;
+        char*       sd   = NULL;
+        char*       ty   = info_type(path);
+        PfKind      k    = pathfix_plan(A.naming, ts->root, rel, date, ts->conv, claimed, &to, &why, &sd, ty);
+        ts->cnt[k]++;
+        if (k != PF_OK && k != PF_LEFT) {
+            char* nto = NULL;
+            char* nd  = NULL;
+            if (k == PF_CONFLICT)
+                pathfix_name_date(A.naming, ts->root, rel, ts->conv, NULL, &nto, &nd, ty);
+            g_ptr_array_add(ts->rows[k], g_strdup(rel));
+            g_ptr_array_add(ts->rows[k], to ? to : g_strdup(""));
+            g_ptr_array_add(ts->rows[k], why ? why : g_strdup(""));
+            g_ptr_array_add(ts->rows[k], sd ? sd : g_strdup(""));
+            g_ptr_array_add(ts->rows[k], nto ? nto : g_strdup(""));
+            g_ptr_array_add(ts->rows[k], nd ? nd : g_strdup(""));
+            to  = NULL;
+            why = NULL;
+            sd  = NULL;
+        }
+        g_free(to);
+        g_free(why);
+        g_free(sd);
+        g_free(date);
+        g_free(ty);
+        g_free(path);
+        g_atomic_int_inc(&ts->pos);
+    }
+    g_hash_table_destroy(claimed);
+    g_idle_add(tools_check_done, ts);
+    return NULL;
+}
+
+/* Check every photo against the pattern, in the background; list the ones that are not where it says. Pressed
+ * while a Check runs, it stops it. */
 static void tools_check(void) {
+    if (tools_scan) {
+        g_atomic_int_set(&tools_scan->stop, 1);
+        return;
+    }
     gtk_list_store_clear(A.tools_store);
     gtk_widget_set_sensitive(A.tools_fix, FALSE);
     if (!g_atomic_int_get(&A.scan_done)) {
@@ -6054,83 +6472,17 @@ static void tools_check(void) {
         return;
     }
     flush();
-    gboolean conv = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(A.tools_conv));
-    /* list order: fix, convert, conflict, taken, not in the pattern, animated kept */
-    static const int         order[] = {PF_FIX, PF_CONVERT, PF_CONFLICT, PF_TAKEN, PF_UNKNOWN, PF_KEPT};
-    static const char* const kname[PF_N] =
-        {"", "fix", "convert", "date conflict", "name taken", "not in pattern", "", "animated, kept"};
-    GHashTable* claimed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    GPtrArray*  rows[PF_N];
-    long        cnt[PF_N] = {0};
-    for (int r = 0; r < PF_N; r++)
-        rows[r] = g_ptr_array_new();
-    for (size_t i = 0; i < A.pl->n; i++) {
-        const char* path = A.pl->paths[i];
-        const char* rel  = relpath(path);
-        char*       date = info_date(path);
-        char*       to   = NULL;
-        char*       why  = NULL;
-        PfKind      k    = pathfix_plan(A.naming, A.root, rel, date, conv, claimed, &to, &why);
-        cnt[k]++;
-        if (k != PF_OK && k != PF_LEFT) {
-            g_ptr_array_add(rows[k], g_strdup(rel));
-            g_ptr_array_add(rows[k], to ? to : g_strdup(""));
-            g_ptr_array_add(rows[k], why ? why : g_strdup(""));
-            to  = NULL;
-            why = NULL;
-        }
-        g_free(to);
-        g_free(why);
-        g_free(date);
-    }
-    for (guint o = 0; o < G_N_ELEMENTS(order); o++) {
-        int r = order[o];
-        for (guint i = 0; i + 2 < rows[r]->len; i += 3) {
-            const char* rel = rows[r]->pdata[i];
-            const char* dot = strrchr(rel, '.');
-            gboolean    cv =
-                conv && media_kind(rel) == MEDIA_IMAGE && !naming_format_allowed(A.naming, dot ? dot + 1 : "");
-            GtkTreeIter it;
-            gtk_list_store_append(A.tools_store, &it);
-            gtk_list_store_set(A.tools_store,
-                               &it,
-                               TC_TICK,
-                               r == PF_FIX || r == PF_CONVERT,
-                               TC_CAN,
-                               r == PF_FIX || r == PF_CONVERT || r == PF_CONFLICT,
-                               TC_KIND,
-                               kname[r],
-                               TC_FROM,
-                               rel,
-                               TC_TO,
-                               rows[r]->pdata[i + 1],
-                               TC_WHY,
-                               rows[r]->pdata[i + 2],
-                               TC_CONV,
-                               cv && r != PF_KEPT,
-                               -1);
-            for (int k = 0; k < 3; k++)
-                g_free(rows[r]->pdata[i + k]);
-        }
-    }
-    GString* t = g_string_new(NULL);
-    g_string_printf(t, "%zu photos: %ld fine, %ld to fix, ", A.pl->n, cnt[PF_OK], cnt[PF_FIX]);
-    if (conv)
-        g_string_append_printf(t, "%ld to convert, %ld animated kept, ", cnt[PF_CONVERT], cnt[PF_KEPT]);
-    g_string_append_printf(t,
-                           "%ld date conflicts (tick to fix them anyway), %ld names taken, %ld not in the pattern",
-                           cnt[PF_CONFLICT],
-                           cnt[PF_TAKEN],
-                           cnt[PF_UNKNOWN]);
-    if (cnt[PF_LEFT])
-        g_string_append_printf(t, ", %ld left alone", cnt[PF_LEFT]);
-    g_string_append_c(t, '.');
-    gtk_label_set_text(GTK_LABEL(A.tools_sum), t->str);
-    g_string_free(t, TRUE);
-    for (int r = 0; r < PF_N; r++)
-        g_ptr_array_free(rows[r], TRUE);
-    g_hash_table_destroy(claimed);
-    tools_fix_label();
+    ToolsScan* ts = g_new0(ToolsScan, 1);
+    ts->conv      = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(A.tools_conv));
+    ts->root      = g_strdup(A.root);
+    ts->paths     = g_ptr_array_new_full((guint)A.pl->n, g_free);
+    for (size_t i = 0; i < A.pl->n; i++)
+        g_ptr_array_add(ts->paths, g_strdup(relpath(A.pl->paths[i])));
+    tools_scan = ts;
+    gtk_button_set_label(GTK_BUTTON(gtk_dialog_get_widget_for_response(GTK_DIALOG(A.tools_dlg), 1)), "Stop");
+    tools_progress(NULL);
+    tools_tick = g_timeout_add(250, tools_progress, NULL);
+    g_thread_unref(g_thread_new("check", tools_check_thread, ts));
 }
 
 /* Fix the ticked rows: queue one move job. */
@@ -6144,14 +6496,15 @@ static void tools_fix_run(void) {
                                           GTK_DIALOG_MODAL,
                                           GTK_MESSAGE_QUESTION,
                                           GTK_BUTTONS_NONE,
-                                          "Rename or move %d photos?",
+                                          "Fix %d photos?",
                                           n);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(q),
                                              "Each goes to the name and folder shown, with its sidecar. Folders are "
-                                             "made as needed, and folders left empty are removed. qtag has no undo "
-                                             "for this.");
+                                             "made as needed, and folders left empty are removed. A photo with no "
+                                             "date of its own, or a date conflict set to use its name's date, gets "
+                                             "the date its path shows, in its Date field. qtag has no undo for this.");
     gtk_dialog_add_button(GTK_DIALOG(q), "Cancel", GTK_RESPONSE_CANCEL);
-    gtk_dialog_add_button(GTK_DIALOG(q), "Rename and move", GTK_RESPONSE_OK);
+    gtk_dialog_add_button(GTK_DIALOG(q), "Fix", GTK_RESPONSE_OK);
     gtk_dialog_set_default_response(GTK_DIALOG(q), GTK_RESPONSE_CANCEL);
     int resp = gtk_dialog_run(GTK_DIALOG(q));
     gtk_widget_destroy(q);
@@ -6161,6 +6514,10 @@ static void tools_fix_run(void) {
     GPtrArray*  f  = g_ptr_array_new_with_free_func(g_free);
     GPtrArray*  t  = g_ptr_array_new_with_free_func(g_free);
     GByteArray* cv = g_byte_array_new();
+    GPtrArray*  dp = g_ptr_array_new_with_free_func(g_free); /* photos to date, at the paths they will have */
+    GPtrArray*  dd = g_ptr_array_new_with_free_func(g_free); /* and their dates */
+    GPtrArray*  fp = g_ptr_array_new_with_free_func(g_free); /* conflicts taking the name's date, at their new paths */
+    GPtrArray*  fd = g_ptr_array_new_with_free_func(g_free); /* and those dates */
     GtkTreeIter it;
     gboolean    ok = gtk_tree_model_get_iter_first(GTK_TREE_MODEL(A.tools_store), &it);
     while (ok) {
@@ -6168,8 +6525,18 @@ static void tools_fix_run(void) {
         gboolean c;
         char*    from;
         char*    to;
+        char*    date;
+        char*    nameto;
+        char*    nd;
+        int      st;
         gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store),
                            &it,
+                           TC_STATE,
+                           &st,
+                           TC_NAMETO,
+                           &nameto,
+                           TC_NAMEDATE,
+                           &nd,
                            TC_TICK,
                            &tick,
                            TC_FROM,
@@ -6178,24 +6545,76 @@ static void tools_fix_run(void) {
                            &to,
                            TC_CONV,
                            &c,
+                           TC_DATE,
+                           &date,
                            -1);
+        if (st == 2) { /* the name's date wins: written into the photo, which moves if its name needs it */
+            g_free(to);
+            to = g_strdup(nameto);
+            g_ptr_array_add(fp, g_build_filename(A.root, *to ? to : from, NULL));
+            g_ptr_array_add(fd, g_strdup(nd));
+        }
         if (tick && *to) {
             guint8 b = c ? 1 : 0;
             g_ptr_array_add(f, g_build_filename(A.root, from, NULL));
             g_ptr_array_add(t, g_build_filename(A.root, to, NULL));
             g_byte_array_append(cv, &b, 1);
         }
+        if (tick && st < 0 && date && *date) { /* after any move, so at its new path */
+            g_ptr_array_add(dp, g_build_filename(A.root, *to ? to : from, NULL));
+            g_ptr_array_add(dd, g_strdup(date));
+        }
         g_free(from);
         g_free(to);
+        g_free(date);
+        g_free(nameto);
+        g_free(nd);
         ok = gtk_tree_model_iter_next(GTK_TREE_MODEL(A.tools_store), &it);
     }
     gtk_list_store_clear(A.tools_store);
-    char* s = g_strdup_printf("Queued: %u photos to rename or move (o shows the queue). Check again when it is done.",
-                              f->len);
+    char* s = g_strdup_printf(
+        "Queued: %u photos to rename or move, %u to date (o shows the queue). Check again when it is done.",
+        f->len,
+        dp->len + fp->len);
     gtk_label_set_text(GTK_LABEL(A.tools_sum), s);
     g_free(s);
     tools_fix_label();
-    queue_move(f, t, g_byte_array_free(cv, FALSE));
+    if (f->len)
+        queue_move(f, t, g_byte_array_free(cv, FALSE));
+    else {
+        g_ptr_array_free(f, TRUE);
+        g_ptr_array_free(t, TRUE);
+        g_byte_array_free(cv, TRUE);
+    }
+    if (dp->len) {
+        Job* j   = g_new0(Job, 1);
+        j->kind  = JOB_DATE;
+        j->paths = dp;
+        j->dates = dd;
+        j->total = dp->len;
+        j->ok    = g_malloc0(j->total + 1);
+        j->desc  = g_strdup_printf("set the date of %ld photos from their paths", j->total);
+        queue_add(j);
+    }
+    else {
+        g_ptr_array_free(dp, TRUE);
+        g_ptr_array_free(dd, TRUE);
+    }
+    if (fp->len) {
+        Job* j   = g_new0(Job, 1);
+        j->kind  = JOB_DATE;
+        j->paths = fp;
+        j->dates = fd;
+        j->force = 1;
+        j->total = fp->len;
+        j->ok    = g_malloc0(j->total + 1);
+        j->desc  = g_strdup_printf("set the date of %ld photos from their names", j->total);
+        queue_add(j);
+    }
+    else {
+        g_ptr_array_free(fp, TRUE);
+        g_ptr_array_free(fd, TRUE);
+    }
 }
 
 static void on_tools_response(GtkDialog* d, int resp, gpointer x) {
@@ -6204,10 +6623,75 @@ static void on_tools_response(GtkDialog* d, int resp, gpointer x) {
     else if (resp == 2)
         tools_fix_run();
     else {
+        if (tools_scan) { /* stopped; it frees itself when it ends */
+            g_atomic_int_set(&tools_scan->stop, 1);
+            tools_scan = NULL;
+        }
+        if (tools_tick) {
+            g_source_remove(tools_tick);
+            tools_tick = 0;
+        }
         gtk_widget_destroy(GTK_WIDGET(d));
         A.tools_dlg   = NULL;
         A.tools_store = NULL;
+        A.tools_tv    = NULL;
+        A.tools_sum   = NULL;
     }
+}
+
+/* Right-click menu: set the selected rows (0 untick, 1 tick: a conflict uses its tag's date, 2 a conflict uses its
+ * name's date; other rows are left as they are). */
+static void on_tools_menu(GtkMenuItem* mi, gpointer d) {
+    int          want = GPOINTER_TO_INT(d);
+    GtkTreeView* tv   = g_object_get_data(G_OBJECT(mi), "tv");
+    GList*       sel  = gtk_tree_selection_get_selected_rows(gtk_tree_view_get_selection(tv), NULL);
+    for (GList* l = sel; l; l = l->next) {
+        GtkTreeIter it;
+        if (!gtk_tree_model_get_iter(GTK_TREE_MODEL(A.tools_store), &it, l->data))
+            continue;
+        gboolean can;
+        int      st;
+        gtk_tree_model_get(GTK_TREE_MODEL(A.tools_store), &it, TC_CAN, &can, TC_STATE, &st, -1);
+        if (st >= 0)
+            tools_conflict_set(&it, want);
+        else if (can && want < 2)
+            gtk_list_store_set(A.tools_store, &it, TC_TICK, want, -1);
+    }
+    g_list_free_full(sel, (GDestroyNotify)gtk_tree_path_free);
+    tools_fix_label();
+}
+
+/* Right-click in the Tools list: the clicked row joins the selection (alone, if it was not in it), then the menu. */
+static gboolean on_tools_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
+    if (e->type != GDK_BUTTON_PRESS || e->button != 3)
+        return FALSE;
+    GtkTreeView*      tv  = GTK_TREE_VIEW(w);
+    GtkTreeSelection* sel = gtk_tree_view_get_selection(tv);
+    GtkTreePath*      p   = NULL;
+    if (gtk_tree_view_get_path_at_pos(tv, (int)e->x, (int)e->y, &p, NULL, NULL, NULL)) {
+        if (!gtk_tree_selection_path_is_selected(sel, p)) {
+            gtk_tree_selection_unselect_all(sel);
+            gtk_tree_selection_select_path(sel, p);
+        }
+        gtk_tree_path_free(p);
+    }
+    static const char* const lab[] = {"Untick (date conflicts: leave them)",
+                                      "Tick (date conflicts: use the tag's date)",
+                                      "Date conflicts: use the name's date"};
+    GtkWidget*               m     = gtk_menu_new();
+    for (int i = 0; i < 3; i++) {
+        GtkWidget* it = gtk_menu_item_new_with_label(lab[(i + 1) % 3]);
+        g_object_set_data(G_OBJECT(it), "tv", tv);
+        g_signal_connect(it, "activate", G_CALLBACK(on_tools_menu), GINT_TO_POINTER((i + 1) % 3));
+        gtk_menu_shell_append(GTK_MENU_SHELL(m), it);
+    }
+    GtkWidget* all = gtk_menu_item_new_with_label("Select all (Ctrl+A)");
+    g_signal_connect_swapped(all, "activate", G_CALLBACK(gtk_tree_selection_select_all), sel);
+    gtk_menu_shell_append(GTK_MENU_SHELL(m), gtk_separator_menu_item_new());
+    gtk_menu_shell_append(GTK_MENU_SHELL(m), all);
+    gtk_widget_show_all(m);
+    gtk_menu_popup_at_pointer(GTK_MENU(m), (GdkEvent*)e);
+    return TRUE;
 }
 
 /* Tools: check the names and folders against the pattern, then fix them. */
@@ -6241,7 +6725,8 @@ static void tools_dialog(void) {
     char* intro = g_strdup_printf(
         "Pattern: %s     undated: %s\n"
         "Check lists every photo whose file name or folder does not match its date (its Date field, else EXIF, "
-        "else the date in its path), and what it would become. Fix renames and moves the ticked ones.",
+        "else the date in its path), and what it would become, and every photo with no date of its own whose path has "
+        "one. Fix renames and moves the ticked ones, and writes the date from the path into their Date fields.",
         naming_pattern(A.naming),
         naming_undated(A.naming));
     GtkWidget* l = gtk_label_new(intro);
@@ -6271,8 +6756,15 @@ static void tools_dialog(void) {
                                        G_TYPE_STRING,
                                        G_TYPE_STRING,
                                        G_TYPE_STRING,
-                                       G_TYPE_BOOLEAN);
+                                       G_TYPE_BOOLEAN,
+                                       G_TYPE_STRING,
+                                       G_TYPE_INT,
+                                       G_TYPE_BOOLEAN,
+                                       G_TYPE_STRING,
+                                       G_TYPE_STRING,
+                                       G_TYPE_STRING);
     GtkWidget* tv = gtk_tree_view_new_with_model(GTK_TREE_MODEL(A.tools_store));
+    A.tools_tv    = tv;
     g_object_unref(A.tools_store);
     GtkCellRenderer* tr = gtk_cell_renderer_toggle_new();
     g_signal_connect(tr, "toggled", G_CALLBACK(on_tools_tick), NULL);
@@ -6285,7 +6777,11 @@ static void tools_dialog(void) {
                                                                          TC_CAN,
                                                                          "visible",
                                                                          TC_CAN,
+                                                                         "inconsistent",
+                                                                         TC_INCON,
                                                                          NULL));
+    gtk_tree_selection_set_mode(gtk_tree_view_get_selection(GTK_TREE_VIEW(tv)), GTK_SELECTION_MULTIPLE);
+    g_signal_connect(tv, "button-press-event", G_CALLBACK(on_tools_press), NULL);
     static const char* const head[] = {"", "", "", "Status", "Photo", "Would become", "Why"};
     for (int c = TC_KIND; c <= TC_WHY; c++) {
         GtkCellRenderer*   r   = gtk_cell_renderer_text_new();
@@ -6338,7 +6834,8 @@ static gpointer job_thread(gpointer p) {
         else if (j->kind == JOB_DATE) {
             const char* now = moved_to(path);
             char*       cur = info_date(path);
-            char*       nd  = date_merge(j->typed, cur);
+            char*       nd  = j->dates ? (cur && !j->force ? g_strdup(cur) : g_strdup(j->dates->pdata[k]))
+                                       : date_merge(j->typed, cur);
             XmpMeta     m   = {0};
             if (!nd) {
                 snprintf(err, sizeof err, "the day does not fit the new month");
@@ -6432,6 +6929,8 @@ static void job_free(Job* j) {
     g_free(j->old);
     g_free(j->new_name);
     g_free(j->typed);
+    if (j->dates)
+        g_ptr_array_free(j->dates, TRUE);
     g_free(j->desc);
     g_free(j->ok);
     g_free(j->first_err);
@@ -6491,6 +6990,8 @@ static void date_finish(Job* j) {
         g_free(to);
         g_free(why);
     }
+    if (A.cur >= 0 && !set_mode() && !A.meta_dirty && !A.rate_dirty)
+        load_meta(A.cur); /* the photo shown may be one of them: its Date box shows the new date */
     char* msg = g_strdup_printf("date set on %d of %ld photos", j->changed, j->total);
     if (j->failed)
         status("%s, %d FAILED (the kept day does not fit the new month, or the file cannot be written)",
@@ -7524,7 +8025,8 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_start(GTK_BOX(navl), A.grid_scale, FALSE, FALSE, 0);
     A.btn_sort = nofocus(gtk_button_new_with_label("by date \u2191"));
     gtk_widget_set_tooltip_text(A.btn_sort, "Grid order: by date oldest first, newest first, or by file name  (s)");
-    gtk_label_set_width_chars(GTK_LABEL(gtk_bin_get_child(GTK_BIN(A.btn_sort))), 9); /* same width in all three states */
+    gtk_label_set_width_chars(GTK_LABEL(gtk_bin_get_child(GTK_BIN(A.btn_sort))),
+                              9); /* same width in all three states */
     g_signal_connect(A.btn_sort, "clicked", G_CALLBACK(on_btn_sort), NULL);
     gtk_widget_set_no_show_all(A.btn_sort, TRUE);
     gtk_box_pack_start(GTK_BOX(navl), A.btn_sort, FALSE, FALSE, 0);
@@ -7689,12 +8191,17 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_start(GTK_BOX(detwrap), det, TRUE, TRUE, 0);
     gtk_paned_pack2(GTK_PANED(vp), detwrap, FALSE, FALSE);
     gtk_paned_set_position(GTK_PANED(vp), 560);
-    gtk_box_pack_start(GTK_BOX(det), heading("DETAILS  (d: date, m: comment)"), FALSE, FALSE, 0);
+    /* left: the heading, the camera date and the row of buttons and Date; right: the file's sizes over the boxes */
+    GtkWidget* dtop  = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* dleft = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    gtk_box_pack_start(GTK_BOX(dtop), dleft, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(det), dtop, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(dleft), heading("DETAILS  (d: date, m: comment)"), FALSE, FALSE, 0);
     A.lbl_taken = gtk_label_new("");
     gtk_label_set_line_wrap(GTK_LABEL(A.lbl_taken), TRUE);
     gtk_label_set_xalign(GTK_LABEL(A.lbl_taken), 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(A.lbl_taken), "dim");
-    gtk_box_pack_start(GTK_BOX(det), A.lbl_taken, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(dleft), A.lbl_taken, FALSE, FALSE, 0);
     GtkWidget* drow   = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     A.rot_pair        = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     const char* rl[2] = {"\u21BA", "\u21BB"};
@@ -7742,13 +8249,24 @@ int ui_run(PhotoList*  pl,
     g_signal_connect(A.date_entry, "focus-out-event", G_CALLBACK(on_date_focus_out), NULL);
     gtk_box_pack_start(GTK_BOX(drow), A.date_entry, FALSE, FALSE, 0);
     GtkWidget* syncs = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    A.chk_name       = nofocus(gtk_check_button_new_with_label("keep filename in sync with date"));
-    A.chk_dir        = nofocus(gtk_check_button_new_with_label("keep directory path in sync with date"));
+    gtk_widget_set_valign(syncs, GTK_ALIGN_END);
+    A.lbl_px    = gtk_label_new("Pixel Size:");
+    A.lbl_fsize = gtk_label_new("File Size:");
+    for (int i = 0; i < 2; i++) {
+        GtkWidget* l = i ? A.lbl_fsize : A.lbl_px;
+        gtk_label_set_xalign(GTK_LABEL(l), 0);
+        gtk_label_set_selectable(GTK_LABEL(l), TRUE);
+        gtk_widget_set_can_focus(l, FALSE);
+        gtk_widget_set_margin_start(l, 4);
+        gtk_box_pack_start(GTK_BOX(syncs), l, FALSE, FALSE, 0);
+    }
+    A.chk_name = nofocus(gtk_check_button_new_with_label("keep filename in sync with date"));
+    A.chk_dir  = nofocus(gtk_check_button_new_with_label("keep directory path in sync with date"));
     gtk_box_pack_start(GTK_BOX(syncs), A.chk_name, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(syncs), A.chk_dir, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(drow), syncs, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(dtop), syncs, FALSE, FALSE, 0);
     sync_boxes_init();
-    gtk_box_pack_start(GTK_BOX(det), drow, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(dleft), drow, FALSE, FALSE, 0);
     GtkWidget* csc = gtk_scrolled_window_new(NULL, NULL);
     gtk_widget_set_can_focus(csc, FALSE);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(csc), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
@@ -7774,7 +8292,8 @@ int ui_run(PhotoList*  pl,
 
     GtkWidget* help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
-        "g grid   in the grid: s date up/down/filename, f filter, a all/any, u untagged, H rating, x clear, r refilter\n"
+        "g grid   in the grid: s date up/down/filename, f filter, a all/any, u untagged, H rating, x clear, r "
+        "refilter\n"
         "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel\n"
         "h like  y dislike  (heart)   p copy previous tags   u next untagged   v play video   Del trash   "
         "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "

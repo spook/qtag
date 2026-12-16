@@ -186,3 +186,30 @@ jpeg_load_mem(const unsigned char* buf, size_t len, int orientation, int box_w, 
         return NULL;
     return load(NULL, buf, len, orientation, box_w, box_h, full_w, full_h);
 }
+
+int jpeg_size(const char* path, int* w, int* h) {
+    FILE* fp = fopen(path, "rb");
+    if (!fp)
+        return 0;
+    struct jpeg_decompress_struct ci;
+    struct qerr                   er;
+    ci.err                = jpeg_std_error(&er.pub);
+    er.pub.error_exit     = qerr_exit;
+    er.pub.emit_message   = qerr_emit;
+    er.pub.output_message = qerr_msg;
+    if (setjmp(er.jb)) {
+        jpeg_destroy_decompress(&ci);
+        fclose(fp);
+        return 0;
+    }
+    jpeg_create_decompress(&ci);
+    jpeg_stdio_src(&ci, fp);
+    jpeg_save_markers(&ci, JPEG_APP0 + 1, 0xFFFF);
+    jpeg_read_header(&ci, TRUE);
+    int swap = exif_orientation(ci.marker_list) >= 5;
+    *w       = swap ? ci.image_height : ci.image_width;
+    *h       = swap ? ci.image_width : ci.image_height;
+    jpeg_destroy_decompress(&ci);
+    fclose(fp);
+    return 1;
+}

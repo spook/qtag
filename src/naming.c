@@ -4,11 +4,11 @@
  * a camera's IMG_20190511_125331.JPG) are read by a smart reader that looks for a plausible date. */
 #include "naming.h"
 
-#include "fuzzydate.h"
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "fuzzydate.h"
 
 /* Item kinds: literal text, the six date and time tokens (their kind is their level), serial, slug, extension. */
 enum { K_LIT, K_Y, K_MO, K_D, K_H, K_MI, K_S, K_SERIAL, K_SLUG, K_EXT };
@@ -1090,6 +1090,46 @@ static void smart_file(const char* name, NameParts* p) {
     g_free(stem);
 }
 
+/* Names some tools write, where the six digits after the date are a time, not a serial: YYYYMMDD-HHMMSS-screenshot
+ * (Ubuntu's screenshots). Groups: the date, then the hours, minutes and seconds. */
+static const char* const known_timed[] = {"^(\\d{8})-(\\d{2})(\\d{2})(\\d{2})-screenshot\\.[^.]+$", NULL};
+
+/* For a file name in known_timed whose date is d (a full date), d gains the time in it. */
+static void known_time(const char* file, NDate* d) {
+    if (d->prec != 3)
+        return;
+    for (const char* const* k = known_timed; *k; k++) {
+        GRegex*     re = g_regex_new(*k, G_REGEX_CASELESS, 0, NULL);
+        GMatchInfo* mi = NULL;
+        if (re && g_regex_match(re, file, 0, &mi)) {
+            char* ds = g_match_info_fetch(mi, 1);
+            NDate e  = *d;
+            for (int i = 2; i <= 4; i++) {
+                char* t    = g_match_info_fetch(mi, i);
+                e.v[i + 2] = atoi(t);
+                g_free(t);
+            }
+            if (num(ds, 4) == d->v[1] && num(ds + 4, 2) == d->v[2] && num(ds + 6, 2) == d->v[3] && settle(&e, 6) &&
+                e.prec == 6)
+                *d = e;
+            g_free(ds);
+        }
+        g_match_info_free(mi);
+        if (re)
+            g_regex_unref(re);
+    }
+}
+
+/* Read a file name alone: through the pattern's file side, else with the smart reader. */
+static void file_parts(const Naming* n, const char* file, NameParts* p) {
+    memset(p, 0, sizeof *p);
+    if (!(match_side(n->filec, file, &p->fdate, p) && p->fdate.prec)) {
+        naming_parts_clear(p);
+        smart_file(file, p);
+    }
+    known_time(file, &p->fdate);
+}
+
 /* Read a folder path: every part must be a date, the undated word, or DATE-undated. 1 if so (d gets the deepest
  * date); "" (the library's top) is fine too. */
 static int smart_dir(const char* dir, const char* undated, NDate* d) {
@@ -1137,10 +1177,25 @@ int naming_match(const Naming* n, const char* rel, NameParts* p) {
         else
             naming_parts_clear(&sm);
     }
+    if (ok)
+        known_time(file, &p->fdate);
     g_free(dir);
     if (!ok)
         naming_parts_clear(p);
     return ok;
+}
+
+int naming_file_date(const Naming* n, const char* rel, NDate* d) {
+    memset(d, 0, sizeof *d);
+    if (!naming_on(n))
+        return 0;
+    const char* slash = strrchr(rel, '/');
+    const char* file  = slash ? slash + 1 : rel;
+    NameParts   p;
+    file_parts(n, file, &p);
+    *d = p.fdate;
+    naming_parts_clear(&p);
+    return d->prec > 0;
 }
 
 void naming_parts_clear(NameParts* p) {
@@ -1207,7 +1262,15 @@ NameCheck naming_check(const Naming* n,
         return NC_LEFT;
     }
     NameParts p;
-    if (!naming_match(n, rel, &p)) {
+    int       ok = naming_match(n, rel, &p);
+    if (!ok && use_dir) { /* not in a date folder, but its file name has a date: it moves to where that belongs */
+        const char* slash = strrchr(rel, '/');
+        file_parts(n, slash ? slash + 1 : rel, &p);
+        ok = p.fdate.prec > 0;
+        if (!ok)
+            naming_parts_clear(&p);
+    }
+    if (!ok) {
         if (why)
             *why = g_strdup("does not fit the naming pattern");
         return NC_UNKNOWN;

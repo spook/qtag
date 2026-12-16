@@ -66,7 +66,11 @@ typedef struct {
 /* Read rel (relative to the library) back: through the pattern, else with the smart reader (folders that are all
  * dates or the undated word; in the name, the first number if it is a plausible date, then a time and a serial
  * number). 1 if it can be read (p filled; naming_parts_clear it). */
-int  naming_match(const Naming* n, const char* rel, NameParts* p);
+int naming_match(const Naming* n, const char* rel, NameParts* p);
+
+/* The date in rel's file name alone, whatever its folders are (the pattern's file part, else the smart reader), for
+ * a photo whose path does not read as a whole. 1 if there is one (*d filled). */
+int  naming_file_date(const Naming* n, const char* rel, NDate* d);
 void naming_parts_clear(NameParts* p);
 
 /* The relative path for date d and these parts (any may be NULL or ""). g_free. */

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <gst/gst.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
@@ -42,6 +43,320 @@ MediaKind media_kind(const char* path) {
     if (in_list(ext, VIDEO_EXT))
         return MEDIA_VIDEO;
     return MEDIA_NONE;
+}
+
+/* Big-endian unsigned of n bytes at b. */
+static guint64 be(const unsigned char* b, int n) {
+    guint64 v = 0;
+    for (int i = 0; i < n; i++)
+        v = v << 8 | b[i];
+    return v;
+}
+
+/* The extension (no dot) a file's first bytes say it should have, or NULL when they are not a picture or video qtag
+ * knows. For files dropped in with no extension, or one that means nothing. */
+const char* media_sniff_ext(const char* path) {
+    unsigned char b[32];
+    FILE*         f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    size_t n = fread(b, 1, sizeof b, f);
+    fclose(f);
+    if (n < 12)
+        return NULL;
+    if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF)
+        return "jpg";
+    if (!memcmp(b,
+                "\x89PNG\r\n"
+                "\x1a\n",
+                8))
+        return "png";
+    if (!memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))
+        return "gif";
+    if (!memcmp(b, "II*\0", 4) || !memcmp(b, "MM\0*", 4))
+        return b[8] == 'C' && b[9] == 'R' ? "cr2" : "tif";
+    if (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4))
+        return "webp";
+    if (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "AVI ", 4))
+        return "avi";
+    if (b[0] == 'B' && b[1] == 'M' &&
+        (b[14] == 12 || b[14] == 40 || b[14] == 52 || b[14] == 56 || b[14] == 108 || b[14] == 124) && !b[15] &&
+        !b[16] && !b[17])
+        return "bmp";
+    if (!memcmp(b + 4, "ftyp", 4)) {
+        if (!memcmp(b + 8, "qt  ", 4))
+            return "mov";
+        if (!memcmp(b + 8, "3gp", 3))
+            return "3gp";
+        return "mp4";
+    }
+    if ((!memcmp(b + 4, "pnot", 4) || !memcmp(b + 4, "moov", 4) || !memcmp(b + 4, "mdat", 4) ||
+         !memcmp(b + 4, "wide", 4) || !memcmp(b + 4, "skip", 4) || !memcmp(b + 4, "free", 4)) &&
+        be(b, 4) >= 8) /* an older QuickTime movie, with no ftyp box at the start */
+        return "mov";
+    if (!memcmp(b, "\x1a\x45\xdf\xa3", 4))
+        return "mkv";
+    if (!memcmp(b, "\0\0\x01\xba", 4))
+        return "mpg";
+    if (!memcmp(b, "FLV\x01", 4))
+        return "flv";
+    if (!memcmp(b, "\x30\x26\xb2\x75", 4))
+        return "wmv";
+    return NULL;
+}
+
+/* The kind of file an extension is for (a sniffed extension stands for its kind); NULL if not known. */
+static const char* ext_family(const char* ext) {
+    static const char* const fam[][9] = {
+        {"jpg", "jpg", "jpeg", "jpe", "jfif", NULL},
+        {"png", "png", NULL},
+        {"gif", "gif", NULL},
+        {"tif", "tif", "tiff", "cr2", "nef", "nrw", "dng", "arw", "pef"},
+        {"tif", "srw", NULL},
+        {"webp", "webp", NULL},
+        {"bmp", "bmp", "dib", NULL},
+        {"avi", "avi", NULL},
+        {"mp4", "mp4", "m4v", NULL},
+        {"mov", "mov", "qt", NULL},
+        {"3gp", "3gp", "3g2", NULL},
+        {"mkv", "mkv", "webm", NULL},
+        {"mpg", "mpg", "mpeg", "mpe", "m2p", "vob", NULL},
+        {"flv", "flv", NULL},
+        {"wmv", "wmv", "asf", NULL},
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(fam); i++)
+        for (int j = 1; j < 9 && fam[i][j]; j++)
+            if (!g_ascii_strcasecmp(ext, fam[i][j]))
+                return fam[i][0];
+    return NULL;
+}
+
+const char* media_type(const char* path) {
+    const char* t = media_sniff_ext(path);
+    return t ? t : "-";
+}
+
+const char* media_ext_mismatch(const char* path, const char* type) {
+    const char* slash = strrchr(path, '/');
+    const char* dot   = strrchr(path, '.');
+    const char* ext   = dot && (!slash || dot > slash) ? dot + 1 : "";
+    const char* have  = ext_family(ext);
+    const char* is    = type && *type ? (strcmp(type, "-") ? type : NULL) : media_sniff_ext(path);
+    const char* want  = is ? ext_family(is) : NULL;
+    return have && want && strcmp(have, want) ? is : NULL;
+}
+
+/* What one MP4/MOV track says: its header's size and turn, its handler, its first sample entry's coded size. */
+typedef struct {
+    int tw;
+    int th;
+    int turned;
+    int video;
+    int cw;
+    int ch;
+} Mp4Trak;
+
+/* MP4/MOV boxes from start to end, into t: through moov, trak, mdia, minf, stbl and stsd. 1 when a video track's
+ * size is known (*w, *h: coded size, else the header's, turned as the matrix says). */
+static int mp4_walk(FILE* f, off_t start, off_t end, Mp4Trak* t, int* w, int* h, int depth) {
+    unsigned char b[100];
+    for (off_t pos = start; pos + 8 <= end;) {
+        if (fseeko(f, pos, SEEK_SET) || fread(b, 1, 8, f) != 8)
+            return 0;
+        off_t size = (off_t)be(b, 4);
+        off_t hdr  = 8;
+        if (size == 1) {
+            if (fread(b + 8, 1, 8, f) != 8)
+                return 0;
+            size = (off_t)be(b + 8, 8);
+            hdr  = 16;
+        }
+        else if (size == 0)
+            size = end - pos;
+        if (size < hdr || pos + size > end)
+            return 0;
+        const unsigned char* ty = b + 4;
+        if (depth < 6 && !memcmp(ty, "trak", 4)) {
+            Mp4Trak k = {0};
+            mp4_walk(f, pos + hdr, pos + size, &k, w, h, depth + 1);
+            int kw = k.cw > 0 ? k.cw : k.tw;
+            int kh = k.cw > 0 ? k.ch : k.th;
+            if (kw > 0 && kh > 0 && (k.video || k.tw > 0)) { /* a video track (or one with a picture size) */
+                *w = k.turned ? kh : kw;
+                *h = k.turned ? kw : kh;
+                return 1;
+            }
+        }
+        else if (depth < 6 && (!memcmp(ty, "moov", 4) || !memcmp(ty, "mdia", 4) || !memcmp(ty, "minf", 4) ||
+                               !memcmp(ty, "stbl", 4))) {
+            if (mp4_walk(f, pos + hdr, pos + size, t, w, h, depth + 1))
+                return 1;
+        }
+        else if (t && !memcmp(ty, "tkhd", 4)) {
+            if (fseeko(f, pos + hdr, SEEK_SET) || fread(b, 1, 1, f) != 1)
+                return 0;
+            int skip = b[0] == 1 ? 36 : 24; /* version, flags, times, track, reserved, duration */
+            if (fseeko(f, pos + hdr + skip + 16, SEEK_SET) || fread(b, 1, 44, f) != 44)
+                return 0;
+            t->tw     = (int)(be(b + 36, 4) >> 16);
+            t->th     = (int)(be(b + 40, 4) >> 16);
+            t->turned = be(b, 4) == 0 && be(b + 4, 4) != 0; /* matrix a 0, b +-1: a quarter turn */
+        }
+        else if (t && !memcmp(ty, "hdlr", 4)) {
+            if (fseeko(f, pos + hdr + 8, SEEK_SET) || fread(b, 1, 4, f) != 4)
+                return 0;
+            t->video = !memcmp(b, "vide", 4);
+        }
+        else if (t && t->video && !memcmp(ty, "stsd", 4)) { /* version, flags, count; then a VisualSampleEntry */
+            if (fseeko(f, pos + hdr + 8 + 32, SEEK_SET) || fread(b, 1, 4, f) != 4)
+                return 0;
+            t->cw = (int)be(b, 2);
+            t->ch = (int)be(b + 2, 2);
+        }
+        pos += size;
+    }
+    return 0;
+}
+
+/* An EBML number at the file's position: an ID (marker bits kept) or a size (marker gone; -1 for unknown). */
+static gint64 ebml_num(FILE* f, int id) {
+    int c = fgetc(f);
+    if (c <= 0)
+        return -2;
+    int n = 1;
+    while (n <= 8 && !(c & (0x80 >> (n - 1))))
+        n++;
+    if (n > (id ? 4 : 8))
+        return -2;
+    guint64 v    = id ? (guint64)c : (guint64)(c & (0xFF >> n));
+    int     ones = v == (guint64)(0xFF >> n);
+    for (int i = 1; i < n; i++) {
+        int d = fgetc(f);
+        if (d < 0)
+            return -2;
+        v = v << 8 | (guint64)d;
+        ones &= d == 0xFF;
+    }
+    return !id && ones ? -1 : (gint64)v;
+}
+
+/* MKV/WebM elements from start to end: the first video track's PixelWidth and PixelHeight, through Segment,
+ * Tracks, TrackEntry and Video; stops at the first Cluster. */
+static int mkv_walk(FILE* f, off_t start, off_t end, int* w, int* h) {
+    for (off_t pos = start; pos < end;) {
+        if (fseeko(f, pos, SEEK_SET))
+            return 0;
+        gint64 id   = ebml_num(f, 1);
+        gint64 size = ebml_num(f, 0);
+        if (id < 0 || size < -1)
+            return 0;
+        off_t data = ftello(f);
+        off_t stop = size < 0 ? end : data + size;
+        if (id == 0x1F43B675) /* a Cluster: the tracks come before */
+            return 0;
+        if (id == 0x18538067 || id == 0x1654AE6B || id == 0xAE || id == 0xE0) {
+            if (mkv_walk(f, data, stop, w, h))
+                return 1;
+            if (id == 0xE0 && *w > 0 && *h > 0)
+                return 1;
+        }
+        else if ((id == 0xB0 || id == 0xBA) && size > 0 && size <= 8) {
+            unsigned char b[8];
+            if (fread(b, 1, (size_t)size, f) != (size_t)size)
+                return 0;
+            *(id == 0xB0 ? w : h) = (int)be(b, (int)size);
+            if (*w > 0 && *h > 0)
+                return 1;
+        }
+        if (size < 0)
+            return 0;
+        pos = stop;
+    }
+    return 0;
+}
+
+/* Find needle (n bytes) in the first len bytes of b; NULL if not there. */
+static const unsigned char* find(const unsigned char* b, size_t len, const char* needle, size_t n) {
+    for (size_t i = 0; i + n <= len; i++)
+        if (!memcmp(b + i, needle, n))
+            return b + i;
+    return NULL;
+}
+
+/* MPEG, FLV and WMV keep the frame size near the start: the first 256 kB of f (all of a WMV's header), searched. */
+static int scan_size(FILE* f, const char* is, int* w, int* h) {
+    size_t        cap = 256 * 1024;
+    unsigned char hd[24];
+    if (!strcmp(is, "wmv") && fread(hd, 1, 24, f) == 24) { /* the whole Header Object, as long as it says */
+        guint64 hs = 0;
+        for (int i = 23; i >= 16; i--)
+            hs = hs << 8 | hd[i];
+        cap = hs < cap ? cap : hs > 16 * 1024 * 1024 ? 16 * 1024 * 1024 : (size_t)hs;
+    }
+    rewind(f);
+    unsigned char* b   = g_malloc(cap);
+    size_t         len = fread(b, 1, cap, f);
+    if (!strcmp(is, "mpg")) { /* the sequence header: 12 bits of width, 12 of height */
+        const unsigned char* p = find(b, len, "\0\0\1\xb3", 4);
+        if (p && p + 7 <= b + len) {
+            *w = p[4] << 4 | p[5] >> 4;
+            *h = (p[5] & 0x0F) << 8 | p[6];
+        }
+    }
+    else if (!strcmp(is, "flv")) { /* onMetaData: "width" and "height", each a number (a big-endian double) */
+        static const char* const key[2] = {"\0\5width\0", "\0\6height\0"};
+        for (int i = 0; i < 2; i++) {
+            size_t               kl = i ? 9 : 8;
+            const unsigned char* p  = find(b, len, key[i], kl);
+            if (p && p + kl + 8 <= b + len) {
+                guint64 bits = be(p + kl, 8);
+                double  v;
+                memcpy(&v, &bits, sizeof v);
+                *(i ? h : w) = v > 0 && v < 100000 ? (int)v : 0;
+            }
+        }
+    }
+    else if (!strcmp(is, "wmv")) { /* a video Stream Properties Object: its encoded width and height */
+        static const char sp[16]  = "\x91\x07\xdc\xb7\xb7\xa9\xcf\x11\x8e\xe6\x00\xc0\x0c\x20\x53\x65";
+        static const char vid[16] = "\xc0\xef\x19\xbc\x4d\x5b\xcf\x11\xa8\xfd\x00\x80\x5f\x5c\x44\x2b";
+        for (const unsigned char* p = b; (p = find(p, len - (size_t)(p - b), sp, 16)); p += 16)
+            if (p + 86 <= b + len && !memcmp(p + 24, vid, 16)) {
+                *w = p[78] | p[79] << 8 | p[80] << 16 | p[81] << 24;
+                *h = p[82] | p[83] << 8 | p[84] << 16 | p[85] << 24;
+                break;
+            }
+    }
+    g_free(b);
+    return *w > 0 && *h > 0;
+}
+
+int media_video_size(const char* path, int* w, int* h) {
+    const char* is = media_sniff_ext(path);
+    FILE*       f  = is ? fopen(path, "rb") : NULL;
+    if (!f)
+        return 0;
+    *w = *h = 0;
+    int ok  = 0;
+    if (!strcmp(is, "mp4") || !strcmp(is, "mov") || !strcmp(is, "3gp")) {
+        fseeko(f, 0, SEEK_END);
+        ok = mp4_walk(f, 0, ftello(f), NULL, w, h, 0);
+    }
+    else if (!strcmp(is, "mkv")) {
+        fseeko(f, 0, SEEK_END);
+        ok = mkv_walk(f, 0, ftello(f), w, h);
+    }
+    else if (!strcmp(is, "mpg") || !strcmp(is, "flv") || !strcmp(is, "wmv"))
+        ok = scan_size(f, is, w, h);
+    else if (!strcmp(is, "avi")) { /* RIFF AVI, LIST hdrl, avih: the main header's width and height */
+        unsigned char b[72];
+        ok = fread(b, 1, 72, f) == 72 && !memcmp(b + 12, "LIST", 4) && !memcmp(b + 20, "hdrlavih", 8);
+        if (ok) {
+            *w = b[64] | b[65] << 8 | b[66] << 16 | b[67] << 24;
+            *h = b[68] | b[69] << 8 | b[70] << 16 | b[71] << 24;
+        }
+    }
+    fclose(f);
+    return ok && *w > 0 && *h > 0;
 }
 
 /* Everything but a JPEG keeps its tags beside it. */

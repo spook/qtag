@@ -32,6 +32,9 @@ build/unit_test: t/unit_test.c src/fuzzydate.c src/tagname.c src/vocab.c src/tag
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/unit_test.c src/fuzzydate.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c src/state.c src/naming.c $(GTKL)
 
 # Unit test helper: lossless rotation driver.
+build/media_test: t/media_test.c src/media.c src/jpeg.c src/index.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/media_test.c src/media.c src/jpeg.c src/index.c $(GTKL) -ljpeg -lm
+
 build/orient_test: t/orient_test.c src/orient.c | build
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/orient_test.c src/orient.c $(GTKL) -ljpeg
 
@@ -39,7 +42,7 @@ build/orient_test: t/orient_test.c src/orient.c | build
 build/fix_test: t/fix_test.c src/fix.c | build
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/fix_test.c src/fix.c $(GTKL) -ljpeg
 
-test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test
+test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test build/media_test
 	prove -v t/
 
 # Format the sources: split strings after embedded newlines, then clang-format (~/.clang-format)

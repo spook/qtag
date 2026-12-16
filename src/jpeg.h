@@ -16,4 +16,7 @@ GdkPixbuf* jpeg_load(const char* path, int box_w, int box_h, int* full_w, int* f
 GdkPixbuf*
 jpeg_load_mem(const unsigned char* buf, size_t len, int orientation, int box_w, int box_h, int* full_w, int* full_h);
 
+/* The JPEG's size, upright (its EXIF orientation applied), from its header alone. 1 ok, 0 not a JPEG. */
+int jpeg_size(const char* path, int* w, int* h);
+
 #endif

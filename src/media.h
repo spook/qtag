@@ -16,6 +16,23 @@ typedef enum {
 /* Kind of a file, from its name. */
 MediaKind media_kind(const char* path);
 
+/* The extension (no dot) the file's contents call for (jpg, png, mp4 ...), or NULL if they are not a known picture or
+ * video: for dropped files whose name says nothing. */
+const char* media_sniff_ext(const char* path);
+
+/* The extension path's contents call for when its own is for another kind of file (a PNG named .jpg gives "png");
+ * NULL when they agree, or either is not known. type is what the contents are, when known already (media_type);
+ * NULL reads the file. Extensions for the same kind agree: jpg and jpeg, tif and the camera
+ * raws built on TIFF, mp4 and m4v, mkv and webm. */
+const char* media_ext_mismatch(const char* path, const char* type);
+
+/* What path's contents are, as an extension (media_sniff_ext), or "-" when none qtag knows. */
+const char* media_type(const char* path);
+
+/* A video's frame size as shown (a phone's rotation applied), from its container's headers alone: MP4, MOV and
+ * 3GP, MKV and WebM, AVI, MPEG, FLV and WMV. 1 ok, 0 not known. */
+int media_video_size(const char* path, int* w, int* h);
+
 /* Does this file keep its tags in a sidecar (path + ".xmp", digiKam style) rather than inside it? */
 int media_uses_sidecar(const char* path);
 

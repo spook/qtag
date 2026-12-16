@@ -126,7 +126,7 @@ ok( -f "$lib/2018/0102/20180102-030405-img.jpg",            'camera name filed b
 ok( -f "$lib/2019/0511/20190511-125331-img.jpg" && !-d "$lib/2019/20190511", 'old layout moved; empty folder gone' );
 ok( -f "$lib/misc/screen.jpg", 'misc untouched' );
 $out = `./qtag --check-paths --convert $lib`;
-like( $out, qr{^\d+ photos: \d+ fine, 0 to fix, 0 to convert, 1 animated kept, 0 date conflicts}m, 'all done' );
+like( $out, qr{^\d+ photos: \d+ fine, 0 to fix, 0 to date from their paths, 0 to convert, 1 animated kept, 0 date conflicts}m, 'all done' );
 
 # preferred-format = png: other stills become PNGs, losslessly; the sidecar comes along
 open my $pc, '>', "$dir/png.cfg" or die;

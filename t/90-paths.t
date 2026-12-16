@@ -40,7 +40,7 @@ photo( 'misc/d.jpg',                   '2020-01-01' );               # not in th
 photo( 'undated/e.jpg',                '2020-12-25' );               # its new name is taken:
 photo( '2020/20201225/20201225-e.jpg', '2020-12-25' );
 photo( '2018/2018-undated/201805-f.jpg', '2018-05-06' );             # more precise now; its folder empties
-photo( '2017/20170102/20170102-0042-g.jpg', undef );                 # date from the path: fine
+photo( '2017/20170102/20170102-0042-g.jpg', undef );                 # in place, no date of its own: gets the path's
 make_path("$lib/undated");
 open my $v, '>', "$lib/undated/clip.mp4" or die;                     # a video with a sidecar
 close $v;
@@ -60,8 +60,9 @@ like( $out, qr{^undated/clip\.mp4 -> 2022/20220607/20220607-clip\.mp4 }m, 'video
 like( $out, qr{^2019/20190511/20190511-c\.jpg -> 2012/20120321/20120321-c\.jpg  \(CONFLICT: .*2019-05-11.*2012-03-21}m, 'date conflict' );
 like( $out, qr{^undated/e\.jpg -> 2020/20201225/20201225-e\.jpg  \(TAKEN}m, 'name taken' );
 like( $out, qr{^misc/d\.jpg: does not fit the naming pattern$}m, 'not in the pattern' );
-unlike( $out, qr{20201225-a\.jpg|0042-g}, 'conforming photos are not listed' );
-like( $out, qr{^9 photos: 3 fine, 3 to fix, 1 date conflicts, 1 names taken, 1 not in the pattern$}m, 'summary' );
+unlike( $out, qr{20201225-a\.jpg}, 'conforming photos are not listed' );
+like( $out, qr{^2017/20170102/20170102-0042-g\.jpg: no date of its own: set 2017-01-02 from its path$}m, 'no date: the path\'s to set' );
+like( $out, qr{^9 photos: 2 fine, 3 to fix, 1 to date from their paths, 1 date conflicts, 1 names taken, 1 not in the pattern$}m, 'summary' );
 is( listing(), $before, 'check moves nothing' );
 is( `cd $lib && find . -type f | sort | xargs md5sum`, $sums, 'check changes nothing' );
 
@@ -72,14 +73,15 @@ is( $? >> 8, 2, 'two modes: exit 2' );
 
 $out = `./qtag --fix-paths --no-cache $lib`;
 is( $? >> 8, 1, 'fix: conflicts and taken names left, exit 1' );
-like( $out, qr{^9 photos: 3 fine, 3 moved, 1 date conflicts, 1 names taken, 1 not in the pattern$}m, 'fix summary' );
+like( $out, qr{^9 photos: 2 fine, 3 moved, 1 dated from their paths, 1 date conflicts, 1 names taken, 1 not in the pattern$}m, 'fix summary' );
+is( `exiftool -s3 -XMP-photoshop:DateCreated $lib/2017/20170102/20170102-0042-g.jpg`, "2017:01:02\n", 'date from the path written' );
 ok( -f "$lib/2021/20210304/20210304-b.jpg" && !-e "$lib/undated/b.jpg", 'photo moved' );
 ok( -f "$lib/2022/20220607/20220607-clip.mp4" && -f "$lib/2022/20220607/20220607-clip.mp4.xmp", 'video moved with its sidecar' );
 ok( !-e "$lib/undated/clip.mp4.xmp", 'no sidecar left behind' );
 ok( !-d "$lib/2018/2018-undated" && -d "$lib/2018", 'emptied folder removed, up to one still in use' );
 ok( -f "$lib/2019/20190511/20190511-c.jpg" && -f "$lib/undated/e.jpg" && -f "$lib/misc/d.jpg", 'the rest left alone' );
 $out = `./qtag --check-paths --no-cache $lib`;
-like( $out, qr{^9 photos: 6 fine, 0 to fix, 1 date conflicts, 1 names taken, 1 not in the pattern$}m, 'checked again: fixed' );
+like( $out, qr{^9 photos: 6 fine, 0 to fix, 0 to date from their paths, 1 date conflicts, 1 names taken, 1 not in the pattern$}m, 'checked again: fixed' );
 
 # The index file follows the moves (dates read from it when current).
 $out = `./qtag --check-paths $lib`;    # no index yet: reads the photos
@@ -93,7 +95,42 @@ close $ix;
 $out = `./qtag --check-paths $lib`;
 like( $out, qr{^undated/h\.jpg -> 2024/20240506/20240506-h\.jpg}m, 'date taken from a current index line' );
 $out = `./qtag --fix-paths $lib`;
-like( `cat $lib/qtag-index.csv`, qr{^2024/20240506/20240506-h\.jpg,\d+,\d+\.\d+,2024-05-06,4,tagA$}m, 'index line moved with the photo (rating kept)' );
+like( `cat $lib/qtag-index.csv`, qr{^2024/20240506/20240506-h\.jpg,\d+,\d+\.\d+,2024-05-06,4,jpg,tagA$}m, 'index line moved with the photo (rating kept; an old line gains its type)' );
+
+# A folder that is not a date: dated from the file name alone, and moved to where that date belongs.
+photo( 'misc/web/20191113-155008-crazy-capsules.jpg', undef );
+$out = `./qtag --check-paths --no-cache $lib`;
+like( $out, qr{^misc/web/20191113-155008-crazy-capsules\.jpg -> 2019/20191113/20191113-155008-crazy-capsules\.jpg +\(folder; date 2019-11-13 from its path\)}m, 'file name date in a non-date folder' );
+`./qtag --fix-paths --no-cache $lib`;
+is( `exiftool -s3 -XMP-photoshop:DateCreated $lib/2019/20191113/20191113-155008-crazy-capsules.jpg`, "2019:11:13\n", 'moved and dated' );
+
+# A known name: the six digits after the date are a time (and stay in the name).
+photo( 'misc/screenshots/20230518-183537-Screenshot.png', undef );
+$out = `./qtag --check-paths --no-cache $lib`;
+like( $out, qr{^misc/screenshots/20230518-183537-Screenshot\.png -> 2023/20230518/20230518-183537-screenshot\.jpg +\(case, extension \(it is a JPEG file\) and folder; date 2023-05-18T18:35:37 from its path\)}m, 'screenshot time; a JPEG named .png gets .jpg' );
+
+# The extension its contents call for: a PNG named .jpg, a JPEG named .JPEG; a raw built on TIFF keeps .nef.
+make_path("$lib/undated");
+system( 'convert', '-size', '8x8', 'xc:red', "png:$lib/undated/pp.jpg" ) == 0 or die;
+system( 'convert', '-size', '8x8', 'xc:red', "jpg:$lib/undated/jj.JPEG" ) == 0 or die;
+system( 'convert', '-size', '8x8', 'xc:red', "tif:$lib/undated/rr.nef" ) == 0 or die;
+$out = `./qtag --check-paths --no-cache $lib`;
+like( $out, qr{^undated/pp\.jpg -> undated/pp\.png  \(extension \(it is a PNG file\)\)}m, 'PNG named .jpg' );
+like( $out, qr{^undated/jj\.JPEG -> undated/jj\.jpg  \(extension\)}m, 'JPEG named .JPEG' );
+unlike( $out, qr{rr\.nef}, 'raw built on TIFF left as it is' );
+`./qtag --fix-paths --no-cache $lib`;
+ok( -f "$lib/undated/pp.png" && -f "$lib/undated/jj.jpg", 'extensions fixed' );
+unlink "$lib/undated/pp.png", "$lib/undated/jj.jpg", "$lib/undated/rr.nef";
+
+# A current index line's type is trusted: the file is not read for it.
+my $pf = photo( 'undated/tt.jpg', undef );
+my ( $tsz, $tct ) = split ' ', `stat -c '%s %.9Z' $pf`;
+open my $tx, '>', "$lib/qtag-index.csv" or die;
+print $tx "# qtag photo index: path,size,changed,date,rating,type,tag,...\nundated/tt.jpg,$tsz,$tct,,,png\n";
+close $tx;
+$out = `./qtag --check-paths $lib`;
+like( $out, qr{^undated/tt\.jpg -> undated/tt\.png  \(extension \(it is a PNG file\)\)}m, 'type taken from the index line' );
+unlink $pf, "$lib/qtag-index.csv";
 
 # A pattern of one's own, and a bad one.
 open my $c, '>', "$dir/own.cfg" or die;

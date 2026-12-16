@@ -515,8 +515,8 @@ char* pathfix_read_date(const char* path) {
     return NULL;
 }
 
-/* The date for path: the index line's when it is current, else read from the photo. g_free. */
-static char* date_for(GHashTable* rows, const char* path, const char* rel) {
+/* The index line for path when it still matches the file; NULL otherwise. */
+static IndexRow* row_for(GHashTable* rows, const char* path, const char* rel) {
     IndexRow*   r = rows ? g_hash_table_lookup(rows, rel) : NULL;
     struct stat st;
     if (r && stat(path, &st) == 0 && st.st_size == r->size) {
@@ -524,8 +524,18 @@ static char* date_for(GHashTable* rows, const char* path, const char* rel) {
         int   ok = !strcmp(sp, r->stamp);
         g_free(sp);
         if (ok)
-            return *r->date ? g_strdup(r->date) : NULL;
+            return r;
     }
+    return NULL;
+}
+
+/* The date for path: the index line's when it is current, else read from the photo. g_free. *type gets what its
+ * contents are, from a current line (NULL: not known). */
+static char* date_for(GHashTable* rows, const char* path, const char* rel, const char** type) {
+    IndexRow* r = row_for(rows, path, rel);
+    *type       = r && r->type && *r->type && strcmp(r->type, "-") ? r->type : NULL; /* "-": look again */
+    if (r)
+        return *r->date ? g_strdup(r->date) : NULL;
     return pathfix_read_date(path);
 }
 
@@ -544,25 +554,37 @@ PfKind pathfix_plan(const Naming* n,
                     int           convert,
                     GHashTable*   claimed,
                     char**        target,
-                    char**        why) {
-    *target           = NULL;
-    *why              = NULL;
+                    char**        why,
+                    char**        setdate,
+                    const char*   type) {
+    *target = NULL;
+    *why    = NULL;
+    if (setdate)
+        *setdate = NULL;
     char*       abs   = g_build_filename(root, rel, NULL);
     const char* dot   = strrchr(rel, '.');
     const char* ext   = dot && !strchr(dot, '/') ? dot + 1 : "";
     const char* nexto = NULL;
     PfKind      k;
-    if (convert && media_kind(abs) == MEDIA_IMAGE && !naming_format_allowed(n, ext) && !naming_left_alone(n, rel)) {
+    const char* real =
+        media_ext_mismatch(abs, type); /* its contents are another kind of file than its extension says */
+    char* kpath = real ? g_strconcat("x.", real, NULL) : NULL;
+    if (real)
+        ext = real;
+    if (convert && media_kind(real ? kpath : abs) == MEDIA_IMAGE && !naming_format_allowed(n, ext) &&
+        !naming_left_alone(n, rel)) {
         if (animated(abs)) {
             *why = g_strdup_printf("animated, kept as %s", ext);
             g_free(abs);
+            g_free(kpath);
             return PF_KEPT;
         }
         nexto = naming_preferred_format(n);
     }
-    char*     t  = NULL;
-    char*     w  = NULL;
-    NameCheck st = naming_check(n, rel, date, 0, 1, 1, nexto, &t, &w);
+    char* t = NULL;
+    char* w = NULL;
+    g_free(kpath);
+    NameCheck st = naming_check(n, rel, date, 0, 1, 1, nexto ? nexto : real, &t, &w);
     k            = st == NC_OK         ? PF_OK
                    : st == NC_LEFT     ? PF_LEFT
                    : st == NC_UNKNOWN  ? PF_UNKNOWN
@@ -579,6 +601,17 @@ PfKind pathfix_plan(const Naming* n,
         else if (claimed)
             g_hash_table_add(claimed, g_strdup(t));
         g_free(tabs);
+    }
+    if (k == PF_FIX && real && w) { /* "format" here is the extension its contents call for */
+        char*  up    = g_ascii_strup(!strcmp(real, "jpg") ? "jpeg" : !strcmp(real, "tif") ? "tiff" : real, -1);
+        char*  lo    = g_strdup_printf("extension (it is a %s file)", up);
+        char** parts = g_strsplit(w, "format", 2);
+        char*  w2    = g_strjoinv(lo, parts);
+        g_strfreev(parts);
+        g_free(w);
+        w = w2;
+        g_free(lo);
+        g_free(up);
     }
     if (k == PF_CONVERT) { /* "convert png to jpg", then any other change */
         char*    lo = g_ascii_strdown(ext, -1);
@@ -597,10 +630,117 @@ PfKind pathfix_plan(const Naming* n,
         g_free(w);
         w = g_string_free(g, FALSE);
     }
+    if ((k == PF_OK || k == PF_FIX || k == PF_CONVERT) && (!date || !*date)) {
+        char* pd = pathfix_path_date(n, rel);
+        if (pd && k == PF_OK) {
+            k = PF_DATE;
+            g_free(w);
+            w = g_strdup_printf("no date of its own: set %s from its path", pd);
+        }
+        else if (pd) {
+            char* w2 = g_strdup_printf("%s; date %s from its path", w ? w : "", pd);
+            g_free(w);
+            w = w2;
+        }
+        if (setdate)
+            *setdate = pd;
+        else
+            g_free(pd);
+    }
     *target = t;
     *why    = w;
     g_free(abs);
     return k;
+}
+
+int pathfix_name_date(const Naming* n,
+                      const char*   root,
+                      const char*   rel,
+                      int           convert,
+                      GHashTable*   claimed,
+                      char**        target,
+                      char**        date,
+                      const char*   type) {
+    *target = NULL;
+    *date   = pathfix_path_date(n, rel);
+    if (!*date)
+        return 0;
+    char*       abs   = g_build_filename(root, rel, NULL);
+    const char* dot   = strrchr(rel, '.');
+    const char* real  = media_ext_mismatch(abs, type);
+    const char* ext   = real ? real : dot && !strchr(dot, '/') ? dot + 1 : "";
+    char*       kpath = g_strconcat("x.", ext, NULL);
+    const char* nexto = convert && media_kind(kpath) == MEDIA_IMAGE && !naming_format_allowed(n, ext) &&
+                                !naming_left_alone(n, rel) && !animated(abs)
+                            ? naming_preferred_format(n)
+                            : NULL;
+    g_free(kpath);
+    char*     t  = NULL;
+    NameCheck st = naming_check(n, rel, *date, 1, 1, 1, nexto ? nexto : real, &t, NULL);
+    int       ok = 1;
+    if (st == NC_FIX && t) {
+        char* tabs = g_build_filename(root, t, NULL);
+        if ((claimed && g_hash_table_contains(claimed, t)) || taken(abs, tabs))
+            ok = 0;
+        else if (claimed)
+            g_hash_table_add(claimed, g_strdup(t));
+        g_free(tabs);
+        *target = t;
+        t       = NULL;
+    }
+    g_free(t);
+    g_free(abs);
+    if (!ok) {
+        g_clear_pointer(target, g_free);
+        g_clear_pointer(date, g_free);
+    }
+    return ok;
+}
+
+char* pathfix_path_date(const Naming* n, const char* rel) {
+    NameParts    p;
+    NDate        fo = {0};
+    const NDate* d;
+    if (naming_match(n, rel, &p))
+        d = p.fdate.prec >= p.ddate.prec ? &p.fdate : &p.ddate;
+    else if (naming_file_date(n, rel, &fo)) /* the folders do not read: the file name alone */
+        d = &fo;
+    else
+        return NULL;
+    char* r = NULL;
+    switch (d->prec) {
+        case 0:
+            break;
+        case 1:
+            r = g_strdup_printf("%04d", d->v[1]);
+            break;
+        case 2:
+            r = g_strdup_printf("%04d-%02d", d->v[1], d->v[2]);
+            break;
+        case 3:
+            r = g_strdup_printf("%04d-%02d-%02d", d->v[1], d->v[2], d->v[3]);
+            break;
+        case 4:
+        case 5:
+            r = g_strdup_printf("%04d-%02d-%02dT%02d:%02d", d->v[1], d->v[2], d->v[3], d->v[4], d->v[5]);
+            break;
+        default:
+            r = g_strdup_printf("%04d-%02d-%02dT%02d:%02d:%02d", d->v[1], d->v[2], d->v[3], d->v[4], d->v[5], d->v[6]);
+            break;
+    }
+    naming_parts_clear(&p);
+    return r;
+}
+
+int pathfix_set_date(const char* path, const char* date, char* err, size_t errlen) {
+    XmpMeta m = {0};
+    if (xmp_read_meta(path, &m) != 0) {
+        g_snprintf(err, errlen, "cannot read its metadata");
+        return -1;
+    }
+    int rc = xmp_write_all(path, NULL, -1, m.comment, date, 1, err, errlen);
+    xmp_meta_clear(&m);
+    return rc == 0 ? 0 : -1;
 }
 
 /* --check-paths / --fix-paths. */
@@ -615,16 +755,33 @@ long pathfix_run(const PhotoList* pl,
     GHashTable* rows      = cache_file ? index_load(cache_file, NULL) : NULL;
     GHashTable* claimed   = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     GHashTable* moved     = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free); /* old rel -> new rel */
+    GHashTable* dated     = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free); /* (new) rel -> date */
     long        cnt[PF_N] = {0};
     long        nfail     = 0;
     for (size_t i = 0; i < pl->n; i++) {
         const char* path = pl->paths[i];
         const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
-        char*       date = date_for(rows, path, rel);
+        const char* ty   = NULL;
+        char*       date = date_for(rows, path, rel, &ty);
         char*       to   = NULL;
         char*       why  = NULL;
-        PfKind      k    = pathfix_plan(n, root, rel, date, convert, claimed, &to, &why);
-        if (k == PF_FIX || k == PF_CONVERT) {
+        char*       sd   = NULL;
+        PfKind      k    = pathfix_plan(n, root, rel, date, convert, claimed, &to, &why, &sd, ty);
+        if (k == PF_DATE) {
+            char err[200] = "";
+            if (!fix)
+                fprintf(out, "%s: %s\n", rel, why);
+            else if (pathfix_set_date(path, sd, err, sizeof err) == 0) {
+                fprintf(out, "%s: date %s from its path (done)\n", rel, sd);
+                g_hash_table_replace(dated, g_strdup(rel), g_strdup(sd));
+            }
+            else {
+                nfail++;
+                cnt[k]--;
+                fprintf(out, "%s: date %s from its path (FAILED: %s)\n", rel, sd, err);
+            }
+        }
+        else if (k == PF_FIX || k == PF_CONVERT) {
             if (!fix)
                 fprintf(out, "%s -> %s  (%s)\n", rel, to, why);
             else {
@@ -632,9 +789,17 @@ long pathfix_run(const PhotoList* pl,
                 char* abs      = g_build_filename(root, to, NULL);
                 int   rc = k == PF_CONVERT ? pathfix_convert(root, path, abs, naming_jpeg_quality(n), err, sizeof err)
                                            : pathfix_move(root, path, abs, err, sizeof err);
-                if (rc == 0) {
+                if (rc == 0 && sd && pathfix_set_date(abs, sd, err, sizeof err) != 0) {
+                    g_hash_table_replace(moved, g_strdup(rel), g_strdup(to));
+                    nfail++;
+                    cnt[k]--;
+                    fprintf(out, "%s -> %s  (moved, but the date FAILED: %s)\n", rel, to, err);
+                }
+                else if (rc == 0) {
                     fprintf(out, "%s -> %s  (%s: done)\n", rel, to, why);
                     g_hash_table_replace(moved, g_strdup(rel), g_strdup(to));
+                    if (sd)
+                        g_hash_table_replace(dated, g_strdup(to), g_strdup(sd));
                 }
                 else {
                     nfail++;
@@ -655,9 +820,17 @@ long pathfix_run(const PhotoList* pl,
         cnt[k]++;
         g_free(to);
         g_free(why);
+        g_free(sd);
         g_free(date);
     }
-    fprintf(out, "%zu photos: %ld fine, %ld %s, ", pl->n, cnt[PF_OK], cnt[PF_FIX], fix ? "moved" : "to fix");
+    fprintf(out,
+            "%zu photos: %ld fine, %ld %s, %ld %s, ",
+            pl->n,
+            cnt[PF_OK],
+            cnt[PF_FIX],
+            fix ? "moved" : "to fix",
+            cnt[PF_DATE],
+            fix ? "dated from their paths" : "to date from their paths");
     if (convert)
         fprintf(out, "%ld %s, %ld animated kept, ", cnt[PF_CONVERT], fix ? "converted" : "to convert", cnt[PF_KEPT]);
     fprintf(out,
@@ -670,7 +843,7 @@ long pathfix_run(const PhotoList* pl,
     if (fix && nfail)
         fprintf(out, ", %ld FAILED", nfail);
     fputc('\n', out);
-    if (g_hash_table_size(moved)) { /* keep the index file and the remembered photo pointing at the right files */
+    if (g_hash_table_size(moved) || g_hash_table_size(dated)) { /* keep the index file and the remembered photo right */
         if (rows) {
             GHashTableIter it;
             gpointer       k;
@@ -685,6 +858,21 @@ long pathfix_run(const PhotoList* pl,
                     struct stat st;
                     g_free(r->path);
                     r->path = g_strdup(nr);
+                    if (stat(np, &st) == 0) {
+                        g_free(r->stamp);
+                        r->stamp = media_stamp(np, &st);
+                        r->size  = st.st_size;
+                    }
+                    g_free(r->type); /* a converted photo is something else now */
+                    r->type = g_strdup(media_type(np));
+                    g_free(np);
+                }
+                const char* nd = g_hash_table_lookup(dated, r->path);
+                if (nd) {
+                    char*       np = g_build_filename(root, r->path, NULL);
+                    struct stat st;
+                    g_free(r->date);
+                    r->date = g_strdup(nd);
                     if (stat(np, &st) == 0) {
                         g_free(r->stamp);
                         r->stamp = media_stamp(np, &st);
@@ -714,7 +902,8 @@ long pathfix_run(const PhotoList* pl,
         g_hash_table_destroy(rows);
     g_hash_table_destroy(claimed);
     g_hash_table_destroy(moved);
-    return (fix ? nfail : cnt[PF_FIX] + cnt[PF_CONVERT]) + cnt[PF_CONFLICT] + cnt[PF_TAKEN];
+    g_hash_table_destroy(dated);
+    return (fix ? nfail : cnt[PF_FIX] + cnt[PF_CONVERT] + cnt[PF_DATE]) + cnt[PF_CONFLICT] + cnt[PF_TAKEN];
 }
 
 /* --test-only=tags. */
@@ -777,7 +966,7 @@ void pathfix_dump(const PhotoList* pl,
                   const char*      cache_file,
                   int              convert,
                   FILE*            out) {
-    static const char* const kname[] = {"ok", "fix", "convert", "conflict", "taken", "unknown", "left", "kept"};
+    static const char* const kname[] = {"ok", "fix", "convert", "conflict", "taken", "unknown", "left", "kept", "date"};
     size_t                   rl      = strlen(root);
     GHashTable*              rows    = cache_file ? index_load(cache_file, NULL) : NULL;
     GHashTable*              claimed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -785,14 +974,15 @@ void pathfix_dump(const PhotoList* pl,
     for (size_t i = 0; i < pl->n; i++) {
         const char* path = pl->paths[i];
         const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
-        char*       date = date_for(rows, path, rel);
+        const char* ty   = NULL;
+        char*       date = date_for(rows, path, rel, &ty);
         NameParts   p;
         int         m   = naming_match(n, rel, &p);
         char*       fd  = m ? dtext(&p.fdate) : g_strdup("-");
         char*       dd  = m ? dtext(&p.ddate) : g_strdup("-");
         char*       to  = NULL;
         char*       why = NULL;
-        PfKind      k   = pathfix_plan(n, root, rel, date, convert, claimed, &to, &why);
+        PfKind      k   = pathfix_plan(n, root, rel, date, convert, claimed, &to, &why, NULL, ty);
         fprintf(out,
                 "%s | %s | %s | %s | %s | %s | %s | %s | %s | %s\n",
                 rel,

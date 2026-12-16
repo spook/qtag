@@ -1,5 +1,5 @@
 .\" qtag.cfg(5): the qtag tagging policy file. Format with: man -l doc/qtag.cfg.5
-.TH QTAG.CFG 5 "December 2026" "qtag 1.4.1" "File Formats"
+.TH QTAG.CFG 5 "December 2026" "qtag 1.5.0" "File Formats"
 .SH NAME
 qtag.cfg \- configuration for qtag: tagging policy, photo folders, file naming
 .SH SYNOPSIS
@@ -169,7 +169,7 @@ or
 .BR \- ):
 without one, a time could not be told from a serial number, so
 .B 125331
-in a name is always a serial number, never 12:53:31.
+in a name is a serial number, not 12:53:31, except in the known names below.
 An empty pattern switches all of this off.
 .TP
 .BI "undated-string = " word
@@ -277,8 +277,9 @@ Every folder must be a date
 the undated word, or a date and the undated word
 .RB ( 1979\-undated );
 a library's top folder is fine too.
-Any other folder (\fBmisc\fR, \fBhawaii\fR) makes the name unreadable, and it is
-left alone.
+In any other folder (\fBmisc\fR, \fBhawaii\fR) only the file name is read: when it
+has a date, the photo moves to where that date belongs; when it does not, the name is
+unreadable and left alone.
 .IP \(bu
 In the file name, only the first number can be a date, and only when it is a run of 8,
 6 or 4 digits (or YYYY\-MM\-DD with one separator) not inside a word, and makes sense
@@ -306,6 +307,15 @@ slug
 .BR IMG ,
 and becomes
 .BR 2019/0511/20190511\-125331\-img.jpg .
+.IP \(bu
+Known names: in
+.IB YYYYMMDD \- HHMMSS \-screenshot. ext
+(as Ubuntu names screenshots) the six digits are also the time, so
+.B 20230518\-183537\-screenshot.png
+reads as 2023\-05\-18 18:35:37 (serial
+.BR 183537 ,
+slug
+.BR screenshot ).
 .PP
 The same rules for dates hold when reading through the pattern.
 A name that cannot be read is never renamed, moved or converted.

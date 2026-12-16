@@ -17,7 +17,7 @@ void import_collect(const GPtrArray* paths, PhotoList* out) {
         const char* p = paths->pdata[i];
         if (g_file_test(p, G_FILE_TEST_IS_DIR))
             photolist_add_dir(out, p, 1);
-        else if (g_file_test(p, G_FILE_TEST_IS_REGULAR) && media_kind(p) != MEDIA_NONE)
+        else if (g_file_test(p, G_FILE_TEST_IS_REGULAR) && (media_kind(p) != MEDIA_NONE || media_sniff_ext(p)))
             photolist_add(out, p);
     }
     photolist_sort(out);
@@ -75,11 +75,18 @@ static char* render_rel(const Naming* n,
 }
 
 char* import_target(const Naming* n, const char* root, const char* src, GHashTable* claimed, int* dup) {
-    *dup         = 0;
-    char* base   = g_path_get_basename(src);
-    char* abs    = NULL;
-    char* dstamp = NULL;
+    *dup = 0;
+    /* a file whose name does not say what it is (no extension, or a meaningless one): the contents decide */
+    const char* sn     = media_kind(src) == MEDIA_NONE ? media_sniff_ext(src) : NULL;
+    char*       base   = g_path_get_basename(src);
+    char*       abs    = NULL;
+    char*       dstamp = NULL;
     if (!naming_on(n)) {
+        if (sn) {
+            char* nb = g_strdup_printf("%s.%s", base, sn);
+            g_free(base);
+            base = nb;
+        }
         for (int k = 1;; k++) {
             char* name = base;
             if (k > 1) {
@@ -116,6 +123,14 @@ char* import_target(const Naming* n, const char* root, const char* src, GHashTab
         ext  = g_strdup(p.ext ? p.ext : "");
         if (!own && p.fdate.prec > 0)
             d = p.fdate;
+        if (sn) {
+            g_free(ext);
+            ext = g_strdup(sn);
+        }
+    }
+    else if (sn) {
+        slug = g_strdup(base);
+        ext  = g_strdup(sn);
     }
     else {
         char* dot = strrchr(base, '.');

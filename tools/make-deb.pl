@@ -107,11 +107,12 @@ for my $m (['doc/qtag.1', 'man1', 'qtag.1'], ['doc/qtag.cfg.5', 'man5', 'qtag.cf
 put('data/qtag.desktop', "$stage/usr/share/applications/qtag.desktop",            0644);
 put('data/qtag.svg',     "$stage/usr/share/icons/hicolor/scalable/apps/qtag.svg", 0644);
 
-
-# Documentation: README, copyright, changelog.
+# Documentation: README, user's guide, copyright, changelog.
 my $docdir = "$stage/usr/share/doc/qtag";
 put('README.md', "$docdir/README.md", 0644);
 run('gzip', '-9n', "$docdir/README.md");
+put('USER-GUIDE.md', "$docdir/USER-GUIDE.md", 0644);
+run('gzip', '-9n', "$docdir/USER-GUIDE.md");
 
 spew("$docdir/copyright", <<"END");
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/

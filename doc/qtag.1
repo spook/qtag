@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.4.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.5.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -156,7 +156,11 @@ is what changes
 (its spelling, such as
 .B .JPEG
 to
-.BR .jpg ),
+.BR .jpg ,
+or the one its contents call for, such as a PNG named
+.BR .jpg :
+.RI \(lq "extension (it is a PNG file)" \(rq;
+camera raws built on TIFF keep theirs),
 .BR folder ),
 .B CONFLICT
 (the date in its path is not the photo's own date),
@@ -164,6 +168,17 @@ to
 (the new name is already in use), or
 .IB path ": does not fit the naming pattern"
 for names that cannot be read (left alone).
+A photo with no date of its own (no Date field and no EXIF date) whose path has one
+is also listed:
+.IB path ": no date of its own: set " date " from its path" \fR,\fP
+and a photo that also moves gets
+.RI \(lq "; date " DATE " from its path" \(rq
+added to its reason.
+The date is as precise as the path's (a year, a month, a day, a time).
+A photo in a folder that is not a date (such as
+.BR misc/web )
+whose file name has a date is read from its file name alone, and moved to where
+that date belongs.
 Names the pattern did not write, such as an older layout of folders or a camera's
 .BR IMG_20190511_125331.JPG ,
 are read by looking for a plausible date; see
@@ -200,7 +215,9 @@ move them in instead of copying.
 As
 .BR \-\-check\-paths ,
 but rename and move each photo that is simply in the wrong place (and its sidecar),
-making folders as needed and removing the ones left empty.
+making folders as needed and removing the ones left empty, and write the date of
+each photo's path into the Date field (photoshop:DateCreated) of every photo that has
+no date of its own.
 Date conflicts and names already in use are reported and left alone (fix those by
 hand, or tick them in the Tools window).
 The index file and the remembered last photo follow the moves.
@@ -385,6 +402,14 @@ Edit the photo's date, comment. With several photos selected in the grid, the da
 them (Enter, or leaving the box): the parts typed replace the photos' parts and the parts left out stay, so 2007 keeps month and day,
 2007\-06 keeps the day, 2007\-06\-15 replaces all and 00 clears a part (2007\-00\-00 leaves only the year). A queued
 background job; the files are then renamed and moved to match, as for one photo.
+Above the two sync boxes the pane shows the photo's
+.B Pixel Size
+(upright; for a video its
+.BR Resolution ,
+read from the headers of MP4, MOV (old QuickTime too), 3GP, MKV, WebM, AVI, MPEG, FLV and WMV files,
+turned as a phone recorded it; in the single view, the size it plays at when the header does not say) and
+.B File Size
+(in kB, MB or GB of 1000); both are dimmed and empty with several photos selected.
 The divider under the comment box sets its height; the divider above the
 details sets the height of the whole details pane.
 Beside the date,
@@ -508,16 +533,33 @@ Check every photo's file name and folder against its date under the
 pattern, as
 .B \-\-check\-paths
 does, once the startup scan is done.
+The check runs in the background with a count of the photos read; while it runs,
+.B Check
+reads
+.BR Stop .
 The list shows each photo that is not where the pattern says, what it would become
-and why.
-Photos simply in the wrong place are ticked; date conflicts can be ticked to fix them
-anyway; taken names and names the pattern cannot read cannot.
+and why, and each photo with no date of its own whose path has one
+.RB ( "set date" ).
+Photos simply in the wrong place, and the ones to date, are ticked; taken names and
+names the pattern cannot read cannot be.
+A date conflict's box goes round three ways:
+.B use tag date
+(ticked: the photo moves to its own date),
+.B use name date
+(a dash: the date in its path goes into its Date field, with a time only when the name
+gives one, and it moves only if its folder is not that date's), and back to
+.B date conflict
+(left alone).
+.B Would become
+shows where it goes.
+Right-click sets all the selected rows at once, and offers Select all.
 .B Also convert stills
 adds the stills in formats that are not allowed, as
 .B \-\-convert
 does.
 .B Fix
-renames and moves the ticked photos in the background, after asking; there is no undo.
+renames and moves the ticked photos, and writes the path's date into the Date field
+of the ones with no date of their own, in the background, after asking; there is no undo.
 .SH READ-ONLY MODE
 With
 .BR \-r
@@ -781,8 +823,8 @@ Plain CSV, one line per photo:
 .RS
 .PP
 .EX
-path,size,changed,date,rating,tag,tag,...
-2019/img 01.jpg,336020,1796521177.791107264,1999\-12\-25,4,People/Jane Doe
+path,size,changed,date,rating,type,tag,tag,...
+2019/img 01.jpg,336020,1796521177.791107264,1999\-12\-25,4,jpg,People/Jane Doe
 .EE
 .PP
 The path is relative to
@@ -791,9 +833,17 @@ The path is relative to
 is the file's status-change time (seconds.nanoseconds), which every write changes;
 a photo whose size and change time still match its line is not opened at startup;
 .I rating
-is its xmp:Rating (empty when it has none).
-A file in an older format (no rating in its header line) is ignored and written afresh,
-so every photo is read once.
+is its xmp:Rating (empty when it has none);
+.I type
+is what the file's contents are, as an extension
+.RB ( jpg ", " png ", " mp4 ;
+.B \-
+when they are none qtag knows), found when the photo is read, so
+.B \-\-check\-paths
+and Tools can tell a wrong extension without opening every file.
+A file in an older format with no rating in its header line is ignored and written afresh,
+so every photo is read once; one with a rating but no type keeps its lines, and the
+type of each photo is filled in by the next scan (a quick look at the start of each file).
 Lines starting with # are comments; fields are quoted only when they contain a comma or a quote.
 The file is saved when the scan finishes and on quit.
 It can be deleted at any time; the next start reads every photo again.
