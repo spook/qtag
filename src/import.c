@@ -187,18 +187,42 @@ char* import_target(const Naming* n, const char* root, const char* src, GHashTab
     return abs;
 }
 
-int import_discard(const char* src, const char* dup_to) {
+int import_trash(const char* src, const char* kept, char* err, size_t errlen) {
     struct stat a;
     struct stat b;
-    if (stat(src, &a) != 0 || stat(dup_to, &b) != 0 || (a.st_dev == b.st_dev && a.st_ino == b.st_ino))
+    if (stat(src, &a) != 0 || (kept && stat(kept, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino))
         return 0;
-    g_remove(src);
-    if (media_uses_sidecar(src)) {
+    GFile*  f  = g_file_new_for_path(src);
+    GError* e  = NULL;
+    int     rc = 1;
+    if (!g_file_trash(f, NULL, &e)) {
+        g_snprintf(err, errlen, "it could not go to the Trash: %s", e->message);
+        g_error_free(e);
+        rc = -1;
+    }
+    g_object_unref(f);
+    if (rc > 0 && media_uses_sidecar(src)) {
         char* sc = media_sidecar(src);
-        g_remove(sc);
+        if (g_file_test(sc, G_FILE_TEST_EXISTS)) {
+            GFile* sf = g_file_new_for_path(sc);
+            g_file_trash(sf, NULL, NULL);
+            g_object_unref(sf);
+        }
         g_free(sc);
     }
-    return 1;
+    return rc;
+}
+
+/* The end of an import line for a source that --move takes away: what happened to it. kept counts the failures. */
+static const char* gone_note(int r, const char* err, long* kept) {
+    static char b[260];
+    if (r > 0)
+        return ", moved to the Trash";
+    if (r == 0)
+        return "";
+    (*kept)++;
+    g_snprintf(b, sizeof b, ", left where it is: %s", err);
+    return b;
 }
 
 /* Copy or move one file, never over another. */
@@ -354,16 +378,6 @@ void import_tmp_clear(char* tmpdir) {
     g_free(tmpdir);
 }
 
-/* Remove a converted photo's original. */
-void import_remove_original(const char* src) {
-    g_remove(src);
-    if (media_uses_sidecar(src)) {
-        char* sc = media_sidecar(src);
-        g_remove(sc);
-        g_free(sc);
-    }
-}
-
 /* Bring the photos among srcs into the library (see import.h). */
 long import_run(const GPtrArray* srcs, const char* root, const Naming* n, const ImportOpts* o, FILE* out) {
     PhotoList   pl  = {0};
@@ -373,6 +387,7 @@ long import_run(const GPtrArray* srcs, const char* root, const Naming* n, const 
     long        mg  = 0;
     long        cv  = 0;
     long        bad = 0;
+    long        kp  = 0; /* --move: sources that could not go to the Trash */
     size_t      rl  = strlen(root);
     Dedupe*     dd  = o->dedupe ? dedupe_open(root, o->cache, o->policy, o->prefer_new) : NULL;
     if (dd)
@@ -433,11 +448,9 @@ long import_run(const GPtrArray* srcs, const char* root, const Naming* n, const 
                         same,
                         o->dry_run && rc > 0 ? "would merge " : "",
                         note->str,
-                        !o->move                    ? ""
-                        : o->dry_run                ? ", would remove it"
-                        : conv                      ? (import_remove_original(src), ", removed")
-                        : import_discard(src, into) ? ", removed"
-                                                    : "");
+                        !o->move     ? ""
+                        : o->dry_run ? ", would move it to the Trash"
+                                     : gone_note(import_trash(src, into, err, sizeof err), err, &kp));
                 mg++;
             }
             g_string_free(note, TRUE);
@@ -456,22 +469,25 @@ long import_run(const GPtrArray* srcs, const char* root, const Naming* n, const 
                 fprintf(out,
                         "%s: already there%s\n",
                         src,
-                        o->move && !o->dry_run && (conv ? (import_remove_original(src), 1) : import_discard(src, to))
-                            ? ", removed"
-                            : "");
+                        !o->move     ? ""
+                        : o->dry_run ? ", would move it to the Trash"
+                                     : gone_note(import_trash(src, to, err, sizeof err), err, &kp));
                 du++;
             }
             else if (o->dry_run || import_file(work, to, conv ? 1 : o->move, err, sizeof err) == 0) {
-                if (!o->dry_run && conv && o->move)
-                    import_remove_original(src);
+                const char* g = !o->dry_run && conv && o->move /* the original HEIC: kept, in the Trash */
+                                    ? gone_note(import_trash(src, to, err, sizeof err), err, &kp)
+                                    : "";
                 fprintf(out,
-                        "%s -> %s%s\n",
+                        "%s -> %s%s%s\n",
                         src,
                         !strncmp(to, root, rl) && to[rl] == '/' ? to + rl + 1 : to,
-                        o->dry_run ? (conv ? (o->move ? "  (would convert and move)" : "  (would convert and copy)")
+                        o->dry_run ? (conv ? (o->move ? "  (would convert; the original to the Trash)"
+                                                      : "  (would convert and copy)")
                                            : (o->move ? "  (would move)" : "  (would copy)"))
                         : conv     ? "  (converted)"
-                                   : "");
+                                   : "",
+                        g);
                 if (dd && !(o->dry_run && conv)) {
                     if (o->dry_run)
                         dedupe_add_planned(dd, src, to);
@@ -504,11 +520,14 @@ long import_run(const GPtrArray* srcs, const char* root, const Naming* n, const 
         fprintf(out, " (%ld converted)", cv);
     if (o->dedupe)
         fprintf(out, ", %ld merged", mg);
-    fprintf(out, ", %ld already there, %ld failed\n", du, bad);
+    fprintf(out, ", %ld already there, %ld failed", du, bad);
+    if (kp)
+        fprintf(out, ", %ld left where they were (no Trash)", kp);
+    fputc('\n', out);
     dedupe_free(dd);
     for (int k = 0; k < 3; k++)
         sigaction(sigs[k], &was[k], NULL);
     g_hash_table_destroy(cl);
     photolist_free(&pl);
-    return bad;
+    return bad + kp;
 }

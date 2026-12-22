@@ -14,7 +14,8 @@ my $in  = "$dir/in";
 $ENV{XDG_CONFIG_HOME} = "$dir/config";
 $ENV{XDG_STATE_HOME}  = "$dir/state";
 $ENV{XDG_DATA_HOME}   = "$dir/data";
-make_path( "$dir/config/qtag", "$lib/2020/1225", $in );
+$ENV{HOME}            = $dir;    # its Trash is $dir/data/Trash, never the real one
+make_path( "$dir/config/qtag", "$lib/2020/1225", $in, "$dir/data/Trash" );
 my $cfg = "$dir/config/qtag/qtag.cfg";
 
 sub write_cfg {
@@ -86,8 +87,9 @@ is( $? >> 8, 2, 'a bad --dedupe value is a usage error' );
 # --move removes the original once merged
 system( 'cp', "$in/IMG_001.jpg", "$in/IMG_002.jpg" );
 $out = `./qtag --import=$in/IMG_002.jpg --dedupe --move $lib 2>&1`;
-like( $out, qr/same picture as .*, removed/, '--move: the merged original is removed' );
-ok( !-e "$in/IMG_002.jpg", '--move: it is gone' );
+like( $out, qr/same picture as .*, moved to the Trash/, '--move: the merged original goes to the Trash' );
+ok( !-e "$in/IMG_002.jpg", '--move: it is gone from where it was' );
+ok( -e "$dir/data/Trash/files/IMG_002.jpg", '--move: it is in the Trash' );
 
 # the config file turns it on; --no-dedupe turns it off again
 make_path("$dir/in2");

@@ -115,6 +115,12 @@ right-aligned). The version number lives in `src/version.h`, the man pages and `
 
 ## Release notes
 
+### 1.7.1 (2026-12-22)
+- `--move` and Shift-drop no longer delete a source outright: one that is not brought in itself (a duplicate of a photo
+  already in the library, one merged into it, or an HEIC/AVIF whose JPEG was made) goes to the Trash, with its sidecar.
+  When the Trash cannot take it (a drive without one) it is left where it is and the report says so.
+- `--reindex` shows progress on stderr when it takes more than a couple of seconds.
+
 ### 1.7.0 (2026-12-22)
 - `--import` with a path that does not exist is an error (exit 2), with a hint when it starts with a literal `~`
   (`--import=~/dir`: the shell does not expand it); a named file that is not a photo or video is reported as skipped.
@@ -132,7 +138,7 @@ right-aligned). The version number lives in `src/version.h`, the man pages and `
   picture (a JPEG's image data, tags and other metadata ignored) among every photo in the library, whatever its name or
   folder. A match is not brought in again: its tags, comment, date and rating are merged into the photo already there
   (tags are added, comments joined with ` | `, a date or rating one copy lacks is taken, and `prefer` says whose wins
-  when they differ). With `--move` the original is then removed. `--no-dedupe` and `--dry-run` go with it.
+  when they differ). With `--move` the original is then moved to the Trash. `--no-dedupe` and `--dry-run` go with it.
   The library's picture hashes are kept in `qtag-content.csv` (a cache).
 ### 1.5.1 (2026-12-22)
 - With several photos selected in the grid, the comment box is no longer disabled: text typed there is appended to the

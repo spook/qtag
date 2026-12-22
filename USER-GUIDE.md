@@ -356,7 +356,7 @@ and rating are **merged into the photo already there**, which keeps its name and
 - A date or rating only one of the two has is taken.
 - If both have one and they differ, `prefer` decides: `existing` (the default) keeps the library's, `new` takes the
   imported copy's. A date changed this way does not rename the photo: run Tools Check (or `--fix-paths`) to move it.
-- When moving (Shift, or `--move`), the original is removed once it has been merged. Copies repeated within the one
+- When moving (Shift, or `--move`), the original goes to the Trash once it has been merged. Copies repeated within the one
   import are found too.
 
 The first import with this on reads each library photo once; the results are kept in `qtag-content.csv` in the
@@ -614,7 +614,7 @@ are animated GIFs and WebPs, raw files or videos.
 or drop them, and when Tools Check / Fix looks at a library that has them (no `--convert` needed). The JPEG keeps the
 date taken, the GPS position, the camera details and the colour profile, is turned upright, and is saved at
 `heif-jpeg-quality` (default 97: close to the original's look, but a file two or three times the size of the HEIC;
-lower it to save space). The original is left alone when you copy, and removed when you move. Importing the same HEIC
+lower it to save space). The original is left alone when you copy, and goes to the Trash when you move. Importing the same HEIC
 twice does not make a second copy. To keep them as they are instead, with their tags in a sidecar file, put this in
 the config:
 

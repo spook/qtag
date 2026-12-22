@@ -13,7 +13,8 @@ my $in  = "$dir/in";
 $ENV{XDG_CONFIG_HOME} = "$dir/config";
 $ENV{XDG_STATE_HOME}  = "$dir/state";
 $ENV{XDG_DATA_HOME}   = "$dir/data";
-make_path( "$dir/config/qtag", "$lib/2020/1225", "$in/sub" );
+$ENV{HOME}            = $dir;    # its Trash is $dir/data/Trash, never the real one
+make_path( "$dir/config/qtag", "$lib/2020/1225", "$in/sub", "$dir/data/Trash" );
 open my $uc, '>', "$dir/config/qtag/qtag.cfg" or die;
 print $uc "[naming]\npattern = %Y/%m%d/%Y%m%d-{serial}-{slug}.{ext}\n";
 close $uc;

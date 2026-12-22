@@ -25,9 +25,10 @@ char* import_target(const Naming* n, const char* root, const char* src, GHashTab
  * error (err says why; nothing is left half done). */
 int import_file(const char* src, const char* to, int move, char* err, size_t errlen);
 
-/* A move of a photo that is already in the library (identical, at dup_to): the original and its sidecar are
- * removed, unless they are that very file. 1 if removed. */
-int import_discard(const char* src, const char* dup_to);
+/* --move, for a source that is not brought in itself (the library has its picture, or its JPEG): src and its sidecar go
+ * to the Trash, unless src is the file kept (then 0). 1 when done, -1 when the Trash would not take it (err says why;
+ * src is left where it is). */
+int import_trash(const char* src, const char* kept, char* err, size_t errlen);
 
 /* Is the still at src converted to a JPEG on its way in: its format is in always-convert (HEIC, AVIF), or convert is
  * on and the format is not allowed? (The format is read from its contents when its name says nothing.) */
@@ -43,9 +44,6 @@ void import_clear_stale(const char* root);
 
 /* Remove a folder made by import_convert, and what is left in it. */
 void import_tmp_clear(char* tmpdir);
-
-/* The original of a converted photo, and its sidecar, are no longer needed (a move). */
-void import_remove_original(const char* src);
 
 /* What qtag --import does besides copying. */
 typedef struct {

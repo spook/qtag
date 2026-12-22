@@ -5,6 +5,7 @@
 #include <glib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "index.h"
 #include "layout.h"
@@ -82,7 +83,23 @@ int reindex_run(const PhotoList* pl, const char* root, const char* cache_file, i
     long        kept = 0;
     long        read = 0;
     long        gone = 0;
+    gboolean    tty  = isatty(2);
+    gint64      t0   = g_get_monotonic_time();
+    gint64      tl   = t0;
+    gboolean    said = FALSE;
     for (size_t i = 0; i < pl->n; i++) {
+        gint64 now = g_get_monotonic_time();
+        if (now - t0 > 2 * G_USEC_PER_SEC && now - tl > (tty ? G_USEC_PER_SEC / 2 : 30 * G_USEC_PER_SEC)) {
+            fprintf(stderr,
+                    tty ? "\rqtag: reindexing: %zu of %zu photos (%ld read, %ld unchanged)"
+                        : "qtag: reindexing: %zu of %zu photos (%ld read, %ld unchanged)\n",
+                    i,
+                    pl->n,
+                    read,
+                    kept);
+            tl   = now;
+            said = TRUE;
+        }
         const char* path = pl->paths[i];
         const char* rel  = !strncmp(path, root, rl) && path[rl] == '/' ? path + rl + 1 : path;
         IndexRow*   lr   = old ? g_hash_table_lookup(old, rel) : NULL;
@@ -98,6 +115,8 @@ int reindex_run(const PhotoList* pl, const char* root, const char* cache_file, i
             g_ptr_array_add(rows, nr);
         g_hash_table_add(seen, (gpointer)rel);
     }
+    if (said && tty)
+        fprintf(stderr, "\r\033[K");
     if (!whole && prev) {
         GHashTableIter it;
         gpointer       k;

@@ -73,6 +73,7 @@ typedef struct Job {
     GPtrArray* merged;  /* import with dd: the library photos that had a copy's tags merged in */
     int        nmerged; /* import with dd: how many dropped photos were merged instead of brought in */
     int        nthere;  /* import: how many converted photos were already in the library */
+    int        nkept;   /* import, move: sources that could not go to the Trash */
     int        merge;   /* import: dedupe is on (dd is open): merge a photo whose picture is there */
     char*      first_err;
     long       total;
@@ -5960,6 +5961,19 @@ static void queue_move(GPtrArray* from, GPtrArray* to, guint8* conv) {
  */
 
 /* Background: copy or move each dropped photo (and its sidecar) to its place. */
+/* Import thread, --move: a source not brought in itself goes to the Trash; when it cannot, say so once. */
+static void job_trash(Job* j, const char* src, const char* kept) {
+    char err[200] = "";
+    if (import_trash(src, kept, err, sizeof err) < 0) {
+        g_atomic_int_inc(&j->nkept);
+        if (!j->first_err) {
+            char* b      = g_path_get_basename(src);
+            j->first_err = g_strdup_printf("%s was left where it is: %s", b, err);
+            g_free(b);
+        }
+    }
+}
+
 static gpointer import_thread(gpointer p) {
     Job* j = p;
     lowprio_thread(0);
@@ -5983,12 +5997,8 @@ static gpointer import_thread(gpointer p) {
             if (into && j->merge) { /* the picture is already in the library: its tags and the rest go into that one */
                 g_mutex_lock(&write_lock);
                 int mr = dedupe_merge(j->dd, work, into, 0, NULL, err, sizeof err);
-                if (mr >= 0 && j->move) {
-                    if (conv)
-                        import_remove_original(src);
-                    else
-                        import_discard(src, into);
-                }
+                if (mr >= 0 && j->move)
+                    job_trash(j, src, into);
                 if (mr >= 0) {
                     g_atomic_int_inc(&j->nmerged);
                     g_ptr_array_add(j->merged, g_strdup(into));
@@ -5998,7 +6008,7 @@ static gpointer import_thread(gpointer p) {
             }
             else if (into) { /* a converted photo whose picture is there already */
                 if (j->move)
-                    import_remove_original(src);
+                    job_trash(j, src, into);
                 g_atomic_int_inc(&j->nthere);
             }
             else {
@@ -6018,14 +6028,14 @@ static gpointer import_thread(gpointer p) {
                 }
                 if (dup) {
                     if (j->move)
-                        import_remove_original(src);
+                        job_trash(j, src, to);
                     g_atomic_int_inc(&j->nthere);
                 }
                 else {
                     g_mutex_lock(&write_lock);
                     int rc = import_file(work, to, conv ? 1 : j->move, err, sizeof err);
                     if (rc == 0 && conv && j->move)
-                        import_remove_original(src);
+                        job_trash(j, src, to);
                     g_mutex_unlock(&write_lock);
                     if (rc == 0 && j->dd)
                         dedupe_add(j->dd, to);
@@ -6140,6 +6150,12 @@ static void import_finish(Job* j) {
                     j->move ? "moved in" : "copied in",
                     j->first_err);
     }
+    else if (j->nkept)
+        toast_error("%d photo(s) %s, but %d original(s) could not go to the Trash: %s",
+                    j->changed + j->nmerged + j->nthere,
+                    j->move ? "moved in" : "copied in",
+                    j->nkept,
+                    j->first_err);
     else if (j->nmerged || j->nthere)
         status("%d %s, %d merged into photos already there, %d already there",
                j->changed,
@@ -6167,8 +6183,9 @@ static void import_queue(GPtrArray* srcs, gboolean move) {
         int   dup = 0;
         char* to  = import_target(A.naming, A.root, pl.paths[i], cl, &dup);
         if ((dup && !merge) || !strcmp(to, pl.paths[i])) { /* with dedupe an identical one is merged in the job */
-            if (dup && move)
-                import_discard(pl.paths[i], to); /* identical to one already in: the move leaves just that one */
+            char terr[200] = "";
+            if (dup && move && import_trash(pl.paths[i], to, terr, sizeof terr) < 0) /* the move leaves just that one */
+                toast_error("%s was left where it is: %s", pl.paths[i], terr);
             du++;
             g_free(to);
             continue;

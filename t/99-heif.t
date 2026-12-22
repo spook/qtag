@@ -16,7 +16,8 @@ my $in  = "$dir/in";
 $ENV{XDG_CONFIG_HOME} = "$dir/config";
 $ENV{XDG_STATE_HOME}  = "$dir/state";
 $ENV{XDG_DATA_HOME}   = "$dir/data";
-make_path( "$dir/config/qtag", "$lib/2020/1225", $in );
+$ENV{HOME}            = $dir;    # its Trash is $dir/data/Trash, never the real one
+make_path( "$dir/config/qtag", "$lib/2020/1225", $in, "$dir/data/Trash" );
 my $cfg = "$dir/config/qtag/qtag.cfg";
 
 sub write_cfg {
@@ -84,7 +85,9 @@ system( 'jpegtran', '-copy', 'all', '-flip', 'horizontal', '-outfile', "$dir/bas
 system( 'heif-enc', '--avif', '-q', '60', "$dir/base2.jpg", '-o', "$dir/in2/two.avif" );
 $out = `./qtag --import=$dir/in2 --move $lib 2>&1`;
 like( $out, qr/two\.avif -> 2019\/0511\/\S*two\.jpg  \(converted\)/, '--move: converted' ) or diag $out;
-ok( !-e "$dir/in2/two.avif", '--move: the original is gone' );
+ok( !-e "$dir/in2/two.avif", '--move: the original is gone from where it was' );
+like( $out, qr/\(converted\), moved to the Trash/, '--move: the original is said to be in the Trash' );
+ok( -e "$dir/data/Trash/files/two.avif", '--move: the original is in the Trash' );
 
 # a higher quality makes a bigger JPEG
 my @size;

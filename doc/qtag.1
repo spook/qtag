@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.7.0" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.7.1" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -229,7 +229,7 @@ When both have one and they differ, PREFER decides:
 takes the imported copy's.
 With
 .BR \-\-move ,
-the original is removed once it is merged.
+the original goes to the Trash once it is merged.
 Copies within the one import are found too.
 The library's picture hashes are kept in
 .I qtag\-content.csv
@@ -835,11 +835,11 @@ pattern says, by the photo's own date (Date field, else EXIF), else the date in 
 .BR undated .
 They are copied; hold
 .B Shift
-while dropping to move them instead (the originals are removed once the copy is in place).
+while dropping to move them instead (the originals are moved in, or, for one that is not brought in itself, go to the Trash).
 With the pattern off they keep their names and go in the library's top folder.
 Folders are searched below, and only photos and videos are taken; a sidecar goes with its photo.
 Nothing is overwritten: a different file with the name of one already there gets \-2, \-3 after its name, and an
-identical one is skipped (with Shift its original is removed).
+identical one is skipped (with Shift its original goes to the Trash).
 With
 .B dedupe = yes
 in the

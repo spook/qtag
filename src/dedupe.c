@@ -372,7 +372,7 @@ static void ensure_index(Dedupe* d) {
         ent_put(d, e);
     }
     if (d->progress && tty && g_get_monotonic_time() - start > 2 * G_USEC_PER_SEC)
-        fprintf(stderr, "\rqtag: reading the pictures in the library: %zu of %zu, done%20s\n", pl.n, pl.n, "");
+        fprintf(stderr, "\r\033[Kqtag: reading the pictures in the library: %zu of %zu, done\n", pl.n, pl.n);
     if (g_hash_table_size(old)) /* photos that are gone */
         d->dirty = TRUE;
     if (d->dirty) { /* save now: a run stopped later still has it */
