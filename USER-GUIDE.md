@@ -190,6 +190,9 @@ Select several photos in the grid. The right half now speaks for the whole selec
 - A chip marked like **+ (3/7)** is on only some of them (3 of the 7): click it to add it to the rest.
 - In the suggestions, **✓** means all of them have it and **◐** means some do.
 - The heart, the rotate buttons and the Date box also apply to every selected photo.
+- The comment box applies too, but it **appends**: a line above it says so. Type the text; it is added when you leave
+  the box (Tab, Esc or a click elsewhere), move to other photos (Prev, Next, a click in the grid) or quit. A photo with a comment keeps it and gains ` |`, a new line and your text; a photo
+  without one gets your text as its comment.
 
 The change runs in the background. You can keep working while it does.
 

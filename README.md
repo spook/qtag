@@ -115,6 +115,11 @@ right-aligned). The version number lives in `src/version.h`, the man pages and `
 
 ## Release notes
 
+### 1.5.1 (2026-12-22)
+- With several photos selected in the grid, the comment box is no longer disabled: text typed there is appended to the
+  comment of every selected photo (after " | " when the photo already has one). It is added when you leave the box, move
+  to other photos (Prev, Next, a click in the grid) or quit.
+
 ### 1.5.0 (2026-12-16)
 - Dropped files are recognised by their contents, so a photo or video with no extension (or a wrong one) is brought
   in with the right extension.

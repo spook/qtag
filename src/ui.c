@@ -47,7 +47,7 @@ typedef struct {
 } RenameRec;
 
 /* A queued operation. */
-enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE, JOB_DATE, JOB_IMPORT };
+enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE, JOB_DATE, JOB_IMPORT, JOB_COMMENT };
 typedef struct Job {
     int kind;
     /* rename */
@@ -64,7 +64,7 @@ typedef struct Job {
     guint8*    conv;    /* move: 1 where the photo is converted to JPEG (NULL: none) */
     int        rate;    /* rating job: the xmp:Rating to write (0 removes it) */
     int        dir;     /* rotate job: +1 right, -1 left */
-    char*      typed;   /* date job: the date as typed; its parts replace the photos' (date_merge) */
+    char*      typed;   /* date job: the date as typed (date_merge); comment job: the text to add */
     GPtrArray* dates;   /* date job (instead of typed): each photo's own new date, for photos that have none */
     int        force;   /* with dates: written even over a date the photo has */
     gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
@@ -102,6 +102,7 @@ typedef struct {
     char*       state_photo;    /* what was last written to the state file: the photo (relative) ... */
     gboolean    state_grid;     /* ... and whether the grid was showing */
     gboolean    set_date_shown; /* the date box is empty and sets the date of every selected photo */
+    gboolean    set_cmt_shown;  /* the comment box is empty and appends to the comment of every selected photo */
     int         state_gsize;    /* the grid thumbnail size last written to the state file */
     const char* policy_path;
     Naming*     naming;      /* the file naming pattern ([naming]); NULL when its config was wrong */
@@ -229,6 +230,9 @@ typedef struct {
     long           drag_icon;   /* the photo whose thumbnail is the drag icon */
     gboolean       date_gen_set;
     guint64        date_sig; /* the selection a date being typed for a set belongs to (see sel_signature) */
+    gboolean       cmt_gen_set;
+    GPtrArray*     cmt_paths;   /* the photos selected when the comment being typed for a set was begun */
+    GtkWidget*     lbl_cmt_set; /* "Multiple images selected ..." above the comment box */
     guint          info_timer;
     SetInfo*       sinfo;     /* tag counts over the selection, when ready */
     gint           info_done; /* photos read so far */
@@ -334,6 +338,7 @@ static void     show_photo(long idx);
 static void     load_photo_data(long idx);
 static void     rotate_photo(int dir);
 static void     flush(void);
+static void     comment_commit(void);
 static gboolean no_target(void);
 static void     delete_photos(void);
 static void     update_trash_buttons(void);
@@ -649,6 +654,23 @@ static void selection_changed(void) {
     update_name_label();
     if (A.grid_area)
         gtk_widget_queue_draw(A.grid_area);
+    if (A.cmt_gen_set)
+        comment_commit(); /* text typed for the old selection goes to it (a button click leaves focus in the box) */
+    if (A.comment_view &&
+        set_mode() != A.set_cmt_shown) { /* the comment box is for text to append to all, or shows one photo's */
+        if (set_mode() && A.meta_dirty)
+            flush(); /* a comment waiting to be saved belongs to the photo shown, not to the set */
+        A.set_cmt_shown = set_mode();
+        A.cmt_gen_set   = FALSE;
+        if (!A.meta_dirty) {
+            A.meta_updating = TRUE;
+            if (A.set_cmt_shown)
+                gtk_text_buffer_set_text(A.comment_buf, "", -1);
+            A.meta_updating = FALSE;
+            if (!A.set_cmt_shown && A.cur >= 0)
+                load_meta(A.cur);
+        }
+    }
     if (A.date_entry &&
         set_mode() != A.set_date_shown) { /* the date box is for typing a date for all, or shows one photo's */
         A.set_date_shown = set_mode();
@@ -986,6 +1008,8 @@ static void flush(void) {
         A.rate_dirty = FALSE;
         return;
     }
+    if (A.cmt_gen_set)
+        comment_commit(); /* quitting, or anything that saves, takes the comment typed for a set too */
     if (A.cur < 0 || (!A.dirty && !A.meta_dirty && !A.rate_dirty))
         return;
     apply_renames(A.loaded_gen);
@@ -1832,7 +1856,9 @@ static void refresh_tag_ui(void) {
     }
     if (A.date_entry) {
         gtk_widget_set_sensitive(A.date_entry, !(A.read_only && sm));
-        gtk_widget_set_sensitive(A.comment_view, !sm);
+        gtk_widget_set_sensitive(A.comment_view, !(A.read_only && sm));
+        if (A.lbl_cmt_set)
+            gtk_widget_set_visible(A.lbl_cmt_set, sm && !A.read_only);
         gtk_entry_set_placeholder_text(GTK_ENTRY(A.date_entry), sm ? "date for all (Enter or Tab)" : "YYYY-MM-DD");
         gtk_widget_set_tooltip_text(
             A.date_entry,
@@ -2386,8 +2412,17 @@ static void on_meta_changed(GtkEditable* e, gpointer d) {
 
 /* Comment buffer edited. */
 static void on_comment_changed(GtkTextBuffer* b, gpointer d) {
-    if (!A.meta_updating)
-        A.meta_dirty = TRUE;
+    if (A.meta_updating)
+        return;
+    if (!set_mode())
+        A.meta_dirty = TRUE; /* with a set selected the box is typed into, not loaded from a photo */
+    else if (!A.cmt_gen_set) {
+        A.cmt_paths = g_ptr_array_new_with_free_func(g_free);
+        for (size_t i = 0; i < A.pl->n; i++)
+            if (A.sel[i])
+                g_ptr_array_add(A.cmt_paths, g_strdup(A.pl->paths[i]));
+        A.cmt_gen_set = TRUE;
+    }
 }
 
 /* Set the date of every selected photo, in the background: the parts typed replace the photo's, the parts left out
@@ -2421,6 +2456,50 @@ static void set_date_apply(const char* text) {
     j->desc  = g_strdup_printf("set the date of %ld photos to %s", j->total, typed);
     gtk_entry_set_text(GTK_ENTRY(A.date_entry), "");
     queue_add(j);
+}
+
+/* Append the text waiting in the comment box to the comment of the photos it was typed for (the ones selected when
+ * typing began), in the background: after " | " when a photo has a comment, as its comment when it has none. Called
+ * when the box is left, the selection changes, or anything is saved. */
+static void comment_commit(void) {
+    GPtrArray* paths = A.cmt_paths;
+    A.cmt_paths      = NULL;
+    if (!A.cmt_gen_set || !paths) {
+        A.cmt_gen_set = FALSE;
+        if (paths)
+            g_ptr_array_free(paths, TRUE);
+        return;
+    }
+    A.cmt_gen_set   = FALSE;
+    char* typed     = comment_text();
+    A.meta_updating = TRUE;
+    gtk_text_buffer_set_text(A.comment_buf, "", -1);
+    A.meta_updating = FALSE;
+    if (!*typed || A.read_only || !paths->len) {
+        g_free(typed);
+        g_ptr_array_free(paths, TRUE);
+        return;
+    }
+    Job* j   = g_new0(Job, 1);
+    j->kind  = JOB_COMMENT;
+    j->typed = typed;
+    j->paths = paths;
+    j->total = j->paths->len;
+    j->ok    = g_malloc0(j->total + 1);
+    j->desc  = g_strdup_printf("append a comment to %ld photos", j->total);
+    queue_add(j);
+}
+
+/* Leaving the comment box with text typed for a set (Tab, Esc or a click elsewhere) appends it. Losing the window's
+ * focus (switching to another program) does not. */
+static gboolean on_comment_focus_out(GtkWidget* w, GdkEvent* ev, gpointer d) {
+    if (!A.cmt_gen_set)
+        return FALSE;
+    GtkWidget* top = gtk_widget_get_toplevel(w);
+    if (GTK_IS_WINDOW(top) && !gtk_window_has_toplevel_focus(GTK_WINDOW(top)))
+        return FALSE;
+    comment_commit();
+    return FALSE;
 }
 
 /* Leaving the date box with a date typed for a set (Tab or a click elsewhere) applies it, as Enter does, unless the
@@ -6860,6 +6939,24 @@ static gpointer job_thread(gpointer p) {
             g_free(cur);
             g_free(nd);
         }
+        else if (j->kind == JOB_COMMENT) {
+            const char* now = moved_to(path);
+            XmpMeta     m   = {0};
+            if (xmp_read_meta(now, &m) != 0) {
+                snprintf(err, sizeof err, "cannot read the file");
+                rc = -1;
+            }
+            else {
+                char* nc = m.comment && *m.comment ? g_strconcat(m.comment, " | ", j->typed, NULL) : g_strdup(j->typed);
+                g_mutex_lock(&write_lock);
+                rc = xmp_write_rated(now, NULL, -1, nc, m.date, TRUE, XMP_RATING_KEEP, err, sizeof err) == 0 ? 1 : -1;
+                g_mutex_unlock(&write_lock);
+                if (rc > 0)
+                    j->ok[k] = 1;
+                g_free(nc);
+            }
+            xmp_meta_clear(&m);
+        }
         else if (j->kind == JOB_ROTATE) {
             const char* now = moved_to(path);
             if (media_kind(now) != MEDIA_JPEG) {
@@ -7034,6 +7131,12 @@ static void job_finish(void) {
     }
     else if (j->kind == JOB_DATE) {
         date_finish(j);
+    }
+    else if (j->kind == JOB_COMMENT) {
+        if (j->failed)
+            status("comment added to %d of %ld photos, %d FAILED", j->changed, j->total, j->failed);
+        else
+            status("comment added to %d photos", j->changed);
     }
     else if (j->kind == JOB_ROTATE) {
         if (j->failed)
@@ -8282,12 +8385,24 @@ int ui_run(PhotoList*  pl,
     }
     A.comment_buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(A.comment_view));
     g_signal_connect(A.comment_buf, "changed", G_CALLBACK(on_comment_changed), NULL);
+    g_signal_connect(A.comment_view, "focus-out-event", G_CALLBACK(on_comment_focus_out), NULL);
     gtk_container_add(GTK_CONTAINER(csc), A.comment_view);
+    GtkWidget* cbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    A.lbl_cmt_set   = gtk_label_new("Multiple images selected. Comments here are APPENDED to existing ones.");
+    gtk_label_set_xalign(GTK_LABEL(A.lbl_cmt_set), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(A.lbl_cmt_set), TRUE);
+    gtk_widget_set_no_show_all(A.lbl_cmt_set, TRUE);
+    gtk_widget_set_tooltip_text(A.lbl_cmt_set,
+                                "Type the text, then leave the box (Tab, Esc or click elsewhere). Each selected photo "
+                                "that has a comment gets \" | \" and the new text after it; one without a comment gets "
+                                "the text as its comment.");
+    gtk_box_pack_start(GTK_BOX(cbox), A.lbl_cmt_set, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(cbox), csc, TRUE, TRUE, 0);
     /* the comment box and the key help share the rest of the pane; drag the divider between them */
     GtkWidget* cpane = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
     gtk_paned_set_wide_handle(GTK_PANED(cpane), TRUE);
     gtk_widget_set_can_focus(cpane, FALSE);
-    gtk_paned_pack1(GTK_PANED(cpane), csc, TRUE, FALSE);
+    gtk_paned_pack1(GTK_PANED(cpane), cbox, TRUE, FALSE);
     gtk_box_pack_start(GTK_BOX(det), cpane, TRUE, TRUE, 0);
 
     GtkWidget* help = gtk_label_new(
