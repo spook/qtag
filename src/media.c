@@ -14,8 +14,9 @@
 #include "jpeg.h"
 
 /* Extensions, lower case, by kind. */
-static const char* const IMAGE_EXT[] = {"png", "tif", "tiff", "bmp", "gif", "webp", NULL};
-static const char* const RAW_EXT[]   = {"cr2", "nef", "nrw", "dng", "arw", "pef", "srw", "orf", "rw2", NULL};
+static const char* const IMAGE_EXT[] =
+    {"png", "tif", "tiff", "bmp", "gif", "webp", "heic", "heif", "hif", "avif", NULL};
+static const char* const RAW_EXT[] = {"cr2", "nef", "nrw", "dng", "arw", "pef", "srw", "orf", "rw2", NULL};
 static const char* const VIDEO_EXT[] =
     {"mp4", "m4v", "mov", "3gp", "3g2", "avi", "mpg", "mpeg", "mts", "m2ts", "mkv", "webm", "wmv", "flv", "ogv", NULL};
 
@@ -84,6 +85,19 @@ const char* media_sniff_ext(const char* path) {
         !b[16] && !b[17])
         return "bmp";
     if (!memcmp(b + 4, "ftyp", 4)) {
+        int heic = 0;
+        int avif = 0;
+        for (size_t o = 8; o + 4 <= n && o < 32;
+             o += (o == 8 ? 8 : 4)) { /* the major brand, then the compatible ones */
+            avif |= !memcmp(b + o, "avif", 4) || !memcmp(b + o, "avis", 4);
+            heic |= !memcmp(b + o, "heic", 4) || !memcmp(b + o, "heix", 4) || !memcmp(b + o, "hevc", 4) ||
+                    !memcmp(b + o, "hevx", 4) || !memcmp(b + o, "heim", 4) || !memcmp(b + o, "heis", 4) ||
+                    !memcmp(b + o, "mif1", 4) || !memcmp(b + o, "msf1", 4);
+        }
+        if (avif)
+            return "avif";
+        if (heic)
+            return "heic";
         if (!memcmp(b + 8, "qt  ", 4))
             return "mov";
         if (!memcmp(b + 8, "3gp", 3))
@@ -114,6 +128,8 @@ static const char* ext_family(const char* ext) {
         {"tif", "tif", "tiff", "cr2", "nef", "nrw", "dng", "arw", "pef"},
         {"tif", "srw", NULL},
         {"webp", "webp", NULL},
+        {"heic", "heic", "heif", "hif", NULL},
+        {"avif", "avif", NULL},
         {"bmp", "bmp", "dib", NULL},
         {"avi", "avi", NULL},
         {"mp4", "mp4", "m4v", NULL},

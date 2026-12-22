@@ -13,6 +13,7 @@
 #include <strings.h>
 
 #include "cache.h"
+#include "dedupe.h"
 #include "fix.h"
 #include "import.h"
 #include "index.h"
@@ -68,6 +69,11 @@ typedef struct Job {
     GPtrArray* dates;   /* date job (instead of typed): each photo's own new date, for photos that have none */
     int        force;   /* with dates: written even over a date the photo has */
     gpointer*  infos;   /* move: each moved photo's Info, read at its new path */
+    Dedupe*    dd;      /* import: looks for the picture in the library, merges into it (NULL: not asked) */
+    GPtrArray* merged;  /* import with dd: the library photos that had a copy's tags merged in */
+    int        nmerged; /* import with dd: how many dropped photos were merged instead of brought in */
+    int        nthere;  /* import: how many converted photos were already in the library */
+    int        merge;   /* import: dedupe is on (dd is open): merge a photo whose picture is there */
     char*      first_err;
     long       total;
     GThread*   th;
@@ -5789,7 +5795,12 @@ static gpointer move_thread(gpointer p) {
         g_mutex_lock(&write_lock);
         char* from = g_strdup(moved_to(j->paths->pdata[k])); /* an earlier move may have taken it already */
         int   rc   = j->conv && j->conv[k]
-                         ? pathfix_convert(A.root, from, to, naming_jpeg_quality(A.naming), err, sizeof err)
+                         ? pathfix_convert(A.root,
+                                       from,
+                                       to,
+                                       naming_quality_for(A.naming, strrchr(from, '.') ? strrchr(from, '.') + 1 : ""),
+                                       err,
+                                       sizeof err)
                          : pathfix_move(A.root, from, to, err, sizeof err);
         if (rc == 0) {
             g_hash_table_remove(moved, to); /* a real file again */
@@ -5956,24 +5967,96 @@ static gpointer import_thread(gpointer p) {
         if (g_atomic_int_get(&j->cancel))
             break;
         char        err[200] = "";
-        const char* from     = j->paths->pdata[k];
-        const char* to       = j->targets->pdata[k];
-        g_mutex_lock(&write_lock);
-        int rc = import_file(from, to, j->move, err, sizeof err);
-        g_mutex_unlock(&write_lock);
-        if (rc == 0) {
-            j->ok[k]    = 1;
-            j->infos[k] = info_read(to, NULL);
-            g_atomic_int_inc(&j->changed);
+        const char* src      = j->paths->pdata[k];
+        gboolean    conv     = j->conv && j->conv[k]; /* HEIC, AVIF ...: brought in as a JPEG */
+        char*       tdir     = NULL;
+        char*       work     = NULL; /* what is brought in: src, or its JPEG */
+        gboolean    failed   = FALSE;
+        if (conv) {
+            work   = import_convert(A.naming, A.root, src, &tdir, err, sizeof err);
+            failed = !work;
         }
-        else {
+        else
+            work = g_strdup(src);
+        if (!failed) {
+            char* into = j->dd ? dedupe_find(j->dd, work, NULL) : NULL;
+            if (into && j->merge) { /* the picture is already in the library: its tags and the rest go into that one */
+                g_mutex_lock(&write_lock);
+                int mr = dedupe_merge(j->dd, work, into, 0, NULL, err, sizeof err);
+                if (mr >= 0 && j->move) {
+                    if (conv)
+                        import_remove_original(src);
+                    else
+                        import_discard(src, into);
+                }
+                if (mr >= 0) {
+                    g_atomic_int_inc(&j->nmerged);
+                    g_ptr_array_add(j->merged, g_strdup(into));
+                }
+                g_mutex_unlock(&write_lock);
+                failed = mr < 0;
+            }
+            else if (into) { /* a converted photo whose picture is there already */
+                if (j->move)
+                    import_remove_original(src);
+                g_atomic_int_inc(&j->nthere);
+            }
+            else {
+                const char* to  = j->targets->pdata[k];
+                char*       cto = NULL;
+                int         dup = 0;
+                if (conv) { /* its name comes from the JPEG, which is not made until now */
+                    cto = import_target(A.naming, A.root, work, NULL, &dup);
+                    to  = cto;
+                    if (!dup) { /* the same picture where it would go: there already */
+                        char* dir = g_path_get_dirname(to);
+                        char* hit = dedupe_same_in(dir, work);
+                        dup       = hit != NULL;
+                        g_free(hit);
+                        g_free(dir);
+                    }
+                }
+                if (dup) {
+                    if (j->move)
+                        import_remove_original(src);
+                    g_atomic_int_inc(&j->nthere);
+                }
+                else {
+                    g_mutex_lock(&write_lock);
+                    int rc = import_file(work, to, conv ? 1 : j->move, err, sizeof err);
+                    if (rc == 0 && conv && j->move)
+                        import_remove_original(src);
+                    g_mutex_unlock(&write_lock);
+                    if (rc == 0 && j->dd)
+                        dedupe_add(j->dd, to);
+                    if (rc == 0) {
+                        if (cto) {
+                            g_free(j->targets->pdata[k]);
+                            j->targets->pdata[k] = cto;
+                            cto                  = NULL;
+                            to                   = j->targets->pdata[k];
+                        }
+                        j->ok[k]    = 1;
+                        j->infos[k] = info_read(to, NULL);
+                        g_atomic_int_inc(&j->changed);
+                    }
+                    else
+                        failed = TRUE;
+                }
+                g_free(cto);
+            }
+            g_free(into);
+        }
+        if (failed) {
             g_atomic_int_inc(&j->failed);
             if (!j->first_err) {
-                char* b      = g_path_get_basename(from);
+                char* b      = g_path_get_basename(src);
                 j->first_err = g_strdup_printf("%s: %s", b, err);
                 g_free(b);
             }
         }
+        g_free(work);
+        import_tmp_clear(tdir);
         g_atomic_int_set(&j->done, (gint)k + 1);
     }
     g_atomic_int_set(&j->finished, TRUE);
@@ -6035,6 +6118,21 @@ static void import_finish(Job* j) {
         gtk_widget_queue_draw(A.canvas);
     }
     g_ptr_array_free(added, TRUE);
+    if (j->nmerged) { /* photos already in the library that got a copy's tags: show them as they are now */
+        gboolean cur_hit = FALSE;
+        for (guint i = 0; j->merged && i < j->merged->len; i++) {
+            info_refresh(j->merged->pdata[i]);
+            if (A.cur >= 0 && !strcmp(j->merged->pdata[i], A.pl->paths[A.cur]))
+                cur_hit = TRUE;
+        }
+        tagcache_clear();
+        if (cur_hit && !A.dirty && !A.meta_dirty) {
+            load_photo_data(A.cur);
+            load_meta(A.cur);
+            refresh_tag_ui();
+        }
+        gtk_widget_queue_draw(A.grid_area);
+    }
     if (j->failed) {
         toast_error("%d photo(s) could not be brought in (%d %s): %s",
                     j->failed,
@@ -6042,22 +6140,33 @@ static void import_finish(Job* j) {
                     j->move ? "moved in" : "copied in",
                     j->first_err);
     }
+    else if (j->nmerged || j->nthere)
+        status("%d %s, %d merged into photos already there, %d already there",
+               j->changed,
+               j->move ? "moved in" : "copied in",
+               j->nmerged,
+               j->nthere);
     else
         status("%d %s, now selected", j->changed, j->move ? "moved in" : "copied in");
 }
 
 /* Queue bringing in the photos among srcs (files and folders); move: the originals go. */
 static void import_queue(GPtrArray* srcs, gboolean move) {
-    PhotoList   pl = {0};
-    GHashTable* cl = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    GPtrArray*  f  = g_ptr_array_new_with_free_func(g_free);
-    GPtrArray*  t  = g_ptr_array_new_with_free_func(g_free);
-    long        du = 0;
+    PhotoList   pl    = {0};
+    GHashTable* cl    = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GPtrArray*  f     = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray*  t     = g_ptr_array_new_with_free_func(g_free);
+    long        du    = 0;
+    int         pn    = 0;
+    int         merge = A.policy && policy_import_dedupe(A.policy, &pn);
+    Dedupe*     dd    = NULL;
+    GByteArray* cvf   = g_byte_array_new(); /* 1 for each photo to be converted to a JPEG on the way in */
+    gboolean    anyc  = FALSE;
     import_collect(srcs, &pl);
     for (size_t i = 0; i < pl.n; i++) {
         int   dup = 0;
         char* to  = import_target(A.naming, A.root, pl.paths[i], cl, &dup);
-        if (dup || !strcmp(to, pl.paths[i])) {
+        if ((dup && !merge) || !strcmp(to, pl.paths[i])) { /* with dedupe an identical one is merged in the job */
             if (dup && move)
                 import_discard(pl.paths[i], to); /* identical to one already in: the move leaves just that one */
             du++;
@@ -6066,6 +6175,9 @@ static void import_queue(GPtrArray* srcs, gboolean move) {
         }
         g_ptr_array_add(f, g_strdup(pl.paths[i]));
         g_ptr_array_add(t, to);
+        guint8 c = (guint8)import_converts(A.naming, FALSE, pl.paths[i]);
+        g_byte_array_append(cvf, &c, 1);
+        anyc = anyc || c;
     }
     photolist_free(&pl);
     g_hash_table_destroy(cl);
@@ -6076,9 +6188,25 @@ static void import_queue(GPtrArray* srcs, gboolean move) {
             toast_error("Nothing was brought in: none of the dropped files is a photo or video qtag can read.");
         g_ptr_array_free(f, TRUE);
         g_ptr_array_free(t, TRUE);
+        g_byte_array_free(cvf, TRUE);
         return;
     }
-    Job* j     = g_new0(Job, 1);
+    if (anyc)
+        import_clear_stale(A.root);
+    if (merge) {
+        char* cp = A.cache_path ? g_build_filename(A.root, "qtag-content.csv", NULL) : NULL;
+        dd       = dedupe_open(A.root, cp, A.policy, pn);
+        g_free(cp);
+    }
+    Job* j    = g_new0(Job, 1);
+    j->dd     = dd;
+    j->merge  = merge;
+    j->merged = dd ? g_ptr_array_new_with_free_func(g_free) : NULL;
+    if (anyc) {
+        j->conv = g_malloc0(f->len + 1);
+        memcpy(j->conv, cvf->data, f->len);
+    }
+    g_byte_array_free(cvf, TRUE);
     j->kind    = JOB_IMPORT;
     j->paths   = f;
     j->targets = t;
@@ -6422,8 +6550,7 @@ static gboolean tools_check_done(gpointer d) {
         for (guint i = 0; i + 5 < rows[r]->len; i += 6) {
             const char* rel = rows[r]->pdata[i];
             const char* dot = strrchr(rel, '.');
-            gboolean    cv =
-                conv && media_kind(rel) == MEDIA_IMAGE && !naming_format_allowed(A.naming, dot ? dot + 1 : "");
+            gboolean    cv = media_kind(rel) == MEDIA_IMAGE && naming_wants_convert(A.naming, conv, dot ? dot + 1 : "");
             GtkTreeIter it;
             gtk_list_store_append(A.tools_store, &it);
             gtk_list_store_set(A.tools_store,
@@ -6468,7 +6595,7 @@ static gboolean tools_check_done(gpointer d) {
                     cnt[PF_OK],
                     cnt[PF_FIX],
                     cnt[PF_DATE]);
-    if (conv)
+    if (conv || cnt[PF_CONVERT] || cnt[PF_KEPT])
         g_string_append_printf(t, "%ld to convert, %ld animated kept, ", cnt[PF_CONVERT], cnt[PF_KEPT]);
     g_string_append_printf(
         t,
@@ -7040,6 +7167,9 @@ static void job_free(Job* j) {
     if (j->targets)
         g_ptr_array_free(j->targets, TRUE);
     g_free(j->conv);
+    dedupe_free(j->dd);
+    if (j->merged)
+        g_ptr_array_free(j->merged, TRUE);
     for (long k = 0; j->infos && k < j->total; k++)
         info_free(j->infos[k]);
     g_free(j->infos);

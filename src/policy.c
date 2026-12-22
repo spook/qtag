@@ -15,6 +15,9 @@ struct Policy {
     GPtrArray* to;
     /* [places]: where to look for photos when no path is given; NULL when the file has no such section */
     GPtrArray* places;
+    /* [import] */
+    int imp_dedupe;
+    int imp_prefer_new;
 };
 
 static const char DEFAULT_TEXT[] =
@@ -63,6 +66,14 @@ static const char DEFAULT_TEXT[] =
     "~/Camera =\n"
     "~/Phone =\n"
     "\n"
+    "[import]\n"
+    "# dedupe = yes: a photo brought in (qtag --import, or dropped on the window) whose picture is already in the\n"
+    "# library, under any name, is not copied again; its tags, comment, date and rating are merged into the one\n"
+    "# there. The picture is compared, not the tags. qtag --dedupe on the command line does the same for that run.\n"
+    "dedupe = no\n"
+    "# prefer = existing or new: whose date and rating win when the two copies disagree.\n"
+    "prefer = existing\n"
+    "\n"
     "[naming]\n"
     "# How photos are named and filed by date: used by \"keep filename / directory path in sync with date\"\n"
     "# and by Tools > Check / Fix (qtag --check-paths, --fix-paths). strftime tokens %Y %m %d %H %M %S\n"
@@ -84,7 +95,13 @@ static const char DEFAULT_TEXT[] =
     "# to the Trash. JPEGs, animated GIFs and WebPs, raw files and videos are never converted.\n"
     "preferred-format = jpg\n"
     "allowed-formats = jpg\n"
-    "jpeg-quality = 92\n";
+    "jpeg-quality = 92\n"
+    "# iPhone and Android photos (HEIC, AVIF) are converted to JPEG whenever qtag files them, on import and by\n"
+    "# Tools > Check / Fix, without --convert: JPEGs show everywhere and carry their tags. EXIF (date, GPS, camera)\n"
+    "# and the colour profile are kept. heif-jpeg-quality is the JPEG quality for these (higher keeps more of the\n"
+    "# original, at a bigger size). Empty always-convert keeps them as they are, with tags in a sidecar file.\n"
+    "always-convert = heic, avif\n"
+    "heif-jpeg-quality = 97\n";
 
 /* Default text. */
 const char* policy_default_text(void) {
@@ -135,10 +152,49 @@ static Policy* from_keyfile(GKeyFile* kf, char* err, size_t errlen) {
         gboolean pls = !g_ascii_strcasecmp(secs[s], "places");
         if (!g_ascii_strcasecmp(secs[s], "naming")) /* read by naming_load */
             continue;
+        if (!g_ascii_strcasecmp(secs[s], "import")) {
+            gsize  nk;
+            char** keys = g_key_file_get_keys(kf, secs[s], &nk, NULL);
+            for (gsize k = 0; k < nk && p; k++) {
+                char* v = g_strstrip(g_key_file_get_string(kf, secs[s], keys[k], NULL));
+                if (!g_ascii_strcasecmp(keys[k], "dedupe")) {
+                    if (!g_ascii_strcasecmp(v, "yes") || !g_ascii_strcasecmp(v, "true") || !strcmp(v, "1") ||
+                        !g_ascii_strcasecmp(v, "on"))
+                        p->imp_dedupe = 1;
+                    else if (!g_ascii_strcasecmp(v, "no") || !g_ascii_strcasecmp(v, "false") || !strcmp(v, "0") ||
+                             !g_ascii_strcasecmp(v, "off") || !*v)
+                        p->imp_dedupe = 0;
+                    else {
+                        g_snprintf(err, errlen, "[import] dedupe: \"%s\" is not yes or no", v);
+                        policy_free(p);
+                        p = NULL;
+                    }
+                }
+                else if (!g_ascii_strcasecmp(keys[k], "prefer")) {
+                    if (!g_ascii_strcasecmp(v, "new") || !g_ascii_strcasecmp(v, "incoming"))
+                        p->imp_prefer_new = 1;
+                    else if (!g_ascii_strcasecmp(v, "existing") || !g_ascii_strcasecmp(v, "old") || !*v)
+                        p->imp_prefer_new = 0;
+                    else {
+                        g_snprintf(err, errlen, "[import] prefer: \"%s\" is not existing or new", v);
+                        policy_free(p);
+                        p = NULL;
+                    }
+                }
+                else {
+                    g_snprintf(err, errlen, "[import]: unknown key \"%s\" (known: dedupe, prefer)", keys[k]);
+                    policy_free(p);
+                    p = NULL;
+                }
+                g_free(v);
+            }
+            g_strfreev(keys);
+            continue;
+        }
         if (!grp && !syn && !rw && !pls) {
             g_snprintf(err,
                        errlen,
-                       "unknown section [%s] (known: [groups], [synonyms], [rewrite], [places], [naming])",
+                       "unknown section [%s] (known: [groups], [synonyms], [rewrite], [places], [import], [naming])",
                        secs[s]);
             policy_free(p);
             p = NULL;
@@ -297,6 +353,12 @@ void policy_dump(const Policy* p, FILE* out) {
     fprintf(out, "[synonyms]\n");
     for (guint i = 0; p && i < p->syn_from->len; i++)
         fprintf(out, "%s = %s\n", (char*)p->syn_from->pdata[i], (char*)p->syn_to->pdata[i]);
+    fprintf(out, "[import]\n");
+    fprintf(out,
+            "dedupe = %s\n"
+            "prefer = %s\n",
+            p && p->imp_dedupe ? "yes" : "no",
+            p && p->imp_prefer_new ? "new" : "existing");
     fprintf(out, "[rewrite]  (most specific first)\n");
     for (guint i = 0; p && i < p->from->len; i++)
         fprintf(out, "%s = %s\n", (char*)p->from->pdata[i], (char*)p->to->pdata[i]);
@@ -305,4 +367,11 @@ void policy_dump(const Policy* p, FILE* out) {
 /* The [places] folders. */
 const GPtrArray* policy_places(const Policy* p) {
     return p ? p->places : NULL;
+}
+
+/* The [import] section: is dedupe on, and (*prefer_new) does the imported copy win a disagreement? */
+int policy_import_dedupe(const Policy* p, int* prefer_new) {
+    if (prefer_new)
+        *prefer_new = p ? p->imp_prefer_new : 0;
+    return p ? p->imp_dedupe : 0;
 }

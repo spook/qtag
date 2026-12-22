@@ -29,6 +29,9 @@ int xmp_read_full(const char* path, GPtrArray* out, char** date, char** taken, i
  * NULL. */
 char* xmp_tiff_file_date(const char* path);
 
+/* Date taken from the TIFF bytes of an EXIF block, as "YYYY-MM-DD HH:MM:SS" (g_free), or NULL. */
+char* xmp_exif_date(const unsigned char* t, size_t n);
+
 /* Rewrite the file with exactly these tags (n may be 0). Atomic. 0 ok, -1 error. */
 int xmp_write_tags(const char* path, char** tags, int n, char* err, size_t errlen);
 

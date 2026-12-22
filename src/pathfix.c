@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "heif.h"
 #include "index.h"
 #include "media.h"
 #include "state.h"
@@ -149,6 +150,8 @@ static int write_jpeg(GdkPixbuf*    pb,
                       size_t        exif_len,
                       const char*   xmp,
                       size_t        xmp_len,
+                      const guint8* icc,
+                      size_t        icc_len,
                       char*         err,
                       size_t        errlen) {
     struct jpeg_compress_struct c;
@@ -185,6 +188,13 @@ static int write_jpeg(GdkPixbuf*    pb,
         memcpy(b, ns, sizeof ns); /* with its NUL */
         memcpy(b + sizeof ns, xmp, xmp_len);
         jpeg_write_marker(&c, JPEG_APP0 + 1, b, (unsigned)(sizeof ns + xmp_len));
+        g_free(b);
+    }
+    if (icc && icc_len + 14 <= 65533) { /* a colour profile: ICC_PROFILE, chunk 1 of 1 */
+        guint8* b = g_malloc(icc_len + 14);
+        memcpy(b, "ICC_PROFILE\0\1\1", 14);
+        memcpy(b + 14, icc, icc_len);
+        jpeg_write_marker(&c, JPEG_APP0 + 2, b, (unsigned)(icc_len + 14));
         g_free(b);
     }
     const guint8* px     = gdk_pixbuf_read_pixels(pb);
@@ -248,7 +258,38 @@ static guint8* exif_with_date(const char* date, size_t* len) {
     return b;
 }
 
+/* Set the Orientation tag of EXIF (TIFF bytes) to 1 (upright), when it has one: the picture was turned already. */
+static void exif_upright(guint8* t, size_t n) {
+    if (n < 8 || (t[0] != 'I' && t[0] != 'M') || t[1] != t[0])
+        return;
+    int le = t[0] == 'I';
+#define R16(p) (le ? (unsigned)((p)[0] | ((p)[1] << 8)) : (unsigned)(((p)[0] << 8) | (p)[1]))
+#define R32(p)                                                                           \
+    (le ? (unsigned)((p)[0] | ((p)[1] << 8) | ((p)[2] << 16) | ((unsigned)(p)[3] << 24)) \
+        : (unsigned)(((unsigned)(p)[0] << 24) | ((p)[1] << 16) | ((p)[2] << 8) | (p)[3]))
+    unsigned off = R32(t + 4);
+    if (off + 2 > n)
+        return;
+    unsigned cnt = R16(t + off);
+    for (unsigned i = 0; i < cnt && off + 2 + (i + 1) * 12 <= n; i++) {
+        guint8* e = t + off + 2 + i * 12;
+        if (R16(e) == 0x0112 && R16(e + 2) == 3) {
+            if (le) {
+                e[8] = 1;
+                e[9] = 0;
+            }
+            else {
+                e[8] = 0;
+                e[9] = 1;
+            }
+        }
+    }
+#undef R16
+#undef R32
+}
+
 /* Is the image at path an animation (a GIF or WebP with more than one frame)? */
+int        pathfix_animated(const char* path);
 static int animated(const char* path) {
     const char* dot = strrchr(path, '.');
     if (!dot || (g_ascii_strcasecmp(dot, ".gif") && g_ascii_strcasecmp(dot, ".webp")))
@@ -400,10 +441,14 @@ static int convert_lossless(const char* root, const char* from, const char* to, 
     return rc;
 }
 
-/* Convert the still at from to the format of to's extension. */
-int pathfix_convert(const char* root, const char* from, const char* to, int quality, char* err, size_t errlen) {
-    if (!g_str_has_suffix(to, ".jpg"))
-        return convert_lossless(root, from, to, err, errlen);
+/* Public name of animated(). */
+int pathfix_animated(const char* path) {
+    return animated(path);
+}
+
+/* Convert the still at from to a JPEG at to. keep: the original stays where it is (else it goes to the Trash). */
+static int
+convert_jpeg(const char* root, const char* from, const char* to, int quality, int keep, char* err, size_t errlen) {
     if (taken(from, to)) {
         g_snprintf(err, errlen, "something is already there");
         return -1;
@@ -434,7 +479,20 @@ int pathfix_convert(const char* root, const char* from, const char* to, int qual
     int    has_side = g_file_get_contents(side, &xmp, &xl, NULL);
     xlen            = has_side ? xl : 0;
     size_t  elen    = 0;
-    guint8* exif    = png_exif(from, &elen);
+    guint8* exif    = heif_is(from) ? heif_exif(from, &elen) : png_exif(from, &elen);
+    guint8* icc     = NULL;
+    size_t  icclen  = 0;
+    if (exif && heif_is(from)) {
+        exif_upright(exif, elen); /* the HEIF loader has turned the picture upright */
+        if (elen + 6 > 65533) {   /* too big for a JPEG's EXIF block: keep the date */
+            char* d = xmp_tiff_file_date(from);
+            g_free(exif);
+            exif = d ? exif_with_date(d, &elen) : NULL;
+            g_free(d);
+        }
+    }
+    if (heif_is(from))
+        icc = heif_icc(from, &icclen);
     if (!exif) {
         char* d = xmp_tiff_file_date(from);
         if (d)
@@ -459,7 +517,7 @@ int pathfix_convert(const char* root, const char* from, const char* to, int qual
     }
     if (rc == 0) {
         FILE* fp = fdopen(fd, "wb");
-        rc       = write_jpeg(rgb, fp, quality, exif, elen, xmp, xlen, err, errlen);
+        rc       = write_jpeg(rgb, fp, quality, exif, elen, xmp, xlen, icc, icclen, err, errlen);
         if (fflush(fp) != 0 || fsync(fd) != 0 || fchmod(fd, 0644) != 0) {
             if (rc == 0)
                 g_snprintf(err, errlen, "cannot write the JPEG");
@@ -483,17 +541,37 @@ int pathfix_convert(const char* root, const char* from, const char* to, int qual
         if (rc != 0)
             g_unlink(tmp);
     }
-    if (rc == 0 && finish_convert(root, from, to, side, has_side, err, errlen) != 0) {
+    if (rc == 0 && keep) { /* the original stays; the copy has its time */
+        struct stat st;
+        if (stat(from, &st) == 0) {
+            struct timespec ts[2] = {st.st_atim, st.st_mtim};
+            utimensat(AT_FDCWD, to, ts, 0);
+        }
+    }
+    else if (rc == 0 && finish_convert(root, from, to, side, has_side, err, errlen) != 0) {
         g_unlink(to);
         rc = -1;
     }
     g_object_unref(rgb);
     g_free(xmp);
     g_free(exif);
+    g_free(icc);
     g_free(side);
     g_free(dir);
     g_free(tmp);
     return rc;
+}
+
+/* Convert the still at from to the format of to's extension. */
+int pathfix_convert(const char* root, const char* from, const char* to, int quality, char* err, size_t errlen) {
+    if (!g_str_has_suffix(to, ".jpg"))
+        return convert_lossless(root, from, to, err, errlen);
+    return convert_jpeg(root, from, to, quality, 0, err, errlen);
+}
+
+/* Convert the still at from to a JPEG at to and leave the original where it is. */
+int pathfix_convert_copy(const char* from, const char* to, int quality, char* err, size_t errlen) {
+    return convert_jpeg(NULL, from, to, quality, 1, err, errlen);
 }
 
 /* The photo's own date. */
@@ -571,7 +649,7 @@ PfKind pathfix_plan(const Naming* n,
     char* kpath = real ? g_strconcat("x.", real, NULL) : NULL;
     if (real)
         ext = real;
-    if (convert && media_kind(real ? kpath : abs) == MEDIA_IMAGE && !naming_format_allowed(n, ext) &&
+    if (media_kind(real ? kpath : abs) == MEDIA_IMAGE && naming_wants_convert(n, convert, ext) &&
         !naming_left_alone(n, rel)) {
         if (animated(abs)) {
             *why = g_strdup_printf("animated, kept as %s", ext);
@@ -670,7 +748,7 @@ int pathfix_name_date(const Naming* n,
     const char* real  = media_ext_mismatch(abs, type);
     const char* ext   = real ? real : dot && !strchr(dot, '/') ? dot + 1 : "";
     char*       kpath = g_strconcat("x.", ext, NULL);
-    const char* nexto = convert && media_kind(kpath) == MEDIA_IMAGE && !naming_format_allowed(n, ext) &&
+    const char* nexto = media_kind(kpath) == MEDIA_IMAGE && naming_wants_convert(n, convert, ext) &&
                                 !naming_left_alone(n, rel) && !animated(abs)
                             ? naming_preferred_format(n)
                             : NULL;
@@ -787,8 +865,14 @@ long pathfix_run(const PhotoList* pl,
             else {
                 char  err[200] = "";
                 char* abs      = g_build_filename(root, to, NULL);
-                int   rc = k == PF_CONVERT ? pathfix_convert(root, path, abs, naming_jpeg_quality(n), err, sizeof err)
-                                           : pathfix_move(root, path, abs, err, sizeof err);
+                int   rc       = k == PF_CONVERT
+                                     ? pathfix_convert(root,
+                                               path,
+                                               abs,
+                                               naming_quality_for(n, strrchr(path, '.') ? strrchr(path, '.') + 1 : ""),
+                                               err,
+                                               sizeof err)
+                                     : pathfix_move(root, path, abs, err, sizeof err);
                 if (rc == 0 && sd && pathfix_set_date(abs, sd, err, sizeof err) != 0) {
                     g_hash_table_replace(moved, g_strdup(rel), g_strdup(to));
                     nfail++;
@@ -831,7 +915,7 @@ long pathfix_run(const PhotoList* pl,
             fix ? "moved" : "to fix",
             cnt[PF_DATE],
             fix ? "dated from their paths" : "to date from their paths");
-    if (convert)
+    if (convert || cnt[PF_CONVERT] || cnt[PF_KEPT])
         fprintf(out, "%ld %s, %ld animated kept, ", cnt[PF_CONVERT], fix ? "converted" : "to convert", cnt[PF_KEPT]);
     fprintf(out,
             "%ld date conflicts, %ld names taken, %ld not in the pattern",

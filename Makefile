@@ -24,8 +24,8 @@ build:
 	mkdir -p build
 
 # Unit test helper: xmp round trip, no GUI needed.
-build/xmp_test: t/xmp_test.c src/xmp.c src/retag.c src/tagname.c src/fuzzydate.c src/media.c src/jpeg.c src/index.c | build
-	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/retag.c src/tagname.c src/fuzzydate.c src/media.c src/jpeg.c src/index.c $(GTKL) -ljpeg -lm
+build/xmp_test: t/xmp_test.c src/xmp.c src/heif.c src/retag.c src/tagname.c src/fuzzydate.c src/media.c src/jpeg.c src/index.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/xmp_test.c src/xmp.c src/heif.c src/retag.c src/tagname.c src/fuzzydate.c src/media.c src/jpeg.c src/index.c $(GTKL) -ljpeg -lm
 
 # Unit test helper: tag names, vocabulary, tag cache file.
 build/unit_test: t/unit_test.c src/fuzzydate.c src/tagname.c src/vocab.c src/tagfile.c src/layout.c src/index.c src/policy.c src/state.c src/naming.c | build
@@ -42,7 +42,11 @@ build/orient_test: t/orient_test.c src/orient.c | build
 build/fix_test: t/fix_test.c src/fix.c | build
 	$(CC) $(CFLAGS) $(GTKC) -o $@ t/fix_test.c src/fix.c $(GTKL) -ljpeg
 
-test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test build/media_test
+# Unit test helper: picture key and hash.
+build/dedupe_test: t/dedupe_test.c src/dedupe.c src/index.c src/scan.c src/media.c src/jpeg.c src/xmp.c src/heif.c src/retag.c src/tagname.c src/fuzzydate.c src/policy.c | build
+	$(CC) $(CFLAGS) $(GTKC) -o $@ t/dedupe_test.c src/dedupe.c src/index.c src/scan.c src/media.c src/jpeg.c src/xmp.c src/heif.c src/retag.c src/tagname.c src/fuzzydate.c src/policy.c $(GTKL) -ljpeg -lm
+
+test: $(BIN) build/xmp_test build/unit_test build/orient_test build/fix_test build/media_test build/dedupe_test
 	prove -v t/
 
 # Format the sources: split strings after embedded newlines, then clang-format (~/.clang-format)

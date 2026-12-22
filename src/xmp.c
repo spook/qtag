@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "heif.h"
 #include "media.h"
 
 #define XMP_HDR     "http://ns.adobe.com/xap/1.0/"
@@ -232,8 +233,16 @@ static char* exif_date(const unsigned char* d, size_t len) {
     return tiff_date(d + 6, len - 6);
 }
 
-/* Date taken from a raw file's or TIFF image's own TIFF header (NULL for other files). */
+/* Date taken from TIFF bytes (an EXIF block): "YYYY-MM-DD HH:MM:SS", or NULL. */
+char* xmp_exif_date(const unsigned char* t, size_t n) {
+    return tiff_date(t, n);
+}
+
+/* Date taken from a raw file's or TIFF image's own TIFF header, or a HEIC or AVIF file's EXIF (NULL for other files).
+ */
 static char* raw_date(const char* path) {
+    if (heif_named(path))
+        return heif_date(path);
     const char* dot  = strrchr(path, '.');
     int         tiff = dot && (!g_ascii_strcasecmp(dot, ".tif") || !g_ascii_strcasecmp(dot, ".tiff"));
     if (media_kind(path) != MEDIA_RAW && !tiff) /* a TIFF image is a TIFF structure too */
@@ -251,6 +260,8 @@ static char* raw_date(const char* path) {
 
 /* Date taken from any file that is a TIFF structure (TIFF images, most raw files), as "YYYY-MM-DD HH:MM:SS". */
 char* xmp_tiff_file_date(const char* path) {
+    if (heif_named(path))
+        return heif_date(path);
     FILE* fp = fopen(path, "rb");
     if (!fp)
         return NULL;

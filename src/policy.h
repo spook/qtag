@@ -33,6 +33,10 @@ char* policy_rewrite(const Policy* p, const char* tag, int year, const char** ru
  */
 const GPtrArray* policy_places(const Policy* p);
 
+/* The [import] section: 1 when dedupe is on; *prefer_new (may be NULL) is 1 when the imported copy wins a disagreement
+ * about the date or rating. (0 and 0 with no policy.) */
+int policy_import_dedupe(const Policy* p, int* prefer_new);
+
 /* Print the groups, synonyms and rewrite rules as read, one per line under their section names. */
 void policy_dump(const Policy* p, FILE* out);
 

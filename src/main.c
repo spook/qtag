@@ -209,8 +209,9 @@ static void usage(void) {
         "                          (nothing is changed)\n"
         "      --fix-paths       rename and move those photos, then exit; date conflicts and names\n"
         "                          already in use are reported and left alone\n"
-        "      --convert         with --check-paths or --fix-paths: also convert stills whose format\n"
-        "                          is not in allowed-formats to preferred-format (JPEG)\n"
+        "      --convert         with --check-paths, --fix-paths or --import: also convert stills whose\n"
+        "                          format is not in allowed-formats to preferred-format (JPEG). HEIC and\n"
+        "                          AVIF are converted anyway (always-convert in qtag.cfg)\n"
         "      --reindex[=auto|all]  bring the index file up to date without opening a window, then\n"
         "                          exit: auto (the default) reads only photos that changed, all reads\n"
         "                          every photo again (the value must be attached with '=')\n"
@@ -218,6 +219,14 @@ static void usage(void) {
         "                          library, filed as the [naming] pattern says, then exit; one with the\n"
         "                          same name and contents is skipped, one with the same name only gets -2\n"
         "      --move            with --import: move them in instead (the originals are removed)\n"
+        "      --dedupe[=PREFER] with --import: a photo whose picture (not its tags) is already in the\n"
+        "                          library, under any name, is not brought in again; its tags, comment,\n"
+        "                          date and rating are merged into the one there. PREFER is existing\n"
+        "                          (the default) or new: whose date and rating win when they differ.\n"
+        "                          The value must be attached with '='. [import] in the config file\n"
+        "                          can turn this on for every import\n"
+        "      --no-dedupe       with --import: do not, whatever the config file says\n"
+        "      --dry-run         with --import: say what would be brought in or merged; change nothing\n"
         "      --split-commas    rewrite tags like \"Dogs, cats\" as separate tags, then exit\n"
         "      --test-only=WHAT  print what qtag worked out, then exit (changes nothing):\n"
         "                          ARGS   : the library, index file and photos the arguments came to\n"
@@ -268,21 +277,24 @@ int main(int argc, char** argv) {
     const char* cache_opt  = NULL;
     const char* config_opt = NULL;
     const char* v;
-    int         no_policy = 0;
-    int         no_cache  = 0;
-    int         split     = 0;
-    int         recurse   = 1;
-    int         only_args = 0;
-    int         check     = 0;
-    int         read_only = 0;
-    int         no_state  = 0;
-    int         chk_paths = 0;
-    int         fix_paths = 0;
-    int         convert   = 0;
-    int         reindex   = 0; /* 1 auto, 2 all */
+    int         no_policy =  0;
+    int         no_cache  =  0;
+    int         split     =  0;
+    int         recurse   =  1;
+    int         only_args =  0;
+    int         check     =  0;
+    int         read_only =  0;
+    int         no_state  =  0;
+    int         chk_paths =  0;
+    int         fix_paths =  0;
+    int         convert   =  0;
+    int         reindex   =  0; /* 1 auto, 2 all */
     const char* test_only = NULL;
     GPtrArray*  imports   = g_ptr_array_new();
-    int         move_in   = 0;
+    int         move_in   =  0;
+    int         dedupe    = -1; /* -1: as the config says, 0 off, 1 on */
+    int         prefer    = -1; /* -1: as the config says, 0 existing, 1 new */
+    int         dry_run   =  0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (only_args || a[0] != '-' || !a[1])
@@ -315,6 +327,26 @@ int main(int argc, char** argv) {
             convert = 1;
         else if (!strcmp(a, "--move"))
             move_in = 1;
+        else if (!strcmp(a, "--dedupe") || !strncmp(a, "--dedupe=", 9)) {
+            dedupe = 1;
+            if (a[8] == '=') {
+                if (!strcmp(a + 9, "existing") || !strcmp(a + 9, "old"))
+                    prefer = 0;
+                else if (!strcmp(a + 9, "new") || !strcmp(a + 9, "incoming"))
+                    prefer = 1;
+                else {
+                    fprintf(stderr,
+                            "qtag: --dedupe=%s: use existing or new\n"
+                            "Try 'qtag --help' for more information.\n",
+                            a + 9);
+                    return 2;
+                }
+            }
+        }
+        else if (!strcmp(a, "--no-dedupe"))
+            dedupe = 0;
+        else if (!strcmp(a, "--dry-run"))
+            dry_run = 1;
         else if ((v = opt_value(argc, argv, &i, "--import")))
             g_ptr_array_add(imports, (gpointer)v);
         else if (!strcmp(a, "--reindex") || !strcmp(a, "--reindex=auto"))
@@ -356,6 +388,15 @@ int main(int argc, char** argv) {
                 "Try 'qtag --help' for more information.\n");
         return 2;
     }
+    if ((dedupe >= 0 || dry_run) && !imports->len) {
+        fprintf(stderr,
+                "qtag: %s goes with --import\n"
+                "Try 'qtag --help' for more information.\n",
+                dry_run  ? "--dry-run"
+                : dedupe ? "--dedupe"
+                         : "--no-dedupe");
+        return 2;
+    }
     if (imports->len && (read_only || split || check || chk_paths || fix_paths || reindex || test_only)) {
         fprintf(stderr,
                 "qtag: --import cannot be used with --read-only or the other checking and fixing modes\n"
@@ -390,9 +431,10 @@ int main(int argc, char** argv) {
                 test_only);
         return 2;
     }
-    if (convert && !chk_paths && !fix_paths && !(test_only && !g_ascii_strcasecmp(test_only, "names"))) {
+    if (convert && !imports->len && !chk_paths && !fix_paths &&
+        !(test_only && !g_ascii_strcasecmp(test_only, "names"))) {
         fprintf(stderr,
-                "qtag: --convert goes with --check-paths or --fix-paths\n"
+                "qtag: --convert goes with --import, --check-paths or --fix-paths\n"
                 "Try 'qtag --help' for more information.\n");
         return 2;
     }
@@ -622,8 +664,36 @@ int main(int argc, char** argv) {
     }
     g_free(warned);
 
-    if (imports->len)
-        return import_run(imports, root, naming, move_in, stdout) ? 1 : 0;
+    if (imports->len) {
+        int missing = 0;
+        for (guint i = 0; i < imports->len; i++) {
+            const char* ip = imports->pdata[i];
+            if (g_file_test(ip, G_FILE_TEST_EXISTS))
+                continue;
+            fprintf(stderr,
+                    "qtag: --import: %s: no such file or folder%s\n",
+                    ip,
+                    ip[0] == '~' ? " (the shell expands ~ only at the start of a word: write --import ~/dir, or "
+                                   "--import \"$HOME/dir\", not --import=~/dir)"
+                                 : "");
+            missing++;
+        }
+        if (missing)
+            return 2;
+        int        pnew  = 0;
+        int        cfgd  = policy_import_dedupe(policy, &pnew);
+        ImportOpts io    = {.move       = move_in,
+                            .dry_run    = dry_run,
+                            .convert    = convert,
+                            .dedupe     = dedupe >= 0 ? dedupe : cfgd,
+                            .prefer_new = prefer >= 0 ? prefer : pnew,
+                            .policy     = policy};
+        char*      cpath = no_cache ? NULL : g_build_filename(root, "qtag-content.csv", NULL);
+        io.cache         = cpath;
+        long bad         = import_run(imports, root, naming, &io, stdout);
+        g_free(cpath);
+        return bad ? 1 : 0;
+    }
     if (check)
         return check_run(&pl, root, policy, stdout) ? 1 : 0;
     if (test_only && !g_ascii_strcasecmp(test_only, "names")) {

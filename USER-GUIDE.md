@@ -54,7 +54,7 @@ Some things worth knowing from the start:
 - **Just look**, in a view-only mode where nothing can be changed.
 - **Remember where you were**: the last photo, whether you were in the grid, and your thumbnail size.
 
-qtag shows JPEG photos; PNG, TIFF, BMP, GIF and WebP images; raw files from most cameras (CR2, NEF, DNG, ARW and
+qtag shows JPEG photos; PNG, TIFF, BMP, GIF, WebP, HEIC, HEIF and AVIF images; raw files from most cameras (CR2, NEF, DNG, ARW and
 others); and videos (MP4, MOV, AVI, MKV, WebM, MPG and more).
 
 ## Your photo library
@@ -335,9 +335,34 @@ originals are removed once the copies are safely in place.
   right extension. (Inside a dropped folder, only files with a proper photo or video extension are taken.)
 - Nothing is ever overwritten. If a different photo already has the name, the new one gets `-2`, `-3` and so on. If an
   identical photo is already there, it is skipped.
+- Optionally, **de-duplicate by picture** (see below).
 - When it is done, the new photos are selected, ready for you to tag, and the single-photo view shows the first of
   them.
 - If nothing could be brought in, or something went wrong, a message pops up for a few seconds.
+
+**De-duplicating on import.** The check above only catches a file with the same name and the same bytes. To also catch
+the same picture under another name, in another folder, or with different tags, put this in your `qtag.cfg`:
+
+    [import]
+    dedupe = yes
+    prefer = existing
+
+qtag then compares the pictures themselves, ignoring tags (for a JPEG, its image data; EXIF, XMP and comments are not
+part of the picture). A photo whose picture is already in the library is **not brought in**. Its tags, comment, date
+and rating are **merged into the photo already there**, which keeps its name and place:
+
+- Tags it lacks are added (your synonym and rewrite rules apply to them).
+- The comment gains the new text after ` | `, unless it has that text already.
+- A date or rating only one of the two has is taken.
+- If both have one and they differ, `prefer` decides: `existing` (the default) keeps the library's, `new` takes the
+  imported copy's. A date changed this way does not rename the photo: run Tools Check (or `--fix-paths`) to move it.
+- When moving (Shift, or `--move`), the original is removed once it has been merged. Copies repeated within the one
+  import are found too.
+
+The first import with this on reads each library photo once; the results are kept in `qtag-content.csv` in the
+library's top folder (a cache, safe to delete), so later imports are quick. On the command line, `--dedupe[=PREFER]`
+turns it on for a run, `--no-dedupe` turns it off, and `--dry-run` shows what an import would do without changing
+anything.
 
 ## Sending photos out
 
@@ -484,7 +509,7 @@ scripts and cron jobs.
 | `qtag --check-paths [DIR]` | Reports photos whose name or folder does not match their date, and what each would become, and photos with no date of their own whose path has one. |
 | `qtag --fix-paths [DIR]` | Renames and moves those photos, and writes the path's date into the Date field of the ones with none. Plain cases only: conflicts and taken names are left and reported. Keeps the index up to date. |
 | `qtag --fix-paths --convert [DIR]` | Also converts still formats that are not allowed (see [Formats](#formats)). |
-| `qtag --import=PATH... [--move] [DIR]` | Copies (or moves) photos and folders into the library, filed by the naming pattern; one line per photo. `--import` can be given several times. |
+| `qtag --import=PATH... [--move] [--dedupe[=existing\|new]] [--dry-run] [DIR]` | Copies (or moves) photos and folders into the library, filed by the naming pattern; one line per photo. `--import` can be given several times. `--dedupe` merges a photo whose picture is already in the library into it instead; `--dry-run` only says what would happen. |
 | `qtag --reindex[=auto\|all] [DIR]` | Brings the index file up to date. `auto` (the default) reads only changed photos; `all` reads everything. The `=` is required. |
 | `qtag --split-commas [DIR]` | Rewrites tags such as `Dogs, cats` as separate tags. |
 | `qtag --test-only=WHAT [ARGS]` | Prints what qtag worked out and changes nothing. `ARGS`: the library, index file and photos the arguments came to. `NAMES`: how each path reads, and what would happen to it. `CONFIG`: every config section as interpreted, defaults filled in. `TAGS`: each photo's tags and rating. |
@@ -575,6 +600,8 @@ undated-string = undated
 preferred-format = jpg
 allowed-formats = jpg, png
 jpeg-quality = 92
+heif-jpeg-quality = 97
+always-convert = heic, avif
 ```
 
 With `--convert` (or **Also convert stills** in Tools), stills not in `allowed-formats` are converted to
@@ -582,6 +609,21 @@ With `--convert` (or **Also convert stills** in Tools), stills not in `allowed-f
 from the sidecar, and any EXIF, inside the file. Converting to PNG or TIFF is lossless, keeps transparency, and keeps
 the sidecar. Originals and their sidecars go to the Trash. JPEGs are never converted (`jpg` must stay allowed), nor
 are animated GIFs and WebPs, raw files or videos.
+
+**HEIC and AVIF (iPhone and Android photos).** These are converted to JPEG whenever qtag files them: when you import
+or drop them, and when Tools Check / Fix looks at a library that has them (no `--convert` needed). The JPEG keeps the
+date taken, the GPS position, the camera details and the colour profile, is turned upright, and is saved at
+`heif-jpeg-quality` (default 97: close to the original's look, but a file two or three times the size of the HEIC;
+lower it to save space). The original is left alone when you copy, and removed when you move. Importing the same HEIC
+twice does not make a second copy. To keep them as they are instead, with their tags in a sidecar file, put this in
+the config:
+
+```ini
+[naming]
+always-convert =
+```
+
+Showing them needs the HEIF loader: `heif-gdk-pixbuf` (Debian, Ubuntu). A large HEIC takes a second or two to open at full size.
 
 ### Choosing which folders qtag opens
 
@@ -621,5 +663,6 @@ written.
 - **Rotate says it cannot:** install `libjpeg-turbo-progs` for `jpegtran`.
 - **Videos show no picture:** install the GStreamer plugins listed in the [README](README.md#requirements).
 - **WebP images do not show:** install `webp-pixbuf-loader`.
+- **HEIC or AVIF photos do not show:** install `heif-gdk-pixbuf` (Debian, Ubuntu; `heif-pixbuf-loader` on Fedora).
 - **Something looks wrong with names or the config:** `qtag --test-only=NAMES` and `--test-only=CONFIG` show what
   qtag worked out, without changing anything.

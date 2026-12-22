@@ -46,7 +46,7 @@ Debian / Ubuntu package names:
 | Needed for | Packages |
 |---|---|
 | building | `build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libgstreamer1.0-dev` |
-| running | `libgtk-3-0 libjpeg-turbo8`; `libjpeg-turbo-progs` (`jpegtran`, for rotating); `gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3` (videos); `webp-pixbuf-loader` (WebP) |
+| running | `libgtk-3-0 libjpeg-turbo8`; `libjpeg-turbo-progs` (`jpegtran`, for rotating); `gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3` (videos); `webp-pixbuf-loader` (WebP); `heif-gdk-pixbuf` (HEIC, HEIF, AVIF) |
 | `make test` | `perl`, `libimage-exiftool-perl`, `groff-base`; tests skip what is missing |
 | `make deb` | `dpkg-dev fakeroot` |
 | `make rpm` | `rpmbuild` |
@@ -54,7 +54,7 @@ Debian / Ubuntu package names:
 
 ```bash
 sudo apt install build-essential pkg-config libgtk-3-dev libjpeg-turbo8-dev libgstreamer1.0-dev libjpeg-turbo-progs
-sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3 webp-pixbuf-loader
+sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk3 webp-pixbuf-loader heif-gdk-pixbuf
 ```
 
 ## Building
@@ -68,7 +68,7 @@ make test
 ## Installing
 
 **Debian / Ubuntu package.** `make deb` writes `build/qtag_VERSION_ARCH.deb`. Its dependencies come from
-`dpkg-shlibdeps`; `jpegtran`, the GStreamer plugins and the WebP loader are Recommends.
+`dpkg-shlibdeps`; `jpegtran`, the GStreamer plugins and the WebP and HEIF loaders are Recommends.
 
 ```bash
 make deb
@@ -115,6 +115,25 @@ right-aligned). The version number lives in `src/version.h`, the man pages and `
 
 ## Release notes
 
+### 1.7.0 (2026-12-22)
+- `--import` with a path that does not exist is an error (exit 2), with a hint when it starts with a literal `~`
+  (`--import=~/dir`: the shell does not expand it); a named file that is not a photo or video is reported as skipped.
+- HEIC, HEIF and AVIF photos (what iPhones and many Android phones now produce) are listed, shown (with
+  `heif-gdk-pixbuf`) and tagged in a sidecar, with the date read from their EXIF.
+- They are converted to JPEG by default, whenever qtag files them: `qtag --import`, photos dropped on the window, and
+  Tools Check / Fix (no `--convert` needed). The JPEG keeps the date taken, GPS position, camera and the colour profile
+  (Display P3), is made upright, and is saved at `heif-jpeg-quality` (97). Set `always-convert =` (empty) in the
+  `[naming]` section to keep them as they are. `--convert` now also works with `--import`.
+- A converted photo is told from one already in the library by its picture, so importing the same HEIC twice does not
+  make a second copy (and with `dedupe` on, merges tags as in 1.6.0).
+### 1.6.0 (2026-12-22)
+- De-duplicating on import. `qtag --import ... --dedupe[=existing|new]`, and `dedupe = yes` in the new `[import]`
+  section of the config file (which also applies to photos dropped on the window), look for the imported photo's
+  picture (a JPEG's image data, tags and other metadata ignored) among every photo in the library, whatever its name or
+  folder. A match is not brought in again: its tags, comment, date and rating are merged into the photo already there
+  (tags are added, comments joined with ` | `, a date or rating one copy lacks is taken, and `prefer` says whose wins
+  when they differ). With `--move` the original is then removed. `--no-dedupe` and `--dry-run` go with it.
+  The library's picture hashes are kept in `qtag-content.csv` (a cache).
 ### 1.5.1 (2026-12-22)
 - With several photos selected in the grid, the comment box is no longer disabled: text typed there is appended to the
   comment of every selected photo (after " | " when the photo already has one). It is added when you leave the box, move

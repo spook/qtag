@@ -173,7 +173,7 @@ Section: graphics
 Priority: optional
 Architecture: $arch
 Depends: $depends
-Recommends: libjpeg-turbo-progs, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-gtk3, webp-pixbuf-loader
+Recommends: libjpeg-turbo-progs, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-gtk3, webp-pixbuf-loader, heif-gdk-pixbuf
 Installed-Size: $size
 Maintainer: $maint
 Description: quick photo tagger: view JPEG photos and tag them

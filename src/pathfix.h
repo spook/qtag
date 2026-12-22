@@ -25,6 +25,12 @@ char* pathfix_read_date(const char* path);
  * 0 ok, -1 error (err says why; nothing is changed). */
 int pathfix_convert(const char* root, const char* from, const char* to, int quality, char* err, size_t errlen);
 
+/* Is the image at path an animation (a GIF or WebP with more than one frame)? */
+int pathfix_animated(const char* path);
+
+/* The same to a JPEG, leaving the original and its sidecar where they are: for importing. 0 ok, -1 error. */
+int pathfix_convert_copy(const char* from, const char* to, int quality, char* err, size_t errlen);
+
 /* What to do with one photo. */
 typedef enum {
     PF_OK,       /* where it belongs */

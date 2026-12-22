@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.5.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.7.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -58,7 +58,7 @@ If the XMP also has the Lightroom/digiKam list
 .B lr:hierarchicalSubject
 ("People|Jane Doe"), it is rewritten to match.
 .PP
-Besides JPEG photos, qtag shows other images (PNG, TIFF, BMP, GIF, WebP), camera raw
+Besides JPEG photos, qtag shows other images (PNG, TIFF, BMP, GIF, WebP, HEIC, HEIF, AVIF), camera raw
 files (CR2, NEF, DNG, ARW and others, by their embedded preview) and videos (MP4, MOV,
 3GP, AVI, MPG, MKV, WebM, WMV, FLV and others).
 These keep their tags, comment and date in an XMP sidecar beside them, named as
@@ -211,6 +211,49 @@ With
 .BR \-\-import :
 move them in instead of copying.
 .TP
+.BR \-\-dedupe [= PREFER ]
+With
+.BR \-\-import :
+a photo whose picture is already in the library, under any name or in any folder, is not brought in again.
+The pictures are compared, not the tags: for a JPEG, its tables and image data (the
+APPn segments that hold EXIF, XMP and the like, and comments, are ignored); for any other file, all its bytes
+(its tags are in a sidecar).
+Instead, the new copy's tags, comment, date and rating are merged into the photo already there, which is never renamed or moved:
+tags it lacks are added (the tagging policy's synonyms and rewrite rules apply to them),
+the comment gains the new text after " | " unless it has it already,
+and a date or rating only one of the two has is taken.
+When both have one and they differ, PREFER decides:
+.B existing
+(the default) keeps the library's,
+.B new
+takes the imported copy's.
+With
+.BR \-\-move ,
+the original is removed once it is merged.
+Copies within the one import are found too.
+The library's picture hashes are kept in
+.I qtag\-content.csv
+in its top folder (a cache; safe to delete; not written with
+.BR \-\-no\-cache ),
+so only the first run reads every photo.
+The value must be attached with
+.BR = .
+The
+.B [import]
+section of the config file
+.RB ( qtag.cfg (5))
+can turn this on for every import, and for photos dropped on the window.
+.TP
+.B \-\-no\-dedupe
+With
+.BR \-\-import :
+do not, whatever the config file says.
+.TP
+.B \-\-dry\-run
+With
+.BR \-\-import :
+say what would be brought in or merged, and change nothing.
+.TP
 .B \-\-fix\-paths
 As
 .BR \-\-check\-paths ,
@@ -227,10 +270,11 @@ Cannot be used with
 .TP
 .B \-\-convert
 With
-.B \-\-check\-paths
+.BR \-\-check\-paths ,
+.B \-\-fix\-paths
 or
-.BR \-\-fix\-paths :
-also convert stills (PNG, TIFF, BMP, GIF, WebP) whose format is not in
+.BR \-\-import :
+also convert stills (PNG, TIFF, BMP, GIF, WebP, HEIC, AVIF) whose format is not in
 .B allowed\-formats
 to
 .B preferred\-format
@@ -241,6 +285,15 @@ transparency goes onto white; for PNG and TIFF the sidecar goes along.
 The original and its sidecar go to the Trash (a drive without a Trash cannot convert).
 JPEGs themselves are never converted.
 Animated GIFs and WebPs are kept as they are; raw files and videos are never converted.
+HEIC and AVIF stills are converted even without
+.BR \-\-convert ,
+as the config file's
+.B always\-convert
+says (default
+.BR "heic, avif" ),
+at the quality of
+.BR heif\-jpeg\-quality :
+their EXIF and colour profile go into the JPEG.
 The report says
 .B convert png to jpg
 and counts the animations kept.
@@ -787,6 +840,13 @@ With the pattern off they keep their names and go in the library's top folder.
 Folders are searched below, and only photos and videos are taken; a sidecar goes with its photo.
 Nothing is overwritten: a different file with the name of one already there gets \-2, \-3 after its name, and an
 identical one is skipped (with Shift its original is removed).
+With
+.B dedupe = yes
+in the
+.B [import]
+section of the config file, a photo whose picture is already in the library is merged into it instead
+(see
+.BR \-\-dedupe ).
 The work runs in the background queue; afterwards the new photos are in the list and are the selection.
 Photos dragged out of qtag's own window are ignored, and read-only mode refuses drops.
 .SH OPERATIONS QUEUE
@@ -899,7 +959,9 @@ The X display (qtag is a GTK 3 program).
 OK.
 .TP
 .B 1
-No photos were found, a file could not be read, the config file is wrong (in
+No photos were found, a file could not be read (or a file named to
+.B \-\-import
+is not a photo or video), the config file is wrong (in
 command-line modes; the window warns and goes on without the broken part), or
 .BR \-\-check ,
 .B \-\-check\-paths
@@ -908,12 +970,18 @@ or
 found problems, or the index file could not be written (\fB\-\-reindex\fR).
 .TP
 .B 2
-The command line is wrong.
+The command line is wrong, or a path given to
+.B \-\-import
+does not exist (a literal
+.B ~
+in
+.B \-\-import=~/dir
+is the usual cause: the shell expands it only at the start of a word).
 .SH NOTES
 Video frames and playback need GStreamer's plugins: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
 gstreamer1.0-libav (most video formats) and gstreamer1.0-gtk3 (playback).
 Without them videos are listed but show no picture or do not play.
-WebP images need webp-pixbuf-loader.
+WebP images need webp-pixbuf-loader; HEIC, HEIF and AVIF need heif-gdk-pixbuf (Debian, Ubuntu).
 Rotation needs
 .BR jpegtran (1)
 (package libjpeg-turbo-progs).

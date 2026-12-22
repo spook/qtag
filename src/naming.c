@@ -38,6 +38,8 @@ struct Naming {
     char*      preferred; /* preferred-format */
     GPtrArray* allowed;   /* allowed-formats (canonical extensions) */
     int        quality;   /* jpeg-quality */
+    GPtrArray* always;    /* always-convert: formats converted to preferred-format without --convert */
+    int        hquality;  /* heif-jpeg-quality: the quality for converting HEIC and AVIF */
     int        on;
     int        dir_dated;
     int        file_dated;
@@ -217,6 +219,8 @@ void naming_free(Naming* n) {
         g_ptr_array_free(n->leave, TRUE);
     if (n->allowed)
         g_ptr_array_free(n->allowed, TRUE);
+    if (n->always)
+        g_ptr_array_free(n->always, TRUE);
     if (n->comps)
         g_ptr_array_free(n->comps, TRUE);
     if (n->dirc)
@@ -534,7 +538,11 @@ Naming* naming_new(const char* pattern_in, const char* undated_in, char* err, si
     n->preferred = g_strdup("jpg");
     n->allowed   = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(n->allowed, g_strdup("jpg"));
-    n->quality = 92;
+    n->quality  = 92;
+    n->hquality = 97;
+    n->always   = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(n->always, g_strdup("heic"));
+    g_ptr_array_add(n->always, g_strdup("avif"));
     n->pattern = g_strstrip(g_strdup(pattern_in ? pattern_in : ""));
     n->undated = g_strstrip(g_strdup(undated_in ? undated_in : NAMING_DEFAULT_UNDATED));
     if (!*n->undated || strchr(n->undated, '/')) {
@@ -584,8 +592,15 @@ Naming* naming_new(const char* pattern_in, const char* undated_in, char* err, si
     return n;
 }
 
-static const char* const OPTION_KEYS[] =
-    {"leave-alone", "ext-style", "slug-case", "preferred-format", "allowed-formats", "jpeg-quality", NULL};
+static const char* const OPTION_KEYS[] = {"leave-alone",
+                                          "ext-style",
+                                          "slug-case",
+                                          "preferred-format",
+                                          "allowed-formats",
+                                          "jpeg-quality",
+                                          "always-convert",
+                                          "heif-jpeg-quality",
+                                          NULL};
 
 static int is_option(const char* k) {
     for (const char* const* o = OPTION_KEYS; *o; o++)
@@ -604,7 +619,8 @@ static char* canon_ext(const char* e, int style) {
     char* l = g_ascii_strdown(e, -1);
     if (style == 1)
         return l;
-    static const char* const map[][2] = {{"jpeg", "jpg"}, {"jpe", "jpg"}, {"mpeg", "mpg"}, {"tiff", "tif"}};
+    static const char* const map[][2] =
+        {{"jpeg", "jpg"}, {"jpe", "jpg"}, {"mpeg", "mpg"}, {"tiff", "tif"}, {"heif", "heic"}, {"hif", "heic"}};
     for (size_t i = 0; i < G_N_ELEMENTS(map); i++)
         if (!strcmp(l, map[i][0])) {
             g_free(l);
@@ -725,6 +741,33 @@ static int set_options(Naming* n, GKeyFile* o, char* err, size_t errlen) {
             return 0;
         n->quality = (int)q;
     }
+    if ((v = g_key_file_get_string(o, "o", "heif-jpeg-quality", NULL))) {
+        char* end = NULL;
+        long  q   = strtol(g_strstrip(v), &end, 10);
+        int   ok  = end && !*end && q >= 1 && q <= 100;
+        if (!ok)
+            g_snprintf(err, errlen, "heif-jpeg-quality \"%s\": use a number from 1 to 100", v);
+        g_free(v);
+        if (!ok)
+            return 0;
+        n->hquality = (int)q;
+    }
+    if ((v = g_key_file_get_string(o, "o", "always-convert", NULL))) {
+        GPtrArray* ac = words(v);
+        g_free(v);
+        for (guint i = 0; i < ac->len; i++) {
+            char* c = canon_ext(ac->pdata[i], 0);
+            g_free(ac->pdata[i]);
+            ac->pdata[i] = c;
+            if (!strcmp(c, "jpg") || !strcmp(c, n->preferred) || naming_format_allowed(n, c)) {
+                g_snprintf(err, errlen, "always-convert \"%s\": that format is kept (it is in allowed-formats)", c);
+                g_ptr_array_free(ac, TRUE);
+                return 0;
+            }
+        }
+        g_ptr_array_free(n->always, TRUE);
+        n->always = ac;
+    }
     return 1;
 }
 
@@ -770,7 +813,7 @@ Naming* naming_load(const char* file, char* err, size_t errlen) {
                         bad = g_strdup_printf(
                             "[naming]: unknown key \"%s\" (known: pattern, undated-string, "
                             "leave-alone, ext-style, slug-case, preferred-format, "
-                            "allowed-formats, jpeg-quality)",
+                            "allowed-formats, jpeg-quality, always-convert, heif-jpeg-quality)",
                             keys[k]);
                         g_free(v);
                     }
@@ -824,6 +867,31 @@ int naming_jpeg_quality(const Naming* n) {
     return n ? n->quality : 92;
 }
 
+/* Is a still in this format converted to the preferred format whenever photos are filed (always-convert)? */
+int naming_always_convert(const Naming* n, const char* ext) {
+    char* c  = canon_ext(ext ? ext : "", 0);
+    int   ok = 0;
+    for (guint i = 0; n && i < n->always->len && !ok; i++)
+        ok = !strcmp(c, n->always->pdata[i]);
+    if (!n)
+        ok = !strcmp(c, "heic") || !strcmp(c, "avif");
+    g_free(c);
+    return ok;
+}
+
+/* Is a still with this extension to be converted: it is in always-convert, or convert is on and it is not allowed? */
+int naming_wants_convert(const Naming* n, int convert, const char* ext) {
+    return naming_always_convert(n, ext) || (convert && !naming_format_allowed(n, ext));
+}
+
+/* The JPEG quality for converting a file with this extension: HEIC and AVIF have their own (heif-jpeg-quality). */
+int naming_quality_for(const Naming* n, const char* ext) {
+    char* c = canon_ext(ext ? ext : "", 0);
+    int   q = !strcmp(c, "heic") || !strcmp(c, "avif") ? (n ? n->hquality : 97) : naming_jpeg_quality(n);
+    g_free(c);
+    return q;
+}
+
 /* Is a file with this extension in an allowed format? */
 int naming_format_allowed(const Naming* n, const char* ext) {
     char* c  = canon_ext(ext ? ext : "", 0);
@@ -875,8 +943,15 @@ void naming_dump(const Naming* n, FILE* out) {
     fprintf(out,
             "\n"
             "jpeg-quality = %d\n"
-            "# date in the folders: %s; date in the file name: %s\n",
+            "heif-jpeg-quality = %d\n"
+            "always-convert =",
             n->quality,
+            n->hquality);
+    for (guint i = 0; i < n->always->len; i++)
+        fprintf(out, "%s%s", i ? ", " : " ", (char*)n->always->pdata[i]);
+    fprintf(out,
+            "\n"
+            "# date in the folders: %s; date in the file name: %s\n",
             naming_dir_dated(n) ? "yes" : "no",
             naming_file_dated(n) ? "yes" : "no");
 }

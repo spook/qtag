@@ -44,8 +44,11 @@ const char* naming_undated(const Naming* n);
 const char* naming_preferred_format(const Naming* n); /* preferred-format: what conversion writes (jpg) */
 int         naming_jpeg_quality(const Naming* n);     /* jpeg-quality */
 int         naming_format_allowed(const Naming* n, const char* ext); /* is ext one of allowed-formats? */
-char*       naming_allowed_text(const Naming* n);                    /* "jpg or png", for messages (g_free) */
-int         naming_left_alone(const Naming* n, const char* rel);     /* under a leave-alone folder or glob? */
+int         naming_always_convert(const Naming* n, const char* ext); /* is ext in always-convert (heic, avif)? */
+int         naming_wants_convert(const Naming* n, int convert, const char* ext); /* convert it? */
+int         naming_quality_for(const Naming* n, const char* ext); /* JPEG quality to convert a file of this type */
+char*       naming_allowed_text(const Naming* n);                 /* "jpg or png", for messages (g_free) */
+int         naming_left_alone(const Naming* n, const char* rel);  /* under a leave-alone folder or glob? */
 
 /* Does a folder path (relative to a library) fit the folder part of the pattern exactly? Used to find a library's
  * top folder from a folder inside it. */

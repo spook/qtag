@@ -1,5 +1,5 @@
 .\" qtag.cfg(5): the qtag tagging policy file. Format with: man -l doc/qtag.cfg.5
-.TH QTAG.CFG 5 "December 2026" "qtag 1.5.1" "File Formats"
+.TH QTAG.CFG 5 "December 2026" "qtag 1.7.0" "File Formats"
 .SH NAME
 qtag.cfg \- configuration for qtag: tagging policy, photo folders, file naming
 .SH SYNOPSIS
@@ -114,6 +114,36 @@ which is not known yet.
 Without the section, or with
 .BR \-\-no\-policy ,
 the default list below is used.
+.SS [import]
+What importing does with a photo whose picture is already in the library (see
+.B \-\-dedupe
+in
+.BR qtag (1)).
+Read for photos dropped on the window and for
+.BR "qtag \-\-import" .
+Two keys:
+.TP
+.B dedupe
+.B yes
+or
+.BR no ,
+default
+.BR no .
+With
+.BR yes ,
+such a photo is not brought in again: its tags, comment, date and rating are merged into the one already there.
+The command line's
+.B \-\-dedupe
+and
+.B \-\-no\-dedupe
+override this for a run.
+.TP
+.B prefer
+.B existing
+(the default) or
+.BR new :
+whose date and rating win when the two copies have different ones.
+Tags are always combined, and comments are always joined with " | ".
 .SS [naming]
 How a photo's file name and folders follow its date: used by the two check boxes
 beside the date
@@ -242,6 +272,28 @@ In either case the original and its sidecar go to the Trash.
 .TP
 .BI "jpeg-quality = " number
 JPEG quality for conversion, 1 to 100 (default 92).
+.TP
+.BI "heif-jpeg-quality = " number
+JPEG quality for converting HEIC and AVIF files, 1 to 100 (default 97).
+It is higher because these formats are far more compact than JPEG at the same look:
+a lower value gives a smaller file and loses more of the original's quality.
+.TP
+.BI "always-convert = " "format, format"
+Formats converted to JPEG whenever qtag files photos, without
+.BR \-\-convert :
+on import (the command line and photos dropped on the window), and by
+.B Tools > Check / Fix
+and
+.BR \-\-check\-paths / \-\-fix\-paths .
+Default
+.BR "heic, avif" ,
+so photos from iPhones and many Android phones come in as JPEGs, with their EXIF (date taken, GPS position, camera) and
+their colour profile kept, and the original is left alone (a move removes it).
+Orientation is applied to the picture and the EXIF orientation set upright.
+HEIF files hold tags in a sidecar when they are kept, and cannot be rotated by qtag.
+Empty, they are kept as they are (shown, tagged in a sidecar, filed by their date).
+A format in this list must not be in
+.BR allowed\-formats .
 .PP
 A photo's date may be known only to the year or month, or not at all.
 Writing a name, a token the date does not have falls out, and takes one separator
@@ -365,6 +417,10 @@ Events/Christmas = Events/Holidays/Christmas/YYYY
 ~/Camera =
 ~/Phone =
 
+[import]
+dedupe = no
+prefer = existing
+
 [naming]
 pattern = %Y/%m%d/%Y%m%d\-{serial}\-{slug}.{ext}
 undated\-string = undated
@@ -374,6 +430,8 @@ slug\-case = lower
 preferred\-format = jpg
 allowed\-formats = jpg
 jpeg\-quality = 92
+always\-convert = heic, avif
+heif\-jpeg\-quality = 97
 .EE
 .SH EXAMPLES
 With the defaults, on a photo dated 2026\-12\-25:

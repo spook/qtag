@@ -1,6 +1,6 @@
 # qtag.spec: RPM for Fedora, RHEL and derivatives, and for openSUSE / SUSE. Built by tools/make-rpm.pl (make rpm).
 # The version comes from src/version.h through --define "qtag_version X".
-%{!?qtag_version: %global qtag_version 1.5.1}
+%{!?qtag_version: %global qtag_version 1.7.0}
 
 Name:           qtag
 Version:        %{qtag_version}
@@ -25,6 +25,7 @@ Recommends:     gstreamer-plugins-good
 Recommends:     gstreamer-plugins-good-gtk
 Recommends:     gstreamer-plugins-libav
 Recommends:     webp-pixbuf-loader
+Recommends:     gdk-pixbuf-loader-libheif
 %else
 Recommends:     libjpeg-turbo-utils
 Recommends:     gstreamer1-plugins-base
@@ -32,6 +33,7 @@ Recommends:     gstreamer1-plugins-good
 Recommends:     gstreamer1-plugins-good-gtk
 Recommends:     gstreamer1-libav
 Recommends:     webp-pixbuf-loader
+Recommends:     heif-pixbuf-loader
 %endif
 
 %description
