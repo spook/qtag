@@ -115,6 +115,10 @@ right-aligned). The version number lives in `src/version.h`, the man pages and `
 
 ## Release notes
 
+### 1.7.2 (2026-12-22)
+- The User's Guide has a Part 3: a suggested tagging strategy (groups, people and family-tree IDs, places, events,
+  TODO tags as a work queue, a way to work, and a config to start from).
+
 ### 1.7.1 (2026-12-22)
 - `--move` and Shift-drop no longer delete a source outright: one that is not brought in itself (a duplicate of a photo
   already in the library, one merged into it, or an HEIC/AVIF whose JPEG was made) goes to the Trash, with its sidecar.

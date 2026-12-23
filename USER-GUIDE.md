@@ -1,11 +1,13 @@
 # qtag User's Guide
 
-This guide is in two parts.
+This guide is in three parts.
 
 - **[Part 1: Using qtag](#part-1-using-qtag)** is for everyone. It explains what qtag is, what it can do, and how to
   use it from the desktop.
 - **[Part 2: qtag on the command line](#part-2-qtag-on-the-command-line)** is for people comfortable in a terminal:
   options, batch jobs, and the configuration file.
+- **[Part 3: A tagging strategy](#part-3-a-tagging-strategy)** suggests how to organise your tags, and a way to work
+  through a large library.
 
 ---
 
@@ -427,6 +429,7 @@ If you want to browse photos without any chance of changing them, for example on
 - Number keys are faster than typing: your most-used tags quickly settle on the same keys.
 - Put people under `People/`, places under `Places/`, and so on. The filter accepts a whole group, so `People` finds
   every photo with anyone in it.
+  [Part 3](#part-3-a-tagging-strategy) has a full scheme.
 
 ## Keys at a glance
 
@@ -666,3 +669,168 @@ written.
 - **HEIC or AVIF photos do not show:** install `heif-gdk-pixbuf` (Debian, Ubuntu; `heif-pixbuf-loader` on Fedora).
 - **Something looks wrong with names or the config:** `qtag --test-only=NAMES` and `--test-only=CONFIG` show what
   qtag worked out, without changing anything.
+
+---
+
+# Part 3: A tagging strategy
+
+qtag lets you tag any way you like. This part describes one way that has held up on a library of over 50,000
+photos: a century of family pictures, with travel, work and projects around the house mixed in. Take what suits you.
+
+## The idea in brief
+
+- **Every tag lives under a group.** A handful of top-level groups (People, Family, Places, Events, Animals, Things,
+  Biz, TODO) hold everything else. The filter takes a whole group, so `Places` finds every photo with a place on it,
+  and the right-hand panel folds each group away.
+- **Go from general to specific.** `Places/US/CA/San Francisco`, not `San Francisco`. The levels cost nothing to
+  type (Tab completes them, and the drop-down finds `francisco` anywhere in the tag), and they let you stop at whichever
+  level you want when filtering.
+- **Don't tag what qtag already knows.** The date is in the file and the folders, so years are not tags (with one
+  exception, below). Likes are the heart, not a `favourites` tag.
+- **Tag what you know now; queue what you don't.** A `TODO` tag marks a photo to come back to, instead of stopping
+  to research it.
+
+## The groups
+
+| Group | What goes under it | Examples |
+|---|---|---|
+| `People` | one tag per person, full name | `People/Jane Doe`, `People/Sam Moreno` |
+| `Family` | each person's ID in your family tree (GEDCOM) | `Family/I0003`, `Family/I0017` |
+| `Places` | where it was taken, country down to the spot | `Places/US/CA/San Francisco/Golden Gate Park`, `Places/Ireland/Clare/Doolin` |
+| `Events` | what was happening, by kind and then which one | `Events/Weddings/Jane & Sam Doe`, `Events/Holidays/Christmas/1987` |
+| `Animals` | kinds of animal; a pet by name under its kind | `Animals/Dogs/Rex`, `Animals/Bears` |
+| `Things` | photos kept as a record of things | `Things/Inventory`, `Things/For Sale`, `Things/Tractors` |
+| `Biz` | photos that belong to a business you run or work for | `Biz/Acme Hardware` |
+| `TODO` | work still to do on the photo | `TODO/Identify People`, `TODO/Fix Dates` |
+
+Declare them as groups in the config file (see [Tagging policy](#tagging-policy)), so a bare `People` cannot creep
+in. A starting config is at the end of this part.
+
+## People and families
+
+**People** get their full name, as you would say it: `People/Jane Doe`. First and last name keep two Janes apart, and
+the drop-down finds her from either name. Use the name a woman was known by when the photo was taken if you like, but
+pick one rule and keep it: one person, one tag. If you learn you have two tags for one person, right-click one and
+**Edit** it to the other; qtag merges them across the library.
+
+**Family** tags tie photos to your family tree. If you keep one in a genealogy program, it almost certainly uses
+GEDCOM (most do, and all can export it), and every person in it has an ID such as `I0003`. Tag each relative's
+photos with that ID under `Family`, alongside their name: `People/Jane Doe` and `Family/I0003`. Then:
+
+- The ID never changes, though names do: a maiden name, a married name, a nickname, a misspelling fixed later.
+- Two relatives with the same name are never confused.
+- Your tree and your photos line up: type an ID from the tree into the filter to see that person's photos, and a
+  script can gather each person's photos for a family book or a website.
+
+Give the ID only to relatives who are in the tree; friends and others get just their `People` tag. In practice most
+family photos carry both: the names you read, and the IDs that tie them to the tree.
+
+**Faces you can't name** get `TODO/Identify People`, alongside whatever People and Event tags you do know. Later,
+filter on it with a relative who knows, and fill in the names.
+
+## Places
+
+**The full path, country first.** `Places/<country>/<state or region>/<town>/<spot>`, as deep as you know:
+
+- `Places/US/CA/San Francisco/Golden Gate Park`
+- `Places/US/FL/Daytona Beach`
+- `Places/Ireland/Clare/Doolin`
+
+Use the postal abbreviation for a US state (`CA`, `FL`): it is short and unambiguous. For other countries use the
+county or region people there would use. Stop at the town when the spot does not matter.
+
+**A short tag for places you go to often.** Alongside the full path, give a place you photograph a lot its own tag
+right under `Places`: `Places/Grandma's House`, `Places/The Lake Cabin`. It is quick to type, it settles on a number
+key, and the filter finds it in one word. Some places (a family property, a favourite park) collect thousands of
+photos this way.
+
+**Tag places a day at a time.** In the grid, select the day's photos and add the place once: every photo gets it.
+
+## Events
+
+Events go `Events/<kind>/<which one>`:
+
+| Kind | Which one | Examples |
+|---|---|---|
+| a one-off | its name | `Events/Weddings/Jane & Sam Doe`, `Events/Storms/Hurricane Andrew` |
+| a project | the project | `Events/Construction/Barn`, `Events/Construction/Kitchen Remodel` |
+| something yearly | the year | `Events/Birthdays/2011`, `Events/Holidays/Christmas/1987` |
+
+**Holidays** are a group of their own (`Events/Holidays`), and are the one place a year belongs in a tag: "Christmas
+1987" is how people remember them. Let a rewrite rule add the year for you, so you type `Events/Christmas` and qtag
+stores `Events/Holidays/Christmas/1987`, from each photo's own date. Add rules for the other holidays you photograph.
+
+**Building projects** are worth tagging as events. Before-and-after photos are nice, but the photos taken during the
+work are the useful ones: where the pipes and wires went before the wall was closed, how the footings were laid.
+`Events/Construction/Utilities` is a tag you will be glad of.
+
+**Weather and disasters** (`Events/Storms`, `Events/Wind Damage`, `Events/Wildfires`) get their own kinds too. Those photos are records, for
+insurance and for remembering what was lost.
+
+## Animals and things
+
+- **Animals:** the kind (`Animals/Cows`, `Animals/Bears`, `Animals/Deer`), and for a pet its name under its kind
+  (`Animals/Dogs/Rex`). Wildlife seldom needs more than the kind.
+- **Things** are photos taken to keep a record rather than a memory: `Things/Inventory` (for insurance),
+  `Things/For Sale`, `Things/Tractors`, `Things/Art`, `Things/Site Surveys`. Name the category by what you will look
+  for later.
+- **Biz** holds photos that belong to a business: one tag per business, `Biz/Acme Hardware`. It keeps them apart from
+  the family's, and makes it easy to hand a whole set over when the business needs them.
+
+## TODO: a work queue in tags
+
+Tags under `TODO` are not about the photo; they are notes to yourself.
+
+| Tag | Means |
+|---|---|
+| `TODO/Identify People` | someone in it needs a name |
+| `TODO/Identify Animals` | the same, for animals |
+| `TODO/Fix Dates` | the date is missing or wrong |
+| `TODO/Needs Review` | come back to it: tags to check, a better copy to find, a decision to make |
+
+Add them freely while you tag quickly, then work through one at a time: type `TODO/Identify People` in the filter,
+and remove the tag from each photo as you finish it. Watching the count fall is satisfying. Keep the list short and
+the names fixed (one `TODO/Fix Dates`, not that plus `TODO/Fix Date`); `qtag --check` points out near misses.
+
+## Dates
+
+Dates are not tags. Fill in the **Date** box instead (approximate dates such as `~1950`, `195X` or `1950-1960` are
+fine for old prints), and let **Check** file the photo into the right folder. A date you are unsure of gets
+`TODO/Fix Dates`.
+
+## A way to work
+
+1. **Bring the photos in** with `qtag --import` or by dropping them on the window (see [Bringing photos in](#bringing-photos-in)).
+   They land in folders by date.
+2. **In the grid, a day at a time:** select the day's photos and add what they share: the place and the event.
+3. **One photo at a time:** add the people and their Family IDs, anything particular to that photo. Press `p` to copy
+   the previous photo's tags and take off what does not apply; the number keys hold your recent tags.
+4. **Don't stop to look things up.** Add a `TODO` tag and move on.
+5. **Later sessions:** filter on a `TODO` tag, or on **untagged**, and clear them down.
+6. **Now and then,** run `qtag --check` to catch misspellings, a tag spelled two ways, or tags that slipped in with
+   commas in them, and fix them with right-click **Edit**.
+
+## A config to start from
+
+```ini
+[groups]
+People =
+Family =
+Places =
+Events =
+Events/Holidays =
+Animals =
+Things =
+Biz =
+TODO =
+
+[synonyms]
+Critters = Animals
+Pets = Animals
+
+[rewrite]
+Events/Christmas = Events/Holidays/Christmas/YYYY
+Events/Halloween = Events/Holidays/Halloween/YYYY
+Events/Easter = Events/Holidays/Easter/YYYY
+Events/Thanksgiving = Events/Holidays/Thanksgiving/YYYY
+```
