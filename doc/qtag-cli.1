@@ -1,0 +1,116 @@
+.\" qtag-cli(1): tags for other programs. Format with: man -l doc/qtag-cli.1
+.TH QTAG\-CLI 1 "December 2026" "qtag 1.8.0" "User Commands"
+.SH NAME
+qtag\-cli \- read and write the tags, dates and comments of photos for another program
+.SH SYNOPSIS
+.B qtag\-cli \-\-root
+.I DIR
+.B \-\-apply
+[\fB\-\-dry\-run\fR] <
+.I EDITS
+.br
+.B qtag\-cli \-\-root
+.I DIR
+.B \-\-show
+.IR PHOTO ...
+.SH DESCRIPTION
+.B qtag\-cli
+is the part of
+.BR qtag (1)
+that reads and writes the photos themselves, with no window. It needs GLib and nothing else, so it can go on a
+server. Another program that keeps tags of its own can hand them to it, and they are stored just as qtag stores
+them: in a JPEG itself, and beside any other file as
+.IR name.ext.xmp .
+Photos are rewritten atomically, and read back afterward.
+.PP
+Every photo is named below the library. A name that leads out of it, also by a link, is refused.
+.PP
+The index file is not written: qtag, or
+.BR "qtag \-\-reindex" ,
+sees which photos changed.
+.PP
+Do not run it on photos that a qtag window is changing at that moment.
+.SH OPTIONS
+.TP
+.BI \-\-root " DIR"
+The library.
+.TP
+.B \-\-apply
+Do the edits on standard input.
+.TP
+.B \-\-dry\-run
+With
+.BR \-\-apply :
+say what would be done, and write nothing.
+.TP
+.B \-\-show
+Say what the photos named say, in the form below, with
+.B tag
+for each tag and
+.B taken
+for the camera's own date.
+.TP
+.B \-\-version
+Print the version.
+.TP
+.BR \-h ", " \-\-help
+Print a short help.
+.SH EDITS
+Plain text in UTF\-8, one thing on each line: a word, a space, and the rest. In the rest, a newline is written
+.BR \en ,
+a tab
+.B \et
+and a backslash
+.BR \e\e .
+An edit begins with
+.B photo
+and ends with
+.BR end ;
+all of it is done, or nothing.
+.TP
+.BI photo " NAME"
+The photo, from the library's folder.
+.TP
+.BI add " TAG"
+Add a tag. One that is there already, in capitals or not, stays as it is.
+.TP
+.BI remove " TAG"
+Remove a tag.
+.TP
+.BI date " DATE"
+Set the date, as qtag writes it (1950, 1950\-06\-05, ~1950, 195X); empty removes it.
+.TP
+.BI comment " TEXT"
+Set the comment; empty removes it.
+.TP
+.BI was\-date " DATE"
+Only set the date when it is this now. May be given more than once.
+.TP
+.BI was\-comment " TEXT"
+The same for the comment.
+.TP
+.B end
+Do it.
+.SH OUTPUT
+One line for each edit, in order, with tabs between: what became of it, the photo, and why.
+.TP
+.B changed
+It was written.
+.TP
+.B same
+The photo said all that already, and was not touched.
+.TP
+.B conflict
+The date or comment is not what it was thought to be. Nothing was written.
+.TP
+.B error
+It could not be done. Nothing was written, unless the reason says so.
+.SH EXIT STATUS
+0 when every edit was done, 1 when one was not, 2 when the command or its input makes no sense.
+.SH EXAMPLE
+.nf
+printf 'photo 1950/pond.jpg\enadd Places/Pond\enend\en' | qtag\-cli \-\-root ~/Photos \-\-apply
+.fi
+.SH SEE ALSO
+.BR qtag (1),
+.BR qtag.cfg (5)

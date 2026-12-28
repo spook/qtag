@@ -680,7 +680,7 @@ photos: a century of family pictures, with travel, work and projects around the 
 ## The idea in brief
 
 - **Every tag lives under a group.** A handful of top-level groups (People, Family, Places, Events, Animals, Things,
-  Biz, TODO) hold everything else. The filter takes a whole group, so `Places` finds every photo with a place on it,
+  Biz, Archive, TODO) hold everything else. The filter takes a whole group, so `Places` finds every photo with a place on it,
   and the right-hand panel folds each group away.
 - **Go from general to specific.** `Places/US/CA/San Francisco`, not `San Francisco`. The levels cost nothing to
   type (Tab completes them, and the drop-down finds `francisco` anywhere in the tag), and they let you stop at whichever
@@ -701,6 +701,7 @@ photos: a century of family pictures, with travel, work and projects around the 
 | `Animals` | kinds of animal; a pet by name under its kind | `Animals/Dogs/Rex`, `Animals/Bears` |
 | `Things` | photos kept as a record of things | `Things/Inventory`, `Things/For Sale`, `Things/Tractors` |
 | `Biz` | photos that belong to a business you run or work for | `Biz/Acme Hardware` |
+| `Archive` | pictures kept for what is written on them, or for a while; not for looking at | `Archive/Checks`, `Archive/Receipts`, `Archive/Manuals` |
 | `TODO` | work still to do on the photo | `TODO/Identify People`, `TODO/Fix Dates` |
 
 Declare them as groups in the config file (see [Tagging policy](#tagging-policy)), so a bare `People` cannot creep
@@ -777,6 +778,26 @@ insurance and for remembering what was lost.
 - **Biz** holds photos that belong to a business: one tag per business, `Biz/Acme Hardware`. It keeps them apart from
   the family's, and makes it easy to hand a whole set over when the business needs them.
 
+## Archive: pictures that are not for the album
+
+A phone is also a notebook: a check photographed before it is mailed, a receipt, a serial number, a page of a manual.
+Such pictures belong in the library, or they get lost, but nobody wants to meet them among the family's. Put them under
+`Archive`, by what they are:
+
+| Tag | What it is for |
+|---|---|
+| `Archive/Checks` | checks and other payments, until they are entered in the books |
+| `Archive/Receipts` | receipts and bills |
+| `Archive/Documents` | letters, deeds, certificates, medical papers |
+| `Archive/Manuals` | manuals, labels, model and serial numbers |
+
+- **One question decides:** would anybody ever leaf through it for its own sake? If not, it is `Archive`. A tractor for the
+  insurance is `Things/Inventory`; the bill for the tractor is `Archive/Receipts`.
+- **`Archive` wins.** Programs that show the library to other people leave these pictures out, whatever else is tagged on
+  them. So do not put it on an old letter or certificate that the family should see: that is `Things/Documents`.
+- **Tag them when you bring them in.** Without any tag, no program can tell a check from a picnic.
+- **Clear it out.** Filter on `Archive/Checks` now and then, and delete what has served its purpose.
+
 ## TODO: a work queue in tags
 
 Tags under `TODO` are not about the photo; they are notes to yourself.
@@ -822,6 +843,7 @@ Events/Holidays =
 Animals =
 Things =
 Biz =
+Archive =
 TODO =
 
 [synonyms]

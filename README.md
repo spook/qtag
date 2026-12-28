@@ -102,6 +102,7 @@ Then type a tag and press Enter, and move on with Space. `g` switches to the gri
 
 ## Project layout
 
+    cli/        qtag-cli, which reads and writes photos for other programs, without a window
     src/        C sources (ui.c is the window; naming.c, import.c, pathfix.c the filing; xmp.c the metadata)
     doc/        man pages: qtag.1, qtag.cfg.5
     data/       desktop entry and icon
@@ -113,7 +114,16 @@ Then type a tag and press Enter, and move on with Space. `g` switches to the gri
 cannot do (string literals split after each embedded newline, one variable per declaration, numeric initializers
 right-aligned). The version number lives in `src/version.h`, the man pages and `packaging/qtag.spec`.
 
+## For other programs
+
+`qtag-cli` reads and writes tags, dates and comments with no window and no GTK, just as qtag does: see `man qtag-cli`.
+kinfolk can use it to write accepted tags into a library.
+
 ## Release notes
+
+### 1.8.0 (2026-12-27)
+- New: `qtag-cli`, for other programs: `--apply` takes edits on standard input and says what became of each, `--show`
+  says what a photo says. It needs GLib only.
 
 ### 1.7.2 (2026-12-22)
 - The User's Guide has a Part 3: a suggested tagging strategy (groups, people and family-tree IDs, places, events,

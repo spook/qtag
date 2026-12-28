@@ -594,13 +594,13 @@ int main(void) {
         ok(index_save(ipath, rows, ierr, sizeof ierr) == 0, "index save");
         char* itxt = NULL;
         g_file_get_contents(ipath, &itxt, NULL, NULL);
-        ok(strstr(itxt, "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,4,People/Jane Doe,barn\n") != NULL &&
-               strstr(itxt, "date,rating,tag"),
-           "index line is plain CSV, with the rating");
+        ok(strstr(itxt, "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,4,,People/Jane Doe,barn\n") != NULL &&
+               strstr(itxt, "date,rating,type,tag"),
+           "index line is plain CSV, with the rating and the type");
         g_free(itxt);
         g_file_set_contents(ipath,
                             "# qtag photo index: path,size,changed,date,rating,tag,...\n"
-                            "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,4,People/Jane Doe,barn\n"
+                            "\"sub dir/a, b.jpg\",123,1733420000.000000001,1985-06,4,,People/Jane Doe,barn\n"
                             "nofields\n"
                             "b.jpg,-5,1,,,\n"
                             "c.jpg,7,1.2,,-1\n"

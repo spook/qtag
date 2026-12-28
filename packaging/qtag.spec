@@ -1,6 +1,6 @@
 # qtag.spec: RPM for Fedora, RHEL and derivatives, and for openSUSE / SUSE. Built by tools/make-rpm.pl (make rpm).
 # The version comes from src/version.h through --define "qtag_version X".
-%{!?qtag_version: %global qtag_version 1.7.2}
+%{!?qtag_version: %global qtag_version 1.8.0}
 
 Name:           qtag
 Version:        %{qtag_version}
@@ -61,7 +61,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/qtag.desktop
 %license LICENSE
 %doc README.md USER-GUIDE.md
 %{_bindir}/qtag
+%{_bindir}/qtag-cli
 %{_mandir}/man1/qtag.1*
+%{_mandir}/man1/qtag-cli.1*
 %{_mandir}/man5/qtag.cfg.5*
 %{_datadir}/applications/qtag.desktop
 %{_datadir}/icons/hicolor/scalable/apps/qtag.svg

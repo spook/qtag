@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 #include "heif.h"
-#include "media.h"
+#include "kind.h"
 
 #define XMP_HDR     "http://ns.adobe.com/xap/1.0/"
 #define XMP_HDR_LEN 29 /* includes the trailing NUL */

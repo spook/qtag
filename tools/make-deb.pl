@@ -87,16 +87,21 @@ chomp($date);
 my $maint = $ENV{QTAG_MAINTAINER} // 'Uncle Spook <spook@localhost>';
 
 # The binary, built fresh.
-run('make', 'qtag');
+run('make', 'qtag', 'qtag-cli');
 
 remove_tree("$build/deb");
 make_path($stage, $shl);
 
 put('qtag', "$stage/usr/bin/qtag", 0755);
-run('strip', '--strip-unneeded', "$stage/usr/bin/qtag");
+put('qtag-cli', "$stage/usr/bin/qtag-cli", 0755);
+run('strip', '--strip-unneeded', "$stage/usr/bin/qtag", "$stage/usr/bin/qtag-cli");
 
 # Man pages, gzipped as Debian policy wants.
-for my $m (['doc/qtag.1', 'man1', 'qtag.1'], ['doc/qtag.cfg.5', 'man5', 'qtag.cfg.5']) {
+for my $m (
+    ['doc/qtag.1',     'man1', 'qtag.1'],
+    ['doc/qtag-cli.1', 'man1', 'qtag-cli.1'],
+    ['doc/qtag.cfg.5', 'man5', 'qtag.cfg.5']
+) {
     my ($src, $dir, $name) = @$m;
     my $dest = "$stage/usr/share/man/$dir/$name";
     put($src, $dest, 0644);
@@ -156,7 +161,8 @@ Architecture: any
 Description: qtag
 END
 chdir($shl) or die "$shl: $!\n";
-my $depends = capture('dpkg-shlibdeps', '-O', '--ignore-missing-info', "$stage/usr/bin/qtag");
+my $depends = capture('dpkg-shlibdeps', '-O', '--ignore-missing-info', "$stage/usr/bin/qtag",
+    "$stage/usr/bin/qtag-cli");
 chdir($root) or die "$root: $!\n";
 $depends =~ s/\Ashlibs:Depends=//;
 $depends =~ s/\s+\z//;
