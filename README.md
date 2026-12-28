@@ -121,6 +121,10 @@ kinfolk can use it to write accepted tags into a library.
 
 ## Release notes
 
+### 1.8.1 (2026-12-27)
+- Fixed: `--reindex` emptied the type of every photo in the index. It keeps them now, and fills in the ones that are
+  missing.
+
 ### 1.8.0 (2026-12-27)
 - New: `qtag-cli`, for other programs: `--apply` takes edits on standard input and says what became of each, `--show`
   says what a photo says. It needs GLib only.

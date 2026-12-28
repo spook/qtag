@@ -54,4 +54,22 @@ open $f, '<', $ix or die;
 $txt = do { local $/; <$f> };
 close $f;
 like( $txt, qr/^c\.jpg,/m, 'a partial run keeps the other lines' );
+
+# the type column (up to 1.8.0 every run emptied it)
+sub types {
+    open my $fh, '<', $ix or die;
+    chomp( my @line = grep { !/^#/ } <$fh> );
+    return join " ", map { ( split /,/ )[5] // "none" } @line;
+}
+is( types(), 'jpg jpg jpg', 'every line says what the file is, also after a partial run' );
+run( '--reindex', $lib );
+is( types(), 'jpg jpg jpg', 'and still does when nothing has changed' );
+$txt =~ s/^([^#,]+(?:,[^,]*){4}),jpg/$1,/mg;
+open $f, '>', $ix or die;
+print $f $txt;
+close $f;
+is( types() =~ /jpg/, '', 'with the types gone' );
+( $rc, $out ) = run( '--reindex', $lib );
+like( $out, qr/0 read, 3 unchanged/, 'no photo has to be read for its tags' );
+is( types(), 'jpg jpg jpg', 'but the types are back' );
 done_testing;

@@ -13,7 +13,7 @@
 #include "tagname.h"
 #include "xmp.h"
 
-/* A fresh row for the photo at path: its tags (normalized), date, rating, size and change stamp. */
+/* A fresh row for the photo at path: its tags (normalized), date, rating, type, size and change stamp. */
 static IndexRow* read_row(const char* path, const char* rel) {
     struct stat st;
     if (stat(path, &st) != 0)
@@ -38,6 +38,7 @@ static IndexRow* read_row(const char* path, const char* rel) {
     r->stamp      = media_stamp(path, &st);
     r->date       = g_strdup(d && layout_date_key(d) ? d : "");
     r->rating     = rating;
+    r->type       = g_strdup(media_type(path));
     r->tags       = (char**)g_ptr_array_free(nt, FALSE);
     g_ptr_array_free(t, TRUE);
     g_free(date);
@@ -64,6 +65,7 @@ static IndexRow* row_copy(const IndexRow* s) {
     r->stamp    = g_strdup(s->stamp);
     r->date     = g_strdup(s->date);
     r->rating   = s->rating;
+    r->type     = g_strdup(s->type ? s->type : "");
     r->tags     = g_strdupv(s->tags);
     return r;
 }
@@ -106,6 +108,10 @@ int reindex_run(const PhotoList* pl, const char* root, const char* cache_file, i
         IndexRow*   nr   = NULL;
         if (lr && row_current(lr, path)) {
             nr = row_copy(lr);
+            if (!*nr->type) { /* a line from before the type column, or one that --reindex wrote up to 1.8.0 */
+                g_free(nr->type);
+                nr->type = g_strdup(media_type(path));
+            }
             kept++;
         }
         else if ((nr = read_row(path, rel))) {
