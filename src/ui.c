@@ -47,6 +47,21 @@ typedef struct {
     int   gen;
 } RenameRec;
 
+/* The reasons to hide a photo, in button order (kinfolk uses the same tags and icons). */
+#define NHIDE 7
+static const struct {
+    const char* tag;
+    const char* tip;
+} HIDES[NHIDE] = {
+    {"Hide/PoorQuality", "Poor quality"},
+    {"Hide/Duplicate", "Near duplicate: one of many shots of the same thing, a second scan, a smaller copy"},
+    {"Hide/PersonalData", "Personal data"},
+    {"Hide/Embarrassing", "Embarrassing"},
+    {"Hide/Business", "Work: business papers, designs, pictures of a job"},
+    {"Hide/OffTopic", "Not family: a receipt, an inventory shot, a view that means something only to you"},
+    {"Hide", "Another reason, or none given"},
+};
+
 /* A queued operation. */
 enum { JOB_RENAME, JOB_SET, JOB_DELETE, JOB_MOVE, JOB_RATE, JOB_ROTATE, JOB_DATE, JOB_IMPORT, JOB_COMMENT };
 typedef struct Job {
@@ -59,6 +74,7 @@ typedef struct Job {
     GPtrArray* paths; /* the photos it works on (copies; a rename takes all photos when it starts) */
     GPtrArray* adds;
     GPtrArray* removes;
+    gboolean   hide;    /* tag edit: every other reason to hide (Hide, Hide/...) a photo has goes */
     guint8*    ok;      /* delete: which files went to the Trash; move: which were moved */
     GPtrArray* targets; /* move: where each of paths goes */
     int        move;    /* import: move the originals in (else copy) */
@@ -221,7 +237,13 @@ typedef struct {
     int            filt_kind;     /* 0 stills and videos, 1 stills only, 2 videos only */
     long*          filt_set;      /* photos shown (ascending indexes), when filtering */
     long           filt_m;
-    gboolean       filt_dirty; /* recompute filt_set at the next layout */
+    gboolean       filt_dirty;  /* recompute filt_set at the next layout */
+    gboolean       show_hidden; /* photos tagged Hide or Hide/... (or Hidden) are shown like any other */
+    long*          hid;         /* the photos left out because they are hidden (ascending indexes) */
+    long           hid_n;
+    gint           hid_pending; /* hidden_sync is on its way */
+    GtkWidget*     btn_hidden;
+    GtkWidget*     btn_hide[NHIDE]; /* one for each reason to hide a photo */
     int            filt_gen;
     guint8*        sel; /* selected photos */
     long           sel_n;
@@ -251,8 +273,8 @@ typedef struct {
     gboolean       meta_dirty;
     int            rating;     /* the on-screen photo's xmp:Rating (-1 to 5, 0 none) */
     gboolean       rate_dirty; /* rating changed, not saved yet */
-    GtkWidget*     btn_rate;   /* the heart */
-    GtkWidget*     rot_pair;   /* rotate left, rotate right (beside the heart) */
+    GtkWidget*     btn_rate;   /* the star */
+    GtkWidget*     rot_pair;   /* rotate left, rotate right (beside the star) */
     GtkWidget*     btn_frate;  /* grid filter: by rating */
     int            filt_rate;  /* 0 any, 1 liked, 2 disliked, 3 not disliked */
     gboolean       meta_updating;
@@ -363,6 +385,7 @@ static void     tagcache_clear(void);
 static void     update_name_label(void);
 static void     load_meta(long idx);
 static void     refresh_tag_ui(void);
+static void     hide_sync(void);
 static void     suggest_new(const char* name);
 static void     request_quit(void);
 
@@ -726,8 +749,8 @@ static void queue_dialog(void);
 static void update_trash_buttons(void);
 
 static void recent_note(const char* name);
-/* Add and remove tags on every selected photo, in the background. */
-static void set_apply(GPtrArray* adds_in, GPtrArray* removes) {
+/* Add and remove tags on every selected photo, in the background; with hide, take off any other reason to hide too. */
+static void set_apply(GPtrArray* adds_in, GPtrArray* removes, gboolean hide) {
     if (ro_refuse())
         return;
     GPtrArray* adds = NULL;
@@ -737,7 +760,7 @@ static void set_apply(GPtrArray* adds_in, GPtrArray* removes) {
             if (!policy_refuses(adds_in->pdata[i]))
                 g_ptr_array_add(adds, adds_in->pdata[i]);
     }
-    if ((!adds || !adds->len) && (!removes || !removes->len)) {
+    if ((!adds || !adds->len) && (!removes || !removes->len) && !hide) {
         if (adds)
             g_ptr_array_free(adds, TRUE);
         return;
@@ -747,6 +770,7 @@ static void set_apply(GPtrArray* adds_in, GPtrArray* removes) {
     flush();
     Job* j   = g_new0(Job, 1);
     j->kind  = JOB_SET;
+    j->hide  = hide;
     j->paths = g_ptr_array_new_with_free_func(g_free);
     for (long i = 0; i < (long)A.pl->n; i++)
         if (A.sel[i])
@@ -765,9 +789,12 @@ static void set_apply(GPtrArray* adds_in, GPtrArray* removes) {
         g_string_append_printf(d, "%s+%s", d->len ? ", " : "", (char*)j->adds->pdata[i]);
     for (guint i = 0; i < j->removes->len; i++)
         g_string_append_printf(d, "%s\u2212%s", d->len ? ", " : "", (char*)j->removes->pdata[i]);
+    if (hide && !j->adds->len)
+        g_string_append_printf(d, "%s\u2212Hide", d->len ? ", " : "");
     j->desc = g_strdup_printf("tags %s on %ld photos", d->str, j->total);
     g_string_free(d, TRUE);
-    g_ptr_array_free(adds, TRUE);
+    if (adds)
+        g_ptr_array_free(adds, TRUE);
     A.set_jobs++;
     queue_add(j);
 }
@@ -777,9 +804,9 @@ static void set_apply_one(const char* name, gboolean add) {
     GPtrArray* one = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(one, g_strdup(name));
     if (add)
-        set_apply(one, NULL);
+        set_apply(one, NULL, FALSE);
     else
-        set_apply(NULL, one);
+        set_apply(NULL, one, FALSE);
     g_ptr_array_free(one, TRUE);
 }
 
@@ -902,7 +929,7 @@ static void tags_add_list(const char* text) {
             g_free(clean);
         }
         g_strfreev(parts);
-        set_apply(ad, NULL);
+        set_apply(ad, NULL, FALSE);
         g_ptr_array_free(ad, TRUE);
         return;
     }
@@ -993,9 +1020,15 @@ static char* comment_text(void) {
 }
 
 /* Write pending tag, comment and date edits to disk. */
-static void date_refresh(const char* path);
-static void info_refresh(const char* path);
-static void name_sync(long idx, gboolean typed);
+static void     date_refresh(const char* path);
+static void     info_refresh(const char* path);
+static gboolean photo_hidden(const char* path);
+static long     step(long idx, long d);
+static long     shown_near(long idx);
+static void     hidden_changed(void);
+static gboolean hidden_sync(gpointer d);
+static void     filter_compute(void);
+static void     name_sync(long idx, gboolean typed);
 
 /* Where path is now, if it was moved this run (call with write_lock held). */
 static const char* moved_to(const char* path) {
@@ -1847,6 +1880,175 @@ static void reset_tags(void) {
     refresh_tag_ui();
 }
 
+/*
+ *  -- Why a photo is hidden: a button for each reason (Hide/...), one reason at a time --
+ */
+
+/* 2: this is the reason the photo (or every selected photo) is hidden, 1: some selected photos have it, or it is not
+ * the only reason, 0: no. */
+static int hide_state(const char* tag) {
+    int      st    = set_mode() ? set_state(tag) : no_target() ? 0 : tag_index(tag) >= 0 ? 2 : 0;
+    gboolean other = FALSE;
+    if (st < 2)
+        return st;
+    GPtrArray* t = set_mode() ? A.sinfo->names : A.tags;
+    for (guint i = 0; i < t->len && !other; i++)
+        other = tag_hide_reason(t->pdata[i]) && !tag_same(t->pdata[i], tag);
+    return other ? 1 : 2;
+}
+
+/* A button's icon, drawn here like the rating's: r is half its height. */
+static void draw_hide_icon(cairo_t* cr, int which, double cx, double cy, double r) {
+    cairo_set_line_width(cr, MAX(1.2, r / 6));
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    if (which == 0) { /* a trashcan */
+        cairo_move_to(cr, cx - r * 0.85, cy - r * 0.60);
+        cairo_line_to(cr, cx + r * 0.85, cy - r * 0.60);
+        cairo_move_to(cr, cx - r * 0.30, cy - r * 0.62);
+        cairo_line_to(cr, cx - r * 0.30, cy - r * 0.95);
+        cairo_line_to(cr, cx + r * 0.30, cy - r * 0.95);
+        cairo_line_to(cr, cx + r * 0.30, cy - r * 0.62);
+        cairo_move_to(cr, cx - r * 0.65, cy - r * 0.58);
+        cairo_line_to(cr, cx - r * 0.50, cy + r * 0.95);
+        cairo_line_to(cr, cx + r * 0.50, cy + r * 0.95);
+        cairo_line_to(cr, cx + r * 0.65, cy - r * 0.58);
+        for (int i = -1; i <= 1; i += 2) {
+            cairo_move_to(cr, cx + i * r * 0.20, cy - r * 0.20);
+            cairo_line_to(cr, cx + i * r * 0.17, cy + r * 0.55);
+        }
+        cairo_stroke(cr);
+    }
+    else if (which == 1) { /* two photos, one over the other */
+        cairo_move_to(cr, cx - r * 0.45, cy + r * 0.35);
+        cairo_line_to(cr, cx - r * 1.10, cy + r * 0.35);
+        cairo_line_to(cr, cx - r * 1.10, cy - r * 0.85);
+        cairo_line_to(cr, cx + r * 0.50, cy - r * 0.85);
+        cairo_line_to(cr, cx + r * 0.50, cy - r * 0.35);
+        cairo_rectangle(cr, cx - r * 0.45, cy - r * 0.35, r * 1.60, r * 1.20);
+        cairo_stroke(cr);
+        cairo_move_to(cr, cx - r * 0.20, cy + r * 0.60); /* a hill */
+        cairo_line_to(cr, cx + r * 0.25, cy + r * 0.02);
+        cairo_line_to(cr, cx + r * 0.75, cy + r * 0.60);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+    }
+    else if (which == 2) { /* an ID card */
+        cairo_rectangle(cr, cx - r * 1.15, cy - r * 0.80, r * 2.30, r * 1.60);
+        cairo_stroke(cr);
+        cairo_arc(cr, cx - r * 0.50, cy - r * 0.22, r * 0.24, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_arc(cr, cx - r * 0.50, cy + r * 0.48, r * 0.40, G_PI, 2 * G_PI);
+        cairo_fill(cr);
+        for (int i = -1; i <= 1; i++) {
+            cairo_move_to(cr, cx + r * 0.20, cy + i * r * 0.36);
+            cairo_line_to(cr, cx + r * (i == 1 ? 0.55 : 0.80), cy + i * r * 0.36);
+        }
+        cairo_stroke(cr);
+    }
+    else if (which == 3) { /* a blushing face */
+        cairo_arc(cr, cx, cy, r * 0.98, 0, 2 * G_PI);
+        cairo_stroke(cr);
+        for (int i = -1; i <= 1; i += 2) {
+            cairo_arc(cr, cx + i * r * 0.34, cy - r * 0.25, r * 0.13, 0, 2 * G_PI);
+            cairo_fill(cr);
+        }
+        cairo_move_to(cr, cx - r * 0.22, cy + r * 0.50);
+        cairo_line_to(cr, cx + r * 0.22, cy + r * 0.50);
+        cairo_stroke(cr);
+        cairo_set_source_rgb(cr, 0.96, 0.45, 0.52);
+        for (int i = -1; i <= 1; i += 2) {
+            cairo_arc(cr, cx + i * r * 0.55, cy + r * 0.18, r * 0.23, 0, 2 * G_PI);
+            cairo_fill(cr);
+        }
+    }
+    else if (which == 4) { /* a briefcase */
+        cairo_rectangle(cr, cx - r * 1.10, cy - r * 0.45, r * 2.20, r * 1.35);
+        cairo_move_to(cr, cx - r * 0.42, cy - r * 0.45);
+        cairo_line_to(cr, cx - r * 0.42, cy - r * 0.90);
+        cairo_line_to(cr, cx + r * 0.42, cy - r * 0.90);
+        cairo_line_to(cr, cx + r * 0.42, cy - r * 0.45);
+        cairo_move_to(cr, cx - r * 1.10, cy + r * 0.12);
+        cairo_line_to(cr, cx + r * 1.10, cy + r * 0.12);
+        cairo_stroke(cr);
+    }
+    else if (which == 5) { /* a person, struck out: not family */
+        cairo_arc(cr, cx, cy - r * 0.42, r * 0.36, 0, 2 * G_PI);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, cx, cy + r * 0.90, r * 0.68, G_PI, 2 * G_PI);
+        cairo_stroke(cr);
+        cairo_move_to(cr, cx - r * 0.95, cy + r * 0.90);
+        cairo_line_to(cr, cx + r * 0.95, cy - r * 0.90);
+        cairo_stroke(cr);
+    }
+    else { /* a closed eye */
+        cairo_move_to(cr, cx - r * 1.10, cy - r * 0.25);
+        cairo_curve_to(cr, cx - r * 0.50, cy + r * 0.50, cx + r * 0.50, cy + r * 0.50, cx + r * 1.10, cy - r * 0.25);
+        for (int i = -1; i <= 1; i++) { /* lashes */
+            cairo_move_to(cr, cx + i * r * 0.55, cy + r * (i ? 0.20 : 0.32));
+            cairo_line_to(cr, cx + i * r * 0.80, cy + r * (i ? 0.62 : 0.80));
+        }
+        cairo_stroke(cr);
+    }
+}
+
+/* Paint a button's icon: white on a lit button. */
+static gboolean on_hide_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
+    int    which = GPOINTER_TO_INT(d);
+    int    vw    = gtk_widget_get_allocated_width(w);
+    int    vh    = gtk_widget_get_allocated_height(w);
+    double c     = hide_state(HIDES[which].tag) ? 1.0 : 0.38;
+    cairo_set_source_rgb(cr, c, c, c);
+    draw_hide_icon(cr, which, vw / 2.0, vh / 2.0, vh * 0.40);
+    return FALSE;
+}
+
+/* Light the button of the reason the photo is hidden for. */
+static void hide_sync(void) {
+    for (int i = 0; i < NHIDE && A.btn_hide[i]; i++) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(A.btn_hide[i]);
+        int              st = hide_state(HIDES[i].tag);
+        gtk_style_context_remove_class(sc, "on");
+        gtk_style_context_remove_class(sc, "part");
+        if (st)
+            gtk_style_context_add_class(sc, st == 2 ? "on" : "part");
+        gtk_widget_queue_draw(A.btn_hide[i]);
+    }
+}
+
+/* A reason clicked: it replaces any other the photo (or each selected photo) has; the one it has is taken off. */
+static void on_hide_reason(GtkButton* b, gpointer d) {
+    const char* tag = HIDES[GPOINTER_TO_INT(d)].tag;
+    gboolean    off = hide_state(tag) == 2;
+    if (ro_refuse() || no_target())
+        return;
+    if (set_mode()) {
+        GPtrArray* one = g_ptr_array_new();
+        if (!off)
+            g_ptr_array_add(one, (gpointer)tag);
+        set_apply(one, NULL, TRUE);
+        g_ptr_array_free(one, TRUE);
+        return;
+    }
+    if (busy_set_job()) {
+        status("wait: the set edit is still running");
+        return;
+    }
+    GPtrArray* old = copy_tags(A.tags);
+    for (guint i = 0; i < old->len; i++)
+        if (tag_hide_reason(old->pdata[i]) && (off || !tag_same(old->pdata[i], tag)))
+            tag_remove(old->pdata[i]);
+    g_ptr_array_free(old, TRUE);
+    if (!off)
+        tag_add(tag);
+    if (off)
+        status("no longer hidden");
+    else if (A.show_hidden)
+        status("hidden: %s", tag);
+    else
+        status("hidden: %s  (out of sight when you move on; click again to undo)", tag);
+}
+
 /* Redraw everything that shows the on-screen photo's tags. */
 static void refresh_tag_ui(void) {
     gboolean sm = set_mode();
@@ -1877,6 +2079,7 @@ static void refresh_tag_ui(void) {
                  "first), with an optional time");
     }
     layout_chips();
+    hide_sync();
     sync_sug();
     sync_recent();
     update_tag_buttons();
@@ -2267,10 +2470,10 @@ static gboolean on_press(GtkWidget* w, GdkEventButton* e, gpointer d) {
                               gdk_cursor_new_for_display(gdk_display_get_default(), GDK_FLEUR));
     }
     else if (e->button == 8) {
-        show_photo(A.cur - 1);
+        show_photo(step(A.cur, -1));
     }
     else if (e->button == 9) {
-        show_photo(A.cur + 1);
+        show_photo(step(A.cur, 1));
     }
     return TRUE;
 }
@@ -2612,8 +2815,12 @@ static void update_info_label(void) {
         }
         return;
     }
+    if (A.filt_dirty)
+        filter_compute();
     long shown = A.cur + 1;
-    long of    = (long)A.pl->n;
+    long of    = (long)A.pl->n - A.hid_n;
+    for (long i = 0; i < A.hid_n && A.hid[i] < A.cur; i++) /* hidden photos are not counted */
+        shown--;
     if (A.grid_mode && A.lay_ok && A.cur >= 0 && A.cur < A.L.total) {
         shown = A.L.pos[A.cur] + 1;
         of    = A.L.n;
@@ -2623,8 +2830,9 @@ static void update_info_label(void) {
     gtk_label_set_text(GTK_LABEL(A.lbl_info), t);
     g_free(t);
     if (A.btn_prev) { /* nothing before the first photo or after the last */
-        gtk_widget_set_sensitive(A.btn_prev, A.cur > 0);
-        gtk_widget_set_sensitive(A.btn_next, A.cur >= 0 && A.cur < (long)A.pl->n - 1);
+        gtk_widget_set_sensitive(A.btn_prev, A.grid_mode ? A.cur > 0 : step(A.cur, -1) >= 0);
+        gtk_widget_set_sensitive(A.btn_next,
+                                 A.cur >= 0 && (A.grid_mode ? A.cur < (long)A.pl->n - 1 : step(A.cur, 1) >= 0));
     }
 }
 
@@ -2955,6 +3163,7 @@ typedef struct {
     char**    tags;  /* its tags, normalized (NULL-terminated) */
     char**    ftags; /* the same, case-folded */
     int       nt;
+    gboolean  hidden; /* one of its tags hides it (tag_hides) */
     gint64    size;   /* for the index file */
     char*     stamp;  /* change time when read */
     char*     date;   /* the date used ("" none) */
@@ -2985,8 +3194,10 @@ static Info* info_make(GPtrArray* tags, const char* date, gint64 size, char* sta
     in->stamp  = stamp;
     in->nt     = (int)tags->len;
     in->ftags  = g_new0(char*, tags->len + 1);
-    for (guint j = 0; j < tags->len; j++)
+    for (guint j = 0; j < tags->len; j++) {
         in->ftags[j] = tag_fold(tags->pdata[j]);
+        in->hidden   = in->hidden || tag_hides(tags->pdata[j]);
+    }
     g_ptr_array_add(tags, NULL);
     in->tags = (char**)g_ptr_array_free(tags, FALSE);
     return in;
@@ -3053,11 +3264,37 @@ static Info* info_from_index(const char* path, GPtrArray* norm) {
     return in;
 }
 
+/* Is path hidden, as far as we know: what was read from it, else what the index file says (call with info_lock held).
+ */
+static gboolean hidden_locked(const char* path) {
+    Info* in = g_hash_table_lookup(A.info, path);
+    if (in)
+        return in->hidden;
+    IndexRow* r = A.irows ? g_hash_table_lookup(A.irows, relpath(path)) : NULL;
+    for (char** t = r ? r->tags : NULL; t && *t; t++)
+        if (tag_hides(*t))
+            return TRUE;
+    return FALSE;
+}
+
+/* Is path to be left out: one of its tags hides it, and hidden photos are not being shown? Any thread. */
+static gboolean photo_hidden(const char* path) {
+    if (A.show_hidden)
+        return FALSE;
+    g_mutex_lock(&A.info_lock);
+    gboolean r = hidden_locked(path);
+    g_mutex_unlock(&A.info_lock);
+    return r;
+}
+
 /* Remember what we know about path (takes in). */
 static void info_store(const char* path, Info* in) {
     g_mutex_lock(&A.info_lock);
+    gboolean change = hidden_locked(path) != in->hidden;
     g_hash_table_replace(A.info, g_strdup(path), in);
     g_mutex_unlock(&A.info_lock);
+    if (change)
+        hidden_changed();
 }
 
 /* The file was written: read it again (any thread). */
@@ -3066,7 +3303,7 @@ static void info_refresh(const char* path) {
 }
 
 /*
- *  -- The heart rating: liked, disliked, or neither (xmp:Rating: 4 stars, rejected, anything else) --
+ *  -- The star rating: liked, disliked, or neither (xmp:Rating: 4 stars, rejected, anything else) --
  */
 
 /* The indexed rating of path (0 when not indexed). */
@@ -3078,33 +3315,35 @@ static int info_rating(const char* path) {
     return r;
 }
 
-/* A heart centred at cx,cy, about 2r wide. */
-static void heart_path(cairo_t* cr, double cx, double cy, double r) {
+/* A five-pointed star centred at cx,cy, about 2r wide. */
+static void star_path(cairo_t* cr, double cx, double cy, double r) {
     cairo_new_path(cr);
-    cairo_move_to(cr, cx, cy + r * 0.92);
-    cairo_curve_to(cr, cx - r * 1.45, cy + r * 0.05, cx - r * 0.95, cy - r * 1.0, cx, cy - r * 0.38);
-    cairo_curve_to(cr, cx + r * 0.95, cy - r * 1.0, cx + r * 1.45, cy + r * 0.05, cx, cy + r * 0.92);
+    for (int i = 0; i < 10; i++) { /* points and notches in turn, from the top */
+        double a = i * G_PI / 5;
+        double d = i % 2 ? r * 0.46 : r * 1.05;
+        cairo_line_to(cr, cx + d * sin(a), cy + r * 0.08 - d * cos(a));
+    }
     cairo_close_path(cr);
 }
 
 /*
- * The rating's icon, drawn here so it looks the same on every system: 1 a filled red heart (liked), 0 a grey
- * outline heart (not rated), -1 a sick green face (disliked).
+ * The rating's icon, drawn here so it looks the same on every system: 1 a filled gold star (liked), 0 a grey
+ * outline star (not rated), -1 a sick green face (disliked).
  */
 static void draw_rating_icon(cairo_t* cr, int state, double cx, double cy, double r) {
     cairo_save(cr);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     if (state > 0) {
-        heart_path(cr, cx, cy, r);
-        cairo_set_source_rgb(cr, 0.86, 0.10, 0.22);
+        star_path(cr, cx, cy, r);
+        cairo_set_source_rgb(cr, 1.00, 0.78, 0.10);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgb(cr, 0.55, 0.04, 0.12);
+        cairo_set_source_rgb(cr, 0.62, 0.42, 0.00);
         cairo_set_line_width(cr, MAX(1.0, r / 9));
         cairo_stroke(cr);
     }
     else if (state == 0) {
-        heart_path(cr, cx, cy, r);
+        star_path(cr, cx, cy, r);
         cairo_set_source_rgb(cr, 0.58, 0.58, 0.60);
         cairo_set_line_width(cr, MAX(1.2, r / 7));
         cairo_stroke(cr);
@@ -3134,12 +3373,12 @@ static void draw_rating_icon(cairo_t* cr, int state, double cx, double cy, doubl
     cairo_restore(cr);
 }
 
-/* The on-screen photo's heart state. */
+/* The on-screen photo's rating state. */
 static int rate_shown(void) {
     return A.cur >= 0 ? xmp_rating_state(A.rating) : 0;
 }
 
-/* Paint the heart button's icon. */
+/* Paint the star button's icon. */
 static gboolean on_rate_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
     int vw = gtk_widget_get_allocated_width(w);
     int vh = gtk_widget_get_allocated_height(w);
@@ -3173,7 +3412,7 @@ static void rate_set(int state) {
         return;
     A.rating     = r;
     A.rate_dirty = TRUE;
-    flush(); /* the heart saves at once, with anything else waiting */
+    flush(); /* the rating saves at once, with anything else waiting */
     gtk_widget_queue_draw(A.btn_rate);
     gtk_widget_queue_draw(A.grid_area);
     status("%s", state > 0 ? "liked" : state < 0 ? "disliked (marked to remove)" : "not rated");
@@ -3185,7 +3424,7 @@ static void rate_toggle(int target) {
     rate_set(now == target ? 0 : target);
 }
 
-/* The heart button: neither, liked, disliked, neither ... */
+/* The star button: neither, liked, disliked, neither ... */
 static void on_rate_click(GtkButton* b, gpointer d) {
     int now = rate_shown();
     rate_set(now == 0 ? 1 : now > 0 ? -1 : 0);
@@ -3270,24 +3509,56 @@ static gboolean filter_match(const char* path, char** ff, int nf) {
     return r;
 }
 
-/* Work out which photos the filter shows. */
+/* Work out which photos the filter shows, and which are left out as hidden. With no filter and none hidden there is
+ * no set: everything is shown. */
 static void filter_compute(void) {
+    gboolean on  = filter_on();
     A.filt_dirty = FALSE;
     A.filt_gen++;
     g_free(A.filt_set);
+    g_free(A.hid);
     A.filt_set = NULL;
     A.filt_m   = 0;
-    if (!filter_on())
+    A.hid      = NULL;
+    A.hid_n    = 0;
+    if (!on && A.show_hidden)
         return;
     int    nf = (int)A.filt->len;
     char** ff = g_new0(char*, nf + 1);
     for (int c = 0; c < nf; c++)
         ff[c] = tag_fold(A.filt->pdata[c]);
     A.filt_set = g_new(long, A.pl->n + 1);
+    A.hid      = g_new(long, A.pl->n + 1);
     for (size_t i = 0; i < A.pl->n; i++)
-        if (filter_match(A.pl->paths[i], ff, nf))
+        if (photo_hidden(A.pl->paths[i]))
+            A.hid[A.hid_n++] = (long)i;
+        else if (!on || filter_match(A.pl->paths[i], ff, nf))
             A.filt_set[A.filt_m++] = (long)i;
     g_strfreev(ff);
+    if (!on && !A.hid_n) {
+        g_free(A.filt_set);
+        A.filt_set = NULL;
+        A.filt_m   = 0;
+    }
+}
+
+/* Take photos that are hidden now out of what is shown. A filter is not applied again: photos that no longer match it
+ * stay until the user asks (r). */
+static void hidden_trim(void) {
+    if (A.filt_dirty || !filter_on() || !A.filt_set) {
+        A.filt_dirty = TRUE;
+        return;
+    }
+    long m = 0;
+    for (long i = 0; i < A.filt_m; i++)
+        if (!photo_hidden(A.pl->paths[A.filt_set[i]]))
+            A.filt_set[m++] = A.filt_set[i];
+    A.filt_m = m;
+    A.hid_n  = 0;
+    for (size_t i = 0; i < A.pl->n; i++)
+        if (photo_hidden(A.pl->paths[i]))
+            A.hid[A.hid_n++] = (long)i;
+    A.filt_gen++;
 }
 
 /* A photo's date or tags were saved: re-index it; a date change regroups the grid next time it is drawn. */
@@ -3299,7 +3570,8 @@ static void date_refresh(const char* path) {
 /* The layout must be rebuilt (photos added or removed): the filter is worked out again too. */
 static void lay_invalidate(void) {
     A.lay_ok     = FALSE;
-    A.filt_dirty = filter_on();
+    A.filt_dirty = TRUE;
+    hidden_changed(); /* a photo that came in may be a hidden one */
 }
 
 static void grid_geom(int* cols, int* cw, int* ch, int* lab);
@@ -3324,7 +3596,7 @@ static void lay_ensure(void) {
             dk[i] = date_key_of(A.pl->paths[i]);
     }
     layout_free(&A.L);
-    gboolean f = filter_on() && A.filt_set;
+    gboolean f = A.filt_set != NULL;
     layout_build(&A.L, (long)A.pl->n, f ? A.filt_set : NULL, f ? A.filt_m : 0, cols, ch, DIVH, dk, A.sort_desc);
     g_free(dk);
     A.lay_ok         = TRUE;
@@ -3351,6 +3623,29 @@ static long neigh(long idx, long d) {
     if (p >= A.L.n)
         p = A.L.n - 1;
     return A.L.ord[p];
+}
+
+/* The photo d places after (or before) idx in the list, hidden ones not counted; -1 when there is none. */
+static long step(long idx, long d) {
+    long dir  = d < 0 ? -1 : 1;
+    long left = labs(d);
+    long i    = idx;
+    while (left) {
+        i += dir;
+        if (i < 0 || i >= (long)A.pl->n)
+            return -1;
+        if (!photo_hidden(A.pl->paths[i]))
+            left--;
+    }
+    return i;
+}
+
+/* idx if it is not hidden, else the next photo in the list that is not, else the one before; -1 when all are. */
+static long shown_near(long idx) {
+    if (idx < 0 || idx >= (long)A.pl->n || !photo_hidden(A.pl->paths[idx]))
+        return idx;
+    long i = step(idx, 1);
+    return i >= 0 ? i : step(idx, -1);
 }
 
 /* The photo `rows` rows below idx (above if negative), in the same column where possible. */
@@ -3601,10 +3896,11 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
     thumbs_prefetch(A.thumbs, A.L.n, 6 * (hi - lo + 1), A.gsize);
     draw_dividers(cr, vw, vh, cw);
     if (!A.L.n) {
-        PangoLayout* el = gtk_widget_create_pango_layout(w,
-                                                         g_atomic_int_get(&A.scan_done)
-                                                             ? "No photos match the filter"
-                                                             : "No photos match the filter yet (still indexing)");
+        PangoLayout* el = gtk_widget_create_pango_layout(
+            w,
+            A.hid_n && A.hid_n == (long)A.pl->n ? "Every photo here is hidden  (Ctrl+H shows them)"
+            : g_atomic_int_get(&A.scan_done)    ? "No photos match the filter"
+                                                : "No photos match the filter yet (still indexing)");
         cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
         cairo_move_to(cr, 20, 20);
         pango_cairo_show_layout(cr, el);
@@ -3654,18 +3950,18 @@ static gboolean on_grid_draw(GtkWidget* w, cairo_t* cr, gpointer d) {
         }
         if (media_kind(A.pl->paths[i]) == MEDIA_VIDEO)
             draw_play_badge(cr, x + S / 2.0, y + S / 2.0, MAX(8, S / 8));
-        int heart = xmp_rating_state(info_rating(A.pl->paths[i]));
-        if (heart < 0) { /* disliked: faded, so the bad ones recede */
+        int rate = xmp_rating_state(info_rating(A.pl->paths[i]));
+        if (rate < 0) { /* disliked: faded, so the bad ones recede */
             cairo_set_source_rgba(cr, 0.13, 0.13, 0.14, 0.45);
             cairo_rectangle(cr, x, y, S, S);
             cairo_fill(cr);
         }
-        if (heart) {
+        if (rate) {
             double hr = MAX(7.0, S / 11.0);
             cairo_arc(cr, x + S - hr - 4, y + hr + 4, hr + 3, 0, 2 * G_PI);
             cairo_set_source_rgba(cr, 0, 0, 0, 0.45);
             cairo_fill(cr);
-            draw_rating_icon(cr, heart, x + S - hr - 4, y + hr + 4.5, hr);
+            draw_rating_icon(cr, rate, x + S - hr - 4, y + hr + 4.5, hr);
         }
         if (g_hash_table_contains(A.pending_del, A.pl->paths[i])) { /* queued for the Trash: a red cross */
             cairo_set_source_rgba(cr, 0.85, 0.15, 0.1, 0.85);
@@ -3866,6 +4162,15 @@ static void set_grid_mode(gboolean on) {
     fix_reject();
     video_stop();
     flush();
+    if (!on) { /* never on to a hidden photo */
+        long v = shown_near(A.cur);
+        if (v < 0) {
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_grid), TRUE);
+            status("every photo here is hidden  (Ctrl+H shows them)");
+            return;
+        }
+        focus_photo(v);
+    }
     A.grid_mode = on;
     if (A.coll_timer) {
         g_source_remove(A.coll_timer);
@@ -3963,14 +4268,16 @@ static void grid_fix_cursor(void) {
 static void filter_count(void) {
     if (!A.fcount)
         return;
+    lay_ensure();
     if (!filter_on()) {
-        gtk_label_set_text(GTK_LABEL(A.fcount), "");
+        char* h = A.hid_n ? g_strdup_printf("%ld hidden", A.hid_n) : g_strdup("");
+        gtk_label_set_text(GTK_LABEL(A.fcount), h);
+        g_free(h);
         return;
     }
-    lay_ensure();
-    char* t = g_strdup_printf("%ld of %zu shown%s",
+    char* t = g_strdup_printf("%ld of %ld shown%s",
                               A.L.n,
-                              A.pl->n,
+                              (long)A.pl->n - A.hid_n,
                               g_atomic_int_get(&A.scan_done) ? "" : "  (indexing: more may match)");
     gtk_label_set_text(GTK_LABEL(A.fcount), t);
     g_free(t);
@@ -3981,10 +4288,6 @@ static void render_fchips(void);
 /* The filter changed: work out what is shown and redraw. */
 static void filter_changed(void) {
     A.filt_dirty = TRUE;
-    if (!filter_on()) {
-        A.filt_dirty = FALSE;
-        A.filt_gen++;
-    }
     render_fchips();
     regroup();
     grid_fix_cursor();
@@ -4007,6 +4310,110 @@ static void filter_clear(void) {
 static void filter_refresh(void) {
     if (filter_on())
         filter_changed();
+}
+
+/*
+ *  -- Hidden photos: tagged Hide, or anything under it (or the older Hidden) --
+ */
+
+/* Some photo became hidden, or stopped being: bring the view up to date soon. Any thread. */
+static void hidden_changed(void) {
+    if (!A.show_hidden && g_atomic_int_compare_and_exchange(&A.hid_pending, 0, 1))
+        g_timeout_add(50, hidden_sync, NULL);
+}
+
+/* Take hidden photos out of the grid and the selection, and move on from one that is on screen. */
+static gboolean hidden_sync(gpointer d) {
+    if (A.job && (A.job->kind == JOB_SET || A.job->kind == JOB_RENAME))
+        return G_SOURCE_CONTINUE; /* a set of photos goes together, once all are written */
+    g_atomic_int_set(&A.hid_pending, 0);
+    if (A.show_hidden || A.cur < 0 || !A.pl->n)
+        return G_SOURCE_REMOVE;
+    long     c    = A.cur;
+    gboolean gone = photo_hidden(A.pl->paths[c]);
+    if (gone) { /* the next one in the order shown, else the one before */
+        c = -1;
+        if (A.grid_mode && A.lay_ok && A.lay_n == (long)A.pl->n && A.L.pos[A.cur] >= 0) {
+            long p = A.L.pos[A.cur];
+            for (long i = p + 1; i < A.L.n && c < 0; i++)
+                if (!photo_hidden(A.pl->paths[A.L.ord[i]]))
+                    c = A.L.ord[i];
+            for (long i = p - 1; i >= 0 && c < 0; i--)
+                if (!photo_hidden(A.pl->paths[A.L.ord[i]]))
+                    c = A.L.ord[i];
+        }
+        else
+            c = shown_near(A.cur);
+    }
+    hidden_trim();
+    if (!A.grid_mode) {
+        if (gone && c >= 0)
+            show_photo(c);
+        else if (gone)
+            set_grid_mode(TRUE); /* nothing left to show: an empty grid, below */
+        else
+            update_info_label();
+        if (!A.grid_mode) {
+            filter_count();
+            return G_SOURCE_REMOVE;
+        }
+    }
+    long n = 0;
+    for (size_t i = 0; i < A.pl->n; i++)
+        if (A.sel[i] && photo_hidden(A.pl->paths[i])) {
+            A.sel[i] = 0;
+            A.sel_n--;
+            n++;
+        }
+    lay_ensure();
+    if (!A.L.n) {
+        sel_clear();
+        selection_changed();
+        if (A.hid_n == (long)A.pl->n)
+            status("every photo here is hidden  (Ctrl+H shows them)");
+    }
+    else if (gone || (n && !A.sel_n)) {
+        sel_only(shown_or_first(c >= 0 ? c : A.cur));
+        grid_adjust();
+        grid_ensure_visible(A.cur);
+    }
+    else {
+        if (n)
+            selection_changed();
+        grid_adjust();
+        update_info_label();
+    }
+    filter_count();
+    gtk_widget_queue_draw(A.grid_area);
+    return G_SOURCE_REMOVE;
+}
+
+/* The hidden button (Ctrl+H): show hidden photos like any other, or leave them out. Remembered for next time. */
+static void on_hidden(GtkToggleButton* b, gpointer d) {
+    gboolean on = gtk_toggle_button_get_active(b);
+    if (on == A.show_hidden)
+        return;
+    if (!on)
+        flush(); /* a Hide tag just added counts */
+    A.show_hidden = on;
+    if (A.save_state)
+        state_set_flag("show-hidden", on);
+    if (on) {
+        long n       = A.hid_n;
+        A.filt_dirty = TRUE;
+        regroup();
+        if (A.grid_mode && !A.sel_n)
+            grid_fix_cursor();
+        filter_count();
+        update_info_label();
+        status("hidden photos are shown (%ld)", n);
+    }
+    else {
+        if (hidden_sync(NULL)) /* a job is still tagging: when it is done */
+            hidden_changed();
+        if (A.hid_n < (long)A.pl->n)
+            status("hidden photos are not shown (%ld)", A.hid_n);
+    }
 }
 
 /* Add the comma-separated tags in txt as filter chips. */
@@ -4097,7 +4504,7 @@ static void filter_kind_next(void) {
 static void filter_rate_next(void) {
     A.filt_rate = (A.filt_rate + 1) % 4;
     gtk_button_set_label(GTK_BUTTON(A.btn_frate),
-                         (const char*[]){"any rating", "\u2665 liked", "disliked", "not disliked"}[A.filt_rate]);
+                         (const char*[]){"any rating", "\u2605 liked", "disliked", "not disliked"}[A.filt_rate]);
     filter_changed();
 }
 
@@ -4979,13 +5386,13 @@ static gboolean nav_key(guint k, GdkModifierType m) {
             if (A.grid_mode)
                 grid_move(neigh(A.cur, 1), FALSE);
             else
-                show_photo(A.cur + 1);
+                show_photo(step(A.cur, 1));
             return TRUE;
         case GDK_KEY_Page_Up:
             if (A.grid_mode)
                 grid_move(neigh(A.cur, -1), FALSE);
             else
-                show_photo(A.cur - 1);
+                show_photo(step(A.cur, -1));
             return TRUE;
     }
     return FALSE;
@@ -5073,6 +5480,10 @@ static gboolean on_key(GtkWidget* w, GdkEventKey* e, gpointer d) {
             request_quit();
         return TRUE;
     }
+    if ((m & GDK_CONTROL_MASK) && (k == GDK_KEY_h || k == GDK_KEY_H)) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_hidden), !A.show_hidden);
+        return TRUE;
+    }
     if (A.grid_mode && grid_key(k, m))
         return TRUE;
     if (m & GDK_CONTROL_MASK) {
@@ -5093,24 +5504,24 @@ static gboolean on_key(GtkWidget* w, GdkEventKey* e, gpointer d) {
         case GDK_KEY_Right:
         case GDK_KEY_space:
         case GDK_KEY_n:
-            show_photo(A.cur + 1);
+            show_photo(step(A.cur, 1));
             return TRUE;
         case GDK_KEY_Left:
         case GDK_KEY_BackSpace:
         case GDK_KEY_b:
-            show_photo(A.cur - 1);
+            show_photo(step(A.cur, -1));
             return TRUE;
         case GDK_KEY_Home:
-            show_photo(0);
+            show_photo(step(-1, 1));
             return TRUE;
         case GDK_KEY_End:
-            show_photo((long)A.pl->n - 1);
+            show_photo(step((long)A.pl->n, -1));
             return TRUE;
         case GDK_KEY_Down:
-            show_photo(A.cur + 10);
+            show_photo(step(A.cur, 10));
             return TRUE;
         case GDK_KEY_Up:
-            show_photo(A.cur - 10);
+            show_photo(step(A.cur, -10));
             return TRUE;
         case GDK_KEY_slash:
         case GDK_KEY_t:
@@ -5344,9 +5755,20 @@ static void update_matches(const char* txt) {
         gtk_label_set_text(GTK_LABEL(A.pe_lbl), "");
         return;
     }
-    GString* dups = g_string_new(NULL);
-    A.m_names     = match_tags(seg, &A.m_lev, dups);
-    guint n       = A.m_names->len;
+    GString* dups     = g_string_new(NULL);
+    A.m_names         = match_tags(seg, &A.m_lev, dups);
+    const char* whole = tag_same(seg, "Hide") ? "Hide" : tag_same(seg, "Hidden") ? "Hidden" : NULL;
+    if (whole && A.m_names->len && !tag_same(A.m_names->pdata[0], whole)) {
+        /* a tag of its own even while only Hide/... is in use: Enter must not turn it into one of those */
+        int* lev = g_new(int, A.m_names->len + 1);
+        lev[0]   = M_EXACT - 1;
+        for (guint i = 0; i < A.m_names->len; i++)
+            lev[i + 1] = A.m_lev[i];
+        g_free(A.m_lev);
+        A.m_lev = lev;
+        g_ptr_array_insert(A.m_names, 0, g_strdup(whole));
+    }
+    guint n = A.m_names->len;
     char* hint;
     if (!n) {
         hint = dups->len ? g_strdup_printf("new tag  ·  same name already under: %s", dups->str) : g_strdup("new tag");
@@ -5662,13 +6084,13 @@ static void on_prev(GtkButton* b, gpointer d) {
     if (A.grid_mode)
         grid_move(neigh(A.cur, -1), FALSE);
     else
-        show_photo(A.cur - 1);
+        show_photo(step(A.cur, -1));
 }
 static void on_next(GtkButton* b, gpointer d) {
     if (A.grid_mode)
         grid_move(neigh(A.cur, 1), FALSE);
     else
-        show_photo(A.cur + 1);
+        show_photo(step(A.cur, 1));
 }
 
 /* A row for the index file (a copy). */
@@ -5762,12 +6184,15 @@ static gpointer scan_thread(gpointer d) {
             g_atomic_int_inc(&A.scan_read);
         }
         g_mutex_lock(&A.info_lock);
-        gboolean newer = g_hash_table_contains(A.info, path); /* saved meanwhile: that entry is fresher */
+        gboolean newer  = g_hash_table_contains(A.info, path);         /* saved meanwhile: that entry is fresher */
+        gboolean change = !newer && hidden_locked(path) != in->hidden; /* not what the index file said */
         if (!newer)
             g_hash_table_replace(A.info, g_strdup(path), in);
         g_mutex_unlock(&A.info_lock);
         if (newer)
             info_free(in);
+        if (change)
+            hidden_changed();
         for (guint j = 0; j < t->len; j++)
             vocab_add(t->pdata[j]);
         g_atomic_int_set(&A.scan_pos, (gint)i + 1);
@@ -7126,12 +7551,27 @@ static gpointer job_thread(gpointer p) {
             int        year  = (int)(date_key_of(path) / 10000000000LL);
             for (guint b = 0; b < j->adds->len; b++)
                 g_ptr_array_add(padds, policy_rewrite(A.policy, j->adds->pdata[b], year, NULL));
+            GPtrArray* prem = g_ptr_array_new_with_free_func(g_free);
+            for (guint b = 0; b < j->removes->len; b++)
+                g_ptr_array_add(prem, g_strdup(j->removes->pdata[b]));
             g_mutex_lock(&write_lock);
+            if (j->hide) { /* one reason at a time: the others this photo has go */
+                GPtrArray* t = g_ptr_array_new_with_free_func(g_free);
+                xmp_read_full(path, t, NULL, NULL, NULL);
+                for (guint a = 0; a < t->len; a++) {
+                    gboolean keep = !tag_hide_reason(t->pdata[a]);
+                    for (guint b = 0; b < padds->len && !keep; b++)
+                        keep = tag_same(t->pdata[a], padds->pdata[b]);
+                    if (!keep)
+                        g_ptr_array_add(prem, g_strdup(t->pdata[a]));
+                }
+                g_ptr_array_free(t, TRUE);
+            }
             rc = retag_apply(path,
                              (char**)padds->pdata,
                              padds->len,
-                             (char**)j->removes->pdata,
-                             j->removes->len,
+                             (char**)prem->pdata,
+                             prem->len,
                              &am,
                              &rm,
                              err,
@@ -7147,11 +7587,12 @@ static gpointer job_thread(gpointer p) {
                         else
                             vocab_touch(padds->pdata[b]);
                     }
-                for (guint b = 0; b < j->removes->len && b < 32; b++)
+                for (guint b = 0; b < prem->len && b < 32; b++)
                     if ((rm & (1u << b)) && cnt)
-                        vocab_remove(j->removes->pdata[b]);
+                        vocab_remove(prem->pdata[b]);
             }
             g_ptr_array_free(padds, TRUE);
+            g_ptr_array_free(prem, TRUE);
         }
         if (rc > 0) {
             g_atomic_int_inc(&j->changed);
@@ -7807,8 +8248,8 @@ static gboolean tick(gpointer d) {
         status("indexed %zu photos: %d read from the files, the rest from the index file",
                A.pl->n,
                g_atomic_int_get(&A.scan_read));
-        if (A.date_sort || filter_on()) {
-            A.filt_dirty = filter_on();
+        if (A.date_sort || filter_on() || !A.show_hidden) {
+            A.filt_dirty = TRUE;
             regroup();
             if (A.grid_mode && filter_on())
                 grid_fix_cursor();
@@ -7851,9 +8292,13 @@ static gboolean first_show(gpointer start) {
     if (gtk_widget_get_allocated_width(A.canvas) < 50)
         return G_SOURCE_CONTINUE;
     gtk_widget_grab_focus(A.canvas);
-    show_photo(GPOINTER_TO_SIZE(start));
+    long s0 = GPOINTER_TO_SIZE(start);
+    long s  = shown_near(s0); /* the photo to start on may be hidden */
+    show_photo(s >= 0 ? s : s0);
     if (A.start_grid)
         set_grid_mode(TRUE);
+    if (s < 0)
+        hidden_sync(NULL);
     if (A.cfg_warning)
         g_idle_add(cfg_warning_idle, NULL);
     return G_SOURCE_REMOVE;
@@ -7954,6 +8399,8 @@ static void load_css(void) {
         "button.chip:focus, button.sug:focus, button.grp:focus, button.tiny:focus { outline-color: #f5a623; "
         "outline-style: solid; outline-width: 2px; outline-offset: 1px; }"
         "button.tiny.zoomed { background: #f0d29a; }"
+        "button.why.on { background: #2f6fb0; }"
+        "button.why.part { background: #b8751f; }"
         ".danger { color: #c0392b; }"
         ".danger:disabled, .head:disabled, .dim:disabled { opacity: 0.45; }"
         "separator.thick { min-height: 4px; background-color: rgba(128, 128, 128, 0.55); border: none; }"
@@ -8018,6 +8465,8 @@ int ui_run(PhotoList*  pl,
         int g   = state_get_int("grid-size", 140);
         A.gsize = g < 64 ? 64 : g > 512 ? 512 : g;
     }
+    A.show_hidden = A.save_state && state_get_flag("show-hidden", 0);
+    A.filt_dirty  = TRUE;
     A.state_gsize = A.gsize;
     A.anchor      = -1;
     A.drag_idx    = -1;
@@ -8091,8 +8540,15 @@ int ui_run(PhotoList*  pl,
     gtk_widget_set_tooltip_text(A.btn_grid, "Thumbnail grid  (g)");
     gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_grid), "tiny");
     g_signal_connect(A.btn_grid, "toggled", G_CALLBACK(on_btn_grid), NULL);
+    A.btn_hidden = nofocus(gtk_toggle_button_new_with_label("hidden"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(A.btn_hidden), A.show_hidden);
+    gtk_widget_set_tooltip_text(A.btn_hidden,
+                                "Show hidden photos too: the ones tagged Hide, or Hide/anything  (Ctrl+H)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(A.btn_hidden), "tiny");
+    g_signal_connect(A.btn_hidden, "toggled", G_CALLBACK(on_hidden), NULL);
     gtk_box_pack_start(GTK_BOX(top), A.lbl_file, TRUE, TRUE, 0);
     gtk_box_pack_end(GTK_BOX(top), A.btn_grid, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(top), A.btn_hidden, FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(top), gtk_label_new("      "), FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(top), bcopy, FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(top), A.btn_path, FALSE, FALSE, 0);
@@ -8196,7 +8652,7 @@ int ui_run(PhotoList*  pl,
     g_signal_connect_swapped(A.btn_fkind, "clicked", G_CALLBACK(filter_kind_next), NULL);
     A.btn_frate = nofocus(gtk_button_new_with_label("any rating"));
     gtk_widget_set_tooltip_text(A.btn_frate,
-                                "Show all photos, only the liked ones (\u2665), only the disliked ones, or all but "
+                                "Show all photos, only the liked ones (\u2605), only the disliked ones, or all but "
                                 "the disliked  (Shift+H)");
     g_signal_connect_swapped(A.btn_frate, "clicked", G_CALLBACK(filter_rate_next), NULL);
     A.fcount = gtk_label_new("");
@@ -8476,8 +8932,8 @@ int ui_run(PhotoList*  pl,
     gtk_widget_set_tooltip_text(A.btn_rate,
                                 "Rating: like or dislike this photo (saved as xmp:Rating, which other photo programs "
                                 "read)\n"
-                                "\u2661  grey outline heart: not rated\n"
-                                "\u2665  red heart: liked (4 stars)\n"
+                                "\u2606  grey outline star: not rated\n"
+                                "\u2605  gold star: liked (4 stars)\n"
                                 "sick green face: disliked (rejected), a photo to remove\n"
                                 "Click to go to the next one; keys h (like) and y (dislike) toggle.\n"
                                 "In the grid it applies to every selected photo.");
@@ -8517,6 +8973,31 @@ int ui_run(PhotoList*  pl,
     gtk_box_pack_start(GTK_BOX(dtop), syncs, FALSE, FALSE, 0);
     sync_boxes_init();
     gtk_box_pack_start(GTK_BOX(dleft), drow, FALSE, FALSE, 0);
+    GtkWidget* why = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3); /* why the photo is hidden */
+    gtk_box_pack_start(GTK_BOX(why), gtk_label_new("Hide"), FALSE, FALSE, 0);
+    for (int i = 0; i < NHIDE; i++) {
+        GtkWidget* b  = nofocus(gtk_button_new());
+        GtkWidget* ic = gtk_drawing_area_new();
+        gtk_widget_set_size_request(ic, 24, 20);
+        g_signal_connect(ic, "draw", G_CALLBACK(on_hide_draw), GINT_TO_POINTER(i));
+        gtk_container_add(GTK_CONTAINER(b), ic);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "tiny");
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "why");
+        char* tip = g_strdup_printf(
+            "%s  (tag %s)\n"
+            "Hides the photo; nothing is deleted. One reason at a time: another replaces it, the "
+            "same one again takes it off.\n"
+            "In the grid it applies to every selected photo. Ctrl+H shows hidden photos.",
+            HIDES[i].tip,
+            HIDES[i].tag);
+        gtk_widget_set_tooltip_text(b, tip);
+        g_free(tip);
+        g_signal_connect(b, "clicked", G_CALLBACK(on_hide_reason), GINT_TO_POINTER(i));
+        ro_dim(b);
+        A.btn_hide[i] = b;
+        gtk_box_pack_start(GTK_BOX(why), b, FALSE, FALSE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(dleft), why, FALSE, FALSE, 0);
     GtkWidget* csc = gtk_scrolled_window_new(NULL, NULL);
     gtk_widget_set_can_focus(csc, FALSE);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(csc), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
@@ -8554,10 +9035,11 @@ int ui_run(PhotoList*  pl,
 
     GtkWidget* help = gtk_label_new(
         "← → Space  prev/next   PgUp PgDn  even while typing   ↑ ↓  jump 10   Home End\n"
-        "g grid   in the grid: s date up/down/filename, f filter, a all/any, u untagged, H rating, x clear, r "
+        "g grid   Ctrl+H show hidden   in the grid: s date up/down/filename, f filter, a all/any, u untagged, H "
+        "rating, x clear, r "
         "refilter\n"
         "1-9 0 recent tags   Alt+1-9 0 suggested   o operations queue   e panel\n"
-        "h like  y dislike  (heart)   p copy previous tags   u next untagged   v play video   Del trash   "
+        "h like  y dislike  (star)   p copy previous tags   u next untagged   v play video   Del trash   "
         "l fix (levels + white balance)   [ ] rotate file   wheel zoom   MB2 or drag  pan   dbl-click  fit / 1:1   f "
         "fit   z 1:1   q  save and quit");
     gtk_widget_set_halign(help, GTK_ALIGN_START);

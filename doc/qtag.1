@@ -1,5 +1,5 @@
 .\" qtag(1): quick photo tagger. Format with: man -l doc/qtag.1
-.TH QTAG 1 "December 2026" "qtag 1.8.1" "User Commands"
+.TH QTAG 1 "December 2026" "qtag 1.11.0" "User Commands"
 .SH NAME
 qtag \- quick photo tagger: view photos and videos and tag them, with the tags stored in the files
 .SH SYNOPSIS
@@ -399,7 +399,7 @@ when zoomed in, hold Ctrl for that.
 .TP
 .BR "[" ", " "]"
 Rotate the photo file 90\(de left, right (in the grid: every selected photo, in the background;
-the buttons beside the heart do the same).
+the buttons beside the star do the same).
 The pixels are rotated losslessly with
 .BR jpegtran (1);
 an edge strip that is not a whole JPEG block (a few pixels) is trimmed.
@@ -435,16 +435,16 @@ Switch between the photo and the thumbnail grid.
 Show or hide the tag panel.
 .TP
 .BR h ", " y
-Like the photo (\fBh\fR, the heart), or dislike it (\fBy\fR, "yucky"); pressed again, back to neither.
-Beside the date is the rating button, which goes neither (a grey outline heart), liked
-(a red heart), disliked (a sick green face) and round again; hover for the explanation.
+Like the photo (\fBh\fR, the star), or dislike it (\fBy\fR, "yucky"); pressed again, back to neither.
+Beside the date is the rating button, which goes neither (a grey outline star), liked
+(a gold star), disliked (a sick green face) and round again; hover for the explanation.
 The rating is saved at once as
 .BR xmp:Rating ,
 the field Lightroom, darktable, digiKam and exiftool use: liked writes 4 stars, disliked writes \-1
 (\(lqrejected\(rq), neither removes it.
 A photo another program gave 4 or 5 stars shows as liked, \-1 as disliked; 1 to 3 stars show as
-neither and are left alone until you change the heart.
-In the grid a heart or a face sits on the thumbnail corner (disliked photos are also faded),
+neither and are left alone until you change the rating.
+In the grid a star or a face sits on the thumbnail corner (disliked photos are also faded),
 and the keys and the button apply to every selected photo as a queued operation.
 Disliking only marks a photo: filter on
 .B disliked
@@ -578,6 +578,48 @@ videos, only stills, or only videos; any rating, only liked, only disliked, or a
 the disliked (Shift+H); clear the filter; apply it again (it is not reapplied after
 every edit, so photos do not vanish while you tag them).
 The stills/videos and rating choices combine with the tags.
+.TP
+.B Ctrl+H
+Show hidden photos too, or leave them out (the default); also the
+.B hidden
+button at the top.
+A photo is hidden when it has the tag
+.B Hide
+or one under it, such as
+.BR Hide/PoorQuality ,
+in any case (or the older
+.B Hidden
+or
+.BR Hidden/... ).
+A
+.B View/...
+tag does not hide it.
+While hidden photos are left out, a photo disappears from the grid and from next and previous once the tag is
+written to it.
+The choice is remembered.
+Otherwise
+.B Hide
+is an ordinary tag, and it never counts as a group that needs a subtag.
+.TP
+.B Hide
+(buttons)
+Hide the photo, or every selected photo, and say why:
+.B Hide/PoorQuality
+(trashcan),
+.B Hide/Duplicate
+(two photos),
+.B Hide/PersonalData
+(ID card),
+.B Hide/Embarrassing
+(blushing face),
+.B Hide/Business
+(briefcase),
+.B Hide/OffTopic
+(crossed-out person), or plain
+.B Hide
+(closed eye).
+A photo has one reason at a time: another button replaces it, the same one again takes it off.
+Nothing is deleted.
 .TP
 .B Tools
 (button)

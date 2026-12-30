@@ -8,7 +8,7 @@
 int xmp_read_tags(const char* path, GPtrArray* out);
 
 /* The rating, as xmp:Rating (XMP Basic, read by Lightroom, darktable, digiKam and exiftool): -1 rejected, 0 none,
- * 1..5 stars. qtag's heart: liked is 4 or 5 stars, disliked is rejected; anything else is neither. */
+ * 1..5 stars. qtag's star: liked is 4 or 5 stars, disliked is rejected; anything else is neither. */
 #define XMP_RATING_KEEP (-2) /* for the rating argument of a write: leave it as it is */
 #define XMP_LIKE_STARS  4    /* what liking a photo writes */
 

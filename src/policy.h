@@ -15,7 +15,8 @@ Policy* policy_load(const char* file, char* err, size_t errlen);
 Policy* policy_parse(const char* text, char* err, size_t errlen);
 void    policy_free(Policy* p);
 
-/* The group tag that tag is (ignoring case), if it is a bare group tag that needs a subtag; NULL if it is fine. */
+/* The group tag that tag is (ignoring case), if it is a bare group tag that needs a subtag; NULL if it is fine. Hide
+ * (and the older Hidden) is always fine: on its own it hides a photo. */
 const char* policy_bare_group(const Policy* p, const char* tag);
 
 /* The [synonyms] name for tag (anything under a synonym moves along), g_malloc'd; a copy when none applies. *rule

@@ -685,6 +685,16 @@ int main(void) {
             sizeof perr);
         ok(p2 && !policy_places(p2), "no [places]: none");
         policy_free(p2);
+        ok(tag_hides("Hidden") && tag_hides("hidden") && tag_hides("Hidden/People") && !tag_hides("Hidden Falls") &&
+               !tag_hides("Places/Hidden"),
+           "Hidden and what is under it hide a photo; other tags do not");
+        ok(tag_hides("Hide") && tag_hides("hide/poorquality") && tag_hides("Hide/Xyz") && !tag_hides("Hideout") &&
+               !tag_hides("Places/Hide"),
+           "Hide and any reason under it hide a photo too");
+        ok(!tag_hides("View") && !tag_hides("View/Kin") && !tag_hides("View/I0071"), "View/... does not");
+        ok(tag_hide_reason("hide") && tag_hide_reason("Hide/Duplicate") && !tag_hide_reason("Hidden") &&
+               !tag_hide_reason("Hidden/People"),
+           "a reason to hide is Hide or under it, not the older Hidden");
         ok(policy_bare_group(p, "people") && policy_bare_group(p, "Events/Holidays") &&
                !policy_bare_group(p, "People/Jane Doe") && !policy_bare_group(p, "Barn"),
            "bare group tags, ignoring case");
@@ -724,6 +734,25 @@ int main(void) {
                          sizeof perr) &&
                strstr(perr, "unknown section"),
            "unknown section rejected");
+        Policy* ph = policy_parse(
+            "[groups]\n"
+            "Hidden =\n"
+            "People =\n",
+            perr,
+            sizeof perr);
+        ok(ph && !policy_bare_group(ph, "hidden") && policy_bare_group(ph, "People"),
+           "Hidden on its own is never a bare group");
+        policy_free(ph);
+        ph = policy_parse(
+            "[groups]\n"
+            "Hide =\n"
+            "View =\n",
+            perr,
+            sizeof perr);
+        ok(ph && !policy_bare_group(ph, "Hide") && !policy_bare_group(ph, "Hide/Duplicate") &&
+               policy_bare_group(ph, "View"),
+           "nor is Hide");
+        policy_free(ph);
         ok(!policy_parse("[groups\n", perr, sizeof perr), "broken INI rejected");
         ok(!policy_parse("[rewrite]\n"
                          "A =\n",

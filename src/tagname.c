@@ -418,6 +418,16 @@ const char* tag_under(const char* t, const char* parent) {
     return NULL;
 }
 
+/* Hide, or under it? */
+int tag_hide_reason(const char* t) {
+    return tag_same(t, "Hide") || tag_under(t, "Hide") != NULL;
+}
+
+/* A reason to hide, or the older Hidden, or under that? */
+int tag_hides(const char* t) {
+    return tag_hide_reason(t) || tag_same(t, "Hidden") || tag_under(t, "Hidden") != NULL;
+}
+
 /* A date taken apart; -1 for a part that is not there (as opposed to 0: unknown, written 00). */
 typedef struct {
     int y;

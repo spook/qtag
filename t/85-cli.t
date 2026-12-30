@@ -64,6 +64,14 @@ is( show($name),
     'a tag, the date and the comment are taken away'
 );
 
+# the tags kinfolk writes to hide a photo and to say who may see it are taken as they are, Hide alone too
+my $hide = join q{}, map { "add $_\n" } qw(Hide Hide/PoorQuality View/Tagged View/Kin View/I0071);
+($out, $rc) = apply("${id}${hide}end\n");
+is($out, "changed\t$name\n", "Hide and View tags are written");
+like(show($name), qr/^tag $_$/m, "... $_") for qw(Hide Hide/PoorQuality View/Tagged View/Kin View/I0071);
+($out, $rc) = apply("${id}" . ($hide =~ s/^add/remove/gmr) . "end\n");
+is($out, "changed\t$name\n", "... and taken off again");
+
 # what makes no sense
 $sum = `md5sum "$f"`;
 my %bad = (

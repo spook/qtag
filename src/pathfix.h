@@ -104,7 +104,7 @@ long pathfix_run(const PhotoList* pl,
                  FILE*            out);
 
 /* qtag --test-only=tags: each photo's tags, from the index file when its line is current (cache_file may be NULL),
- * else from the photo: "path: tag, tag [liked]" (no tags: "path:"; the heart: [liked], [disliked], or [N stars] for
+ * else from the photo: "path: tag, tag [liked]" (no tags: "path:"; the rating: [liked], [disliked], or [N stars] for
  * other ratings). */
 void pathfix_dump_tags(const PhotoList* pl, const char* root, const char* cache_file, FILE* out);
 

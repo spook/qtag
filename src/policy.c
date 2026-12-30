@@ -276,6 +276,8 @@ Policy* policy_load(const char* file, char* err, size_t errlen) {
 
 /* Bare group tag? */
 const char* policy_bare_group(const Policy* p, const char* tag) {
+    if (tag_same(tag, "Hide") || tag_same(tag, "Hidden")) /* complete as they are, even where Hide/... is used too */
+        return NULL;
     for (guint i = 0; p && i < p->groups->len; i++)
         if (tag_same(tag, p->groups->pdata[i]))
             return p->groups->pdata[i];

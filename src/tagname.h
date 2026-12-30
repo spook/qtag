@@ -23,6 +23,13 @@ int tag_same(const char* a, const char* b);
  * part (a pointer into t). Otherwise NULL. A tag is not under itself. */
 const char* tag_under(const char* t, const char* parent);
 
+/* Is the tag Hide, or anything under it: why a photo is out of sight (Hide/PoorQuality), ignoring case? */
+int tag_hide_reason(const char* t);
+
+/* Does the tag hide a photo: a reason to hide, or the older Hidden or anything under it (Hidden/People)? View/... does
+ * not: it says who else may see a photo, for programs with more than one user. */
+int tag_hides(const char* t);
+
 /* Tidy a typed date to YYYY[-MM[-DD[THH:MM[:SS]]]] ("/", ":" and "." also accepted as
  * separators); NULL if it is not a plausible date. g_free the result. */
 char* date_normalize(const char* raw);

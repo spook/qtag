@@ -285,12 +285,12 @@ static int parse_rating(const char* xml, size_t len) {
     return ok ? (v < -1 ? -1 : v > 5 ? 5 : (int)v) : 0;
 }
 
-/* The heart state of a rating. */
+/* The liked / disliked state of a rating. */
 int xmp_rating_state(int rating) {
     return rating >= XMP_LIKE_STARS ? 1 : rating == -1 ? -1 : 0;
 }
 
-/* The rating for a heart state. */
+/* The rating for a liked / disliked state. */
 int xmp_rating_for(int state) {
     return state > 0 ? XMP_LIKE_STARS : state < 0 ? -1 : 0;
 }

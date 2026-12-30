@@ -263,7 +263,7 @@ int main(int argc, char** argv) {
        "n<0 leaves tags alone");
     xmp_write_all(p, (char*[]){"NOELLA", "barn"}, 2, "keep me", "2001-02-03T04:05:06", 1, err, sizeof err);
 
-    /* the rating (xmp:Rating), the heart */
+    /* the rating (xmp:Rating), the star */
     int r = -9;
     ok(xmp_read_full(p, NULL, NULL, NULL, &r) == 0 && r == 0, "no rating: 0");
     ok(xmp_write_rated(p, NULL, -1, NULL, NULL, 0, XMP_LIKE_STARS, err, sizeof err) == 0, "write a rating alone");

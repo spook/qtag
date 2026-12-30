@@ -42,7 +42,7 @@ Some things worth knowing from the start:
 - **Tag many photos at once**: select a group in the grid and add or remove a tag on all of them.
 - **Organise tags in levels**, such as `People/Smith/John`, so related tags stay together.
 - **Find photos** by tag, by "has no tags yet", by photo or video, and by whether you liked them.
-- **Mark favourites and rejects** with a heart: like, dislike, or neither.
+- **Mark favourites and rejects** with a star: like, dislike, or neither.
 - **Record when a photo was taken**, including rough dates for old prints ("about 1950", "the 1950s", "1950 to 1960").
   Typing `Jun 5th 53` or `1/2/26` works.
 - **Add a comment** to a photo, a sentence or two about it.
@@ -105,7 +105,7 @@ the whole window.
 - **ADD TAGS**: the box where you type a tag.
 - **RECENT**: buttons for the tags you used most recently, numbered 1 to 9 and 0.
 - **SUGGESTED**: other tags you might want, on Alt+1 to Alt+0.
-- **DETAILS**: the rotate buttons, the heart, the **Date** box and two checkboxes about file names, and below them a
+- **DETAILS**: the rotate buttons, the star, the **Date** box and two checkboxes about file names, and below them a
   box for a comment.
 - At the very bottom, a reminder of the main keys.
 
@@ -191,7 +191,7 @@ Select several photos in the grid. The right half now speaks for the whole selec
 - A chip marked **✕** is on every selected photo: click it to remove it from all of them.
 - A chip marked like **+ (3/7)** is on only some of them (3 of the 7): click it to add it to the rest.
 - In the suggestions, **✓** means all of them have it and **◐** means some do.
-- The heart, the rotate buttons and the Date box also apply to every selected photo.
+- The star, the rotate buttons and the Date box also apply to every selected photo.
 - The comment box applies too, but it **appends**: a line above it says so. Type the text; it is added when you leave
   the box (Tab, Esc or a click elsewhere), move to other photos (Prev, Next, a click in the grid) or quit. A photo with a comment keeps it and gains ` |`, a new line and your text; a photo
   without one gets your text as its comment.
@@ -213,19 +213,54 @@ In the grid, the bar above the thumbnails narrows down what is shown.
 The filter does not change while you work, so a photo you just tagged does not vanish from under you. Click **↻** (or
 press `r`) to apply the filter again.
 
-## The heart: likes and dislikes
+## Hidden photos
 
-In the Details pane, beside the date, is a heart.
+To keep a photo out of sight, click one of the **Hide** buttons in the Details pane. Each stands for a reason, and
+puts on a tag that says so:
+
+| Button | Tag | For |
+|---|---|---|
+| trashcan | `Hide/PoorQuality` | blurred, dark, a shot of the floor |
+| two photos | `Hide/Duplicate` | one of many shots of the same thing, a second scan, a smaller copy |
+| ID card | `Hide/PersonalData` | papers, account numbers, addresses |
+| blushing face | `Hide/Embarrassing` | what somebody would rather not have shown |
+| briefcase | `Hide/Business` | work: business papers, designs, pictures of a job |
+| crossed-out person | `Hide/OffTopic` | not family: a receipt, an inventory shot, a view that means something only to you |
+| closed eye | `Hide` | another reason, or none given |
+
+A photo has one reason at a time: another button replaces it, and the same button again takes it off. In the grid the
+buttons work on every selected photo. A blue button is the reason the photo (or every selected photo) is hidden for; an
+orange one is the reason for only some of them.
+
+Once the tag is saved, the photo is gone from the grid and from Next and Prev. In the grid that is as soon as a
+selection has been tagged; for a single photo it is when you move off it.
+
+The **hidden** button at the top right (Ctrl+H) shows hidden photos too, among the others, and hides them again. qtag
+remembers the choice for next time. While they are not shown, the filter bar says how many there are.
+
+Otherwise these are ordinary tags: you can type them, and any other `Hide/...` hides a photo too, as do the older
+`Hidden` and `Hidden/...`. Nothing is deleted or moved: to bring a photo back, show the hidden photos and take the tag
+off. To see only the hidden ones, show them and filter on `Hide`, or on one reason.
+
+A `View/...` tag, such as `View/Kin`, does not hide a photo in qtag. It says who else may see the photo, for programs
+that show a library to several people.
+
+Hiding is not deleting, and it is not protection either: the file is where it was, and any other program
+shows it.
+
+## The star: likes and dislikes
+
+In the Details pane, beside the date, is a star.
 
 - A grey outline: not rated.
-- A red heart: liked. Press `h`.
+- A gold star: liked. Press `h`.
 - A green sick face: disliked. Press `y`.
 
-Press the same key again, or click the heart, to change it. Liked and disliked photos show the mark on their
+Press the same key again, or click the star, to change it. Liked and disliked photos show the mark on their
 thumbnail too, and disliked ones are faded. Use the filter's rating button to see only your favourites, or to gather
 the rejects and delete them in one go. Other photo programs see a like as four stars and a dislike as "rejected".
 
-We recommend to not overuse this Like heart.  We presume that if you have the photo in your library,
+We recommend to not overuse this Like star.  We presume that if you have the photo in your library,
 then you already like it somewhat -- otherwise why have it?  (And the "yuck" icon is to help you prune 
 your library to get rid of the bad ones).  So, use it sparingly - just the really liked photos.  
 
@@ -385,7 +420,7 @@ desktop Trash.
 
 ## Rotating and fixing photos
 
-**Rotate.** The two arrow buttons beside the heart, or the `[` and `]` keys, turn a photo a quarter turn left or
+**Rotate.** The two arrow buttons beside the star, or the `[` and `]` keys, turn a photo a quarter turn left or
 right. The picture loses no quality. In the grid, every selected photo is turned. This needs the `jpegtran` program,
 which the qtag package recommends. It works on JPEG photos only.
 
@@ -452,6 +487,7 @@ If you want to browse photos without any chance of changing them, for example on
 | zoom in / out, fit, full size | `+` / `-`, `f`, `z` |
 | grid on or off | `g` |
 | grid order | `s` |
+| show or leave out hidden photos | Ctrl+H |
 | select all / one | Ctrl+A / Esc |
 | filter: match all or any, untagged, stills or videos, rating, clear, re-apply | `a`, `u`, `v`, `H`, `x`, `r` |
 | hide or show the right half | `e` |
@@ -650,7 +686,7 @@ when qtag is started without a folder (including from the menu). `~` is your hom
 | `PHOTO.xmp` | The sidecar holding tags for videos, raw files and non-JPEG images, named the digiKam / exiftool way (`clip.mp4.xmp`). |
 
 Where tags are stored: XMP `dc:subject`, with `lr:hierarchicalSubject` kept in step. The date is XMP
-`photoshop:DateCreated` (the camera's EXIF date is never changed), the comment `dc:description`, the heart `xmp:Rating`
+`photoshop:DateCreated` (the camera's EXIF date is never changed), the comment `dc:description`, the star `xmp:Rating`
 (liked is 4, disliked is -1; 4 or 5 stars from another program count as liked, 1 to 3 are shown as neither and left
 alone).
 
@@ -686,7 +722,7 @@ photos: a century of family pictures, with travel, work and projects around the 
   type (Tab completes them, and the drop-down finds `francisco` anywhere in the tag), and they let you stop at whichever
   level you want when filtering.
 - **Don't tag what qtag already knows.** The date is in the file and the folders, so years are not tags (with one
-  exception, below). Likes are the heart, not a `favourites` tag.
+  exception, below). Likes are the star, not a `favourites` tag.
 - **Tag what you know now; queue what you don't.** A `TODO` tag marks a photo to come back to, instead of stopping
   to research it.
 

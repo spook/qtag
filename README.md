@@ -21,6 +21,8 @@ line. The man pages `qtag(1)` and `qtag.cfg(5)` are the full reference.
   next untagged photo.
 - **Thumbnail grid** grouped by date, with a pinned day heading, multi-select, and tags added to or removed from the
   whole selection as a background job. Filter by tag (all or any), untagged, stills or videos, and rating.
+- **Hidden photos.** A photo tagged `Hide/...` (one click says why: poor quality, a duplicate ...) is left out
+  until you ask for it with Ctrl+H.
 - **Ratings.** Like or dislike, stored as the standard `xmp:Rating`.
 - **Dates.** A Date field that reads everyday formats (`1/2/26`, `Jun 5th 53`), approximate dates, decades and
   ranges (`~1950`, `195X`, `1950-1960`), and sets a date on many photos at once.
@@ -120,6 +122,24 @@ right-aligned). The version number lives in `src/version.h`, the man pages and `
 kinfolk can use it to write accepted tags into a library.
 
 ## Release notes
+
+### 1.11.0 (2026-12-29)
+- New: two more reasons to hide a photo, each with its button: `Hide/Business` (work) and `Hide/OffTopic` (not family).
+
+### 1.10.0 (2026-12-29)
+- New: a photo is hidden by a tag that says why: `Hide/PoorQuality`, `Hide/Duplicate`, `Hide/PersonalData`,
+  `Hide/Embarrassing`, any other `Hide/...`, or plain `Hide`. `Hidden` and `Hidden/...` still hide too.
+- New: five **Hide** buttons in the Details pane put these on with one click, on one photo or on all selected ones. A
+  photo has one reason at a time: another replaces it, the same one again takes it off.
+- `View/...` tags, which say who else may see a photo (for kinfolk), do not hide it here.
+
+### 1.9.0 (2026-12-28)
+- New: hidden photos. A photo tagged `Hidden`, or anything under it such as `Hidden/People`, is not shown, in the grid
+  or in the single view, and disappears once the tag is written. The **hidden** button (Ctrl+H) shows them; qtag
+  remembers the choice. Otherwise it is an ordinary tag.
+- Typing `Hidden` and pressing Enter adds just that, even when only tags under it are in use, and it never counts as a
+  group that needs a subtag.
+- Changed: the rating's icon is a star, gold when liked, instead of a heart. What is saved is the same.
 
 ### 1.8.1 (2026-12-27)
 - Fixed: `--reindex` emptied the type of every photo in the index. It keeps them now, and fills in the ones that are
